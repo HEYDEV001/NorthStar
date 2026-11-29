@@ -219,6 +219,7 @@ record RlsReleaseGate(
                     "northstar.tenants_with_whatsapp()",
                     "northstar.park_invalid_signature(p_provider text, p_body_bytes integer)",
                     "northstar.contact_for_new_lead(p_phone text)",
+                    "northstar.lead_contact_is_repeat_customer(p_lead_id uuid)",
                     "northstar.park_unknown_account(p_provider text, p_provider_event_id text, p_routing_key text,"
                             + " p_body_bytes integer, p_payload jsonb)"),
             // Schemas that belong to one login role: no other app or browser role may use the schema or anything in

@@ -59,6 +59,11 @@ class ContactConsentService implements ContactConsent {
             where tenant_id = ? and id = ?
             for share""";
 
+    // The same answer without the lock, for decisions that send nothing (step 3.4b).
+    private static final String READ_CONSENT_UNLOCKED = """
+            select consent_state = 'opted_out' from northstar.contacts
+            where tenant_id = ? and id = ?""";
+
     // The database's own rule (step 2.9b, northstar.staff_reply_allowed_after_opt_out), the one the backstop
     // actions_refuse_opted_out applies with no margin, so the app and the database can never disagree on it.
     private static final String STAFF_REPLY_ALLOWED = """
@@ -109,6 +114,17 @@ class ContactConsentService implements ContactConsent {
     public boolean isOptedOut(UUID contactId) {
         Objects.requireNonNull(contactId, "contactId");
         return jdbc.sql(READ_CONSENT)
+                .param(TenantScope.require().tenantId())
+                .param(contactId)
+                .query(Boolean.class)
+                .optional()
+                .orElseThrow(() -> new NotFoundException("contact", contactId));
+    }
+
+    @Override
+    public boolean hasOptedOut(UUID contactId) {
+        Objects.requireNonNull(contactId, "contactId");
+        return jdbc.sql(READ_CONSENT_UNLOCKED)
                 .param(TenantScope.require().tenantId())
                 .param(contactId)
                 .query(Boolean.class)

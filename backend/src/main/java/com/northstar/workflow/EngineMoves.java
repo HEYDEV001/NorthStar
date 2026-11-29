@@ -25,10 +25,12 @@ public interface EngineMoves {
 
     /**
      * Moves the lead along the first exit of its current stage, in list order, whose {@code on} is the trigger's event
-     * and whose {@code if} is true (step 3.4, workflow-spec.md section 6). The exit is chosen again on every attempt, from
-     * the lead as it then is. Until step 3.4b evaluates conditions, an exit that has an {@code if} is passed over. When
-     * the first such exit cannot be followed (its stage is not declared, or it re-opens a lead whose contact has another
-     * open lead) the move is not allowed; a later exit is not tried.
+     * and whose {@code if} is true or absent (step 3.4, workflow-spec.md section 6). The exit is chosen again on every
+     * attempt, from the lead as it then is, and its condition is evaluated on the lead as read (workflow-spec.md section
+     * 7, step 3.4b). At the first exit whose {@code if} is unknown the engine stops ({@link Result#CONDITION_UNKNOWN}):
+     * a later exit never wins past a value it cannot know. When the chosen exit cannot be followed (its stage is not
+     * declared, or it re-opens a lead whose contact has another open lead) the move is not allowed; a later exit is not
+     * tried.
      */
     Result followExit(UUID leadId, Trigger trigger);
 
@@ -62,7 +64,12 @@ public interface EngineMoves {
         /** No exit of the lead's stage is on the trigger's event (step 3.4). */
         NO_EXIT,
         /** Exits of the lead's stage are on the trigger's event, and no {@code if} is true (step 3.4). */
-        CONDITION_FALSE;
+        CONDITION_FALSE,
+        /**
+         * The first exit on the trigger's event whose {@code if} is not false read a value the engine cannot know yet
+         * (step 3.4b; format v2's amount_due, step 3.4c): no move.
+         */
+        CONDITION_UNKNOWN;
 
         public String code() {
             return name().toLowerCase(Locale.ROOT);

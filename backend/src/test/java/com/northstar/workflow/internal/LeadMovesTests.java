@@ -45,9 +45,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Members' stage moves and the timeline read (step 3.3, workflow-spec.md section 3; data-model.md sections 6 and 10),
- * through the app's own login with RLS: the moves each version allows, an admin's forced moves, P7, closing and
- * re-opening (W2), Needs Human and its hand back, the engine-only exits, W36, versions the engine cannot run, and who
- * moves and reads which lead (P9, P10, P11).
+ * through the app's own login with RLS: the moves each version allows, exits whose condition must be met (step 3.4b),
+ * an admin's forced moves, P7, closing and re-opening (W2), Needs Human and its hand back, the engine-only exits, W36,
+ * versions the engine cannot run, and who moves and reads which lead (P9, P10, P11).
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -179,7 +179,8 @@ class LeadMovesTests {
             expected.put(from + ">" + from, "stage_unchanged");
         }
         expected.put("new>qualifying", "exit");
-        expected.put("qualifying>scored", "exit");
+        // Its if is all_required_fields, and these leads have captured nothing (step 3.4b).
+        expected.put("qualifying>scored", "exit_condition_not_met");
         for (String open : List.of("new", "qualifying", "scored")) {
             expected.put(open + ">needs_human", "needs_human");
             expected.put(open + ">lost", "lost");
@@ -187,6 +188,87 @@ class LeadMovesTests {
         expected.put("needs_human>qualifying", "hand_back");
         expected.put("needs_human>lost", "lost");
         assertThat(outcomes).containsExactlyEntriesOf(expected);
+    }
+
+    // Exit conditions (step 3.4b)
+
+    @Test
+    void aMemberFollowsAnExitOnlyWhenItsConditionIsMetAndAnAdminsForceOverridesIt(CapturedOutput output) {
+        Shop shop = shop(StageMoveConfigs.revision1());
+        UUID lead = data.leadInStage(shop.tenant(), shop.version(), shop.staff(), "qualifying", null);
+        admin.sql("""
+                        update northstar.leads
+                        set service = 'Car shoot', event_date = '2026-12-14', event_time = '10:00', location = ' '
+                        where id = :id""").param("id", lead).update();
+
+        assertThat(attempt(() -> asStaff(shop, () -> moves.move(lead, "scored", 0, MoveReason.CLIENT_REQUEST, false))))
+                .as("a blank location and no budget: not every required field is captured")
+                .isEqualTo("exit_condition_not_met");
+        assertThat(rows(lead)).isEmpty();
+        assertThat(output.getAll()).contains("lead.move_refused lead_id=" + lead + " reason=exit_condition_not_met");
+
+        admin.sql("update northstar.leads set location = 'Pune', budget_paise = 2000000 where id = :id")
+                .param("id", lead)
+                .update();
+        Moved moved = asStaff(shop, () -> moves.move(lead, "scored", 0, MoveReason.CLIENT_REQUEST, false));
+        assertThat(moved.kind()).isEqualTo("exit");
+        assertThat(moved.lead().stage()).isEqualTo("scored");
+
+        UUID bare = data.leadInStage(shop.tenant(), shop.version(), shop.staff(), "qualifying", null);
+        assertThat(attempt(() -> asAdmin(shop, () -> moves.move(bare, "scored", 0, MoveReason.DATA_CORRECTION, false))))
+                .isEqualTo("exit_condition_not_met");
+        Moved forced = asAdmin(shop, () -> moves.move(bare, "scored", 0, MoveReason.DATA_CORRECTION, true));
+        assertThat(forced.kind())
+                .as("an admin's force overrides the condition, audited")
+                .isEqualTo("forced");
+        assertThat(audit(shop.tenant()))
+                .containsExactly(LeadMoves.STAGE_FORCED + "|leads|" + bare + "|"
+                        + shop.owner().userId() + "|{\"to\": \"scored\", \"from\": \"qualifying\"}");
+    }
+
+    @Test
+    void P11_aStaffMembersConditionsSeeTheContactsCompletedLeadOfAnotherMemberAndTheirConsent() {
+        Shop shop = shop("""
+                {"schema_version": 1, "template": "shoot_production",
+                 "stages": [
+                   {"key": "new", "name": "New",
+                    "exits": [{"to": "scored", "on": "staff.action", "if": {"eq": ["is_repeat_customer", true]}},
+                              {"to": "scored", "on": "staff.action", "if": {"eq": ["opt_out", true]}}]},
+                   {"key": "scored", "name": "Scored", "exits": [{"to": "completed", "on": "staff.action"}]},
+                   {"key": "lost"}, {"key": "completed"}, {"key": "needs_human"}
+                 ]}""");
+        UUID repeat = data.leadInStage(shop.tenant(), shop.version(), shop.staff(), "new", null);
+        UUID first = data.leadInStage(shop.tenant(), shop.version(), shop.staff(), "new", null);
+        admin.sql("""
+                        insert into northstar.leads
+                          (tenant_id, contact_id, workflow_version_id, stage, origin, assigned_membership_id, closed_at)
+                        values (:t, :c, :v, 'completed', 'direct', :colleague, now())""")
+                .param("t", shop.tenant())
+                .param("c", contactOf(repeat))
+                .param("v", shop.version())
+                .param("colleague", shop.colleague())
+                .update();
+
+        assertThat(asStaff(shop, () -> moves.stage(repeat).isPresent())).isTrue();
+        assertThat(asStaff(
+                        shop,
+                        () -> moves.move(repeat, "scored", 0, MoveReason.CLIENT_REQUEST, false)
+                                .kind()))
+                .as("the Completed lead is the colleague's, hidden from this member, and still makes a repeat customer")
+                .isEqualTo("exit");
+        assertThat(attempt(() -> asStaff(shop, () -> moves.move(first, "scored", 0, MoveReason.CLIENT_REQUEST, false))))
+                .isEqualTo("exit_condition_not_met");
+
+        admin.sql("""
+                        update northstar.contacts
+                        set consent_state = 'opted_out', opt_out_at = now(), last_opt_out_at = now()
+                        where id = :id""").param("id", contactOf(first)).update();
+        assertThat(asStaff(
+                        shop,
+                        () -> moves.move(first, "scored", 0, MoveReason.CLIENT_REQUEST, false)
+                                .kind()))
+                .as("the second exit to Scored reads the contact's consent, which this member may read")
+                .isEqualTo("exit");
     }
 
     @Test

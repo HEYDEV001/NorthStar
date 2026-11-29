@@ -21,8 +21,9 @@ import java.util.UUID;
  * forcing a move), {@code no_active_membership}; 404 for a lead the caller cannot see, a deleted one or one of another
  * business (P9, P11); 409 {@link StaleLeadException stale_lead}, {@code workflow_version_unsupported},
  * {@code stage_unchanged}, {@code transition_not_allowed}, {@code transition_engine_only} (an exit only a verified
- * payment or refund event moves) and {@code contact_has_open_lead} (re-opening a closed lead whose contact has another
- * open lead); 422 {@code stage_unknown} (a stage the lead's version does not declare).
+ * payment or refund event moves), {@code exit_condition_not_met} (no exit to the stage whose {@code if} is true for the
+ * lead as read, step 3.4b; an admin's forced move overrides it) and {@code contact_has_open_lead} (re-opening a closed
+ * lead whose contact has another open lead); 422 {@code stage_unknown} (a stage the lead's version does not declare).
  */
 public interface LeadMoves {
 

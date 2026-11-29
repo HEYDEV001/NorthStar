@@ -5,8 +5,7 @@ import java.util.Locale;
 
 /**
  * What processing an engine event did ({@code events.outcome}, step 3.4a, workflow-spec.md section 6): one fixed code
- * per event, set with processed_at. {@code recorded_before_engine} is the migration's own and {@code condition_unknown}
- * arrives with step 3.4c, so neither is here.
+ * per event, set with processed_at. {@code recorded_before_engine} is the migration's own, so it is not here.
  */
 enum EventOutcome {
     NO_LEAD,
@@ -20,6 +19,7 @@ enum EventOutcome {
     NOT_ALLOWED,
     NO_EXIT,
     CONDITION_FALSE,
+    CONDITION_UNKNOWN,
     FAILED;
 
     String code() {
@@ -36,6 +36,7 @@ enum EventOutcome {
             case NOT_FOUND -> NOT_FOUND;
             case NO_EXIT -> NO_EXIT;
             case CONDITION_FALSE -> CONDITION_FALSE;
+            case CONDITION_UNKNOWN -> CONDITION_UNKNOWN;
         };
     }
 }

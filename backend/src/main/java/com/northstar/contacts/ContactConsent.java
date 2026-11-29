@@ -58,4 +58,13 @@ public interface ContactConsent {
      * @throws com.northstar.api.NotFoundException if the contact is not visible in the current tenant
      */
     boolean isOptedOut(UUID contactId);
+
+    /**
+     * Whether the contact has opted out, as last committed: a plain read with no lock (step 3.4b), for decisions that
+     * send nothing, such as a workflow condition's {@code opt_out}. An opt-out recorded meanwhile is not waited for; it
+     * has its own engine event. Before a send, use {@link #isOptedOut}. A contact the caller cannot see is not found.
+     *
+     * @throws com.northstar.api.NotFoundException if the contact is not visible in the current tenant
+     */
+    boolean hasOptedOut(UUID contactId);
 }
