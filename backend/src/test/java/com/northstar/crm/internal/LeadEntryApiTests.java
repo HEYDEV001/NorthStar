@@ -141,9 +141,16 @@ class LeadEntryApiTests {
                 .containsExactlyInAnyOrder(
                         "contact.created|contacts|" + contactId + "|" + team.adminUser(),
                         "lead.created|leads|" + leadId + "|" + team.adminUser());
-        assertThat(count("select count(*) from northstar.events where lead_id = :id", leadId))
-                .as("no staff.action kind is a lead's creation")
-                .isZero();
+        assertThat(admin.sql("""
+                        select e.type || '|' || e.dedupe_key || '|' || (e.payload->>'origin') || '|'
+                               || (e.payload->>'membership_id') || '|'
+                               || ((e.payload->>'at')::timestamptz = l.created_at)::text || '|'
+                               || (e.processed_at is null)::text
+                        from northstar.events e join northstar.leads l on l.id = e.lead_id
+                        where e.lead_id = :id""").param("id", leadId).query(String.class).list())
+                .as("lead.created, so the engine sees it (step 3.4a): IDs, a code and the lead's creation time")
+                .containsExactly(
+                        "lead.created|lead.created:" + leadId + "|manual|" + team.adminMembership() + "|true|true");
         assertThat(requestKeysOf(team.tenant()))
                 .containsExactly("lead.create|" + team.adminMembership() + "|" + leadId);
     }

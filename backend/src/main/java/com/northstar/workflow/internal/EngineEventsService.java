@@ -1,9 +1,11 @@
 package com.northstar.workflow.internal;
 
+import com.northstar.jobs.Jobs;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.EngineEvents;
+import com.northstar.workflow.LeadOrigin;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
@@ -17,8 +19,10 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * {@link EngineEvents} (steps 2.4b, 2.5, 2.7, 2.9c and 3.3): {@code insert ... on conflict (tenant_id, dedupe_key) do nothing} (P1),
- * native SQL with bind parameters and the tenant bound explicitly, inside the caller's transaction.
+ * {@link EngineEvents} (steps 2.4b, 2.5, 2.7, 2.9c, 3.3 and 3.4a): {@code insert ... on conflict (tenant_id, dedupe_key)
+ * do nothing} (P1), native SQL with bind parameters and the tenant bound explicitly, inside the caller's transaction.
+ * Every event stored queues its processing job ({@link ProcessEngineEvent}), created only once the caller's transaction
+ * commits ({@link Jobs}); a duplicate queues nothing.
  */
 @Service
 @Transactional(propagation = Propagation.MANDATORY)
@@ -29,6 +33,7 @@ class EngineEventsService implements EngineEvents {
     static final String MESSAGE_STATUS = "message.status";
     static final String STAFF_ACTION = "staff.action";
     static final String MOVE_STAGE = "move_stage";
+    static final String LEAD_CREATED = "lead.created";
 
     /** The events check allows 1 to 300 characters. */
     static final int MAX_DEDUPE_KEY_LENGTH = 300;
@@ -36,7 +41,8 @@ class EngineEventsService implements EngineEvents {
     private static final String INSERT_EVENT = """
             insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload)
             values (?, ?, ?, ?, cast(? as jsonb))
-            on conflict on constraint events_dedupe_key do nothing""";
+            on conflict on constraint events_dedupe_key do nothing
+            returning id""";
 
     private static final String INSERT_EVENT_WITH_ID = """
             insert into northstar.events (id, tenant_id, lead_id, type, dedupe_key, payload)
@@ -50,10 +56,12 @@ class EngineEventsService implements EngineEvents {
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
+    private final Jobs jobs;
 
-    EngineEventsService(JdbcClient jdbc, JsonMapper json) {
+    EngineEventsService(JdbcClient jdbc, JsonMapper json, Jobs jobs) {
         this.jdbc = jdbc;
         this.json = json;
+        this.jobs = jobs;
     }
 
     @Override
@@ -164,9 +172,10 @@ class EngineEventsService implements EngineEvents {
         payload.put("at", event.at().toString());
 
         UUID id = UUID.randomUUID();
+        UUID tenant = context.tenantId();
         int inserted = jdbc.sql(INSERT_EVENT_WITH_ID)
                 .param(id)
-                .param(context.tenantId())
+                .param(tenant)
                 .param(event.leadId())
                 .param(STAFF_ACTION)
                 .param(dedupeKey)
@@ -174,7 +183,26 @@ class EngineEventsService implements EngineEvents {
                 .update();
         // The key names the lead's version after the move, which only this move made.
         if (inserted != 1) throw new IllegalStateException("A stage move was recorded twice");
+        queue(tenant, id);
         return id;
+    }
+
+    @Override
+    public boolean recordLeadCreated(LeadCreated event) {
+        Objects.requireNonNull(event, "event");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("A lead entered by hand is recorded for admins and staff only");
+        }
+        String dedupeKey = LEAD_CREATED + ":" + event.leadId();
+
+        // IDs, a fixed code and a time only.
+        ObjectNode payload = json.createObjectNode();
+        payload.put("origin", LeadOrigin.MANUAL.code());
+        payload.put("membership_id", event.membershipId().toString());
+        payload.put("at", event.at().toString());
+
+        return insert(context.tenantId(), event.leadId(), LEAD_CREATED, dedupeKey, payload);
     }
 
     private boolean insert(UUID leadId, String type, String dedupeKey, ObjectNode payload) {
@@ -182,14 +210,21 @@ class EngineEventsService implements EngineEvents {
     }
 
     private boolean insert(UUID tenant, UUID leadId, String type, String dedupeKey, ObjectNode payload) {
-        return jdbc.sql(INSERT_EVENT)
-                        .param(tenant)
-                        .param(leadId)
-                        .param(type)
-                        .param(dedupeKey)
-                        .param(json.writeValueAsString(payload))
-                        .update()
-                == 1;
+        Optional<UUID> id = jdbc.sql(INSERT_EVENT)
+                .param(tenant)
+                .param(leadId)
+                .param(type)
+                .param(dedupeKey)
+                .param(json.writeValueAsString(payload))
+                .query(UUID.class)
+                .optional();
+        id.ifPresent(event -> queue(tenant, event));
+        return id.isPresent();
+    }
+
+    /** The event's processing job, created after the caller's transaction commits (none if it rolls back). */
+    private void queue(UUID tenant, UUID eventId) {
+        jobs.enqueue(ProcessEngineEvent.jobIdFor(eventId), new ProcessEngineEvent(tenant, eventId));
     }
 
     private static UUID systemTenant() {

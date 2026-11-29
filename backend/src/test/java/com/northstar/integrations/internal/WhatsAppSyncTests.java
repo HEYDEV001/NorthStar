@@ -537,6 +537,11 @@ class WhatsAppSyncTests {
             }
 
             @Override
+            public List<UUID> tenantsWithUnprocessedEvents(Duration olderThan) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
             public List<UUID> tenantsWithWhatsApp() {
                 return List.of(tenants);
             }

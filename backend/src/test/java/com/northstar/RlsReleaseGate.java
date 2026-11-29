@@ -112,37 +112,43 @@ record RlsReleaseGate(
             // updatable. Each list is filled in by the migration that creates the table.
             Map.of(
                     "northstar.actions",
-                            Set.of(
-                                    "status",
-                                    "result",
-                                    "attempts",
-                                    "next_attempt_at",
-                                    "lease_expires_at",
-                                    "last_attempt_at",
-                                    "last_error_class",
-                                    "last_error_code",
-                                    "approver_membership_id",
-                                    "approved_at",
-                                    // Set exactly when an action is cancelled (step 2.5); the recipient is written
-                                    // once.
-                                    "cancel_reason"),
-                    "northstar.webhook_events", Set.of("processed_at", "error"),
-                    // The engine sets processed_at (Phase 3); everything else is written once (step 2.4a).
-                    "northstar.events", Set.of("processed_at"),
+                    Set.of(
+                            "status",
+                            "result",
+                            "attempts",
+                            "next_attempt_at",
+                            "lease_expires_at",
+                            "last_attempt_at",
+                            "last_error_class",
+                            "last_error_code",
+                            "approver_membership_id",
+                            "approved_at",
+                            // Set exactly when an action is cancelled (step 2.5); the recipient is written
+                            // once.
+                            "cancel_reason"),
+                    "northstar.webhook_events",
+                    Set.of("processed_at", "error"),
+                    // The engine processes an event once, with its outcome and any failed attempts (step 3.4a);
+                    // everything else is written once (step 2.4a).
+                    "northstar.events",
+                    Set.of("processed_at", "outcome", "attempts", "error_code", "next_attempt_at"),
                     // provider_message_id, media_path, delivered_at and read_at are set once (messages_set_once,
                     // NSM01); status only moves forward (messages_status_forward, NSM02, step 2.7).
                     "northstar.messages",
-                            Set.of(
-                                    "status",
-                                    "error_code",
-                                    "sent_at",
-                                    "delivered_at",
-                                    "read_at",
-                                    "provider_message_id",
-                                    "media_path"),
-                    "northstar.payments", Set.of(),
-                    "northstar.invoices", Set.of(),
-                    "northstar.refunds", Set.of()),
+                    Set.of(
+                            "status",
+                            "error_code",
+                            "sent_at",
+                            "delivered_at",
+                            "read_at",
+                            "provider_message_id",
+                            "media_path"),
+                    "northstar.payments",
+                    Set.of(),
+                    "northstar.invoices",
+                    Set.of(),
+                    "northstar.refunds",
+                    Set.of()),
             // Tables app_user may update only in these columns, and never delete from. The declaration must match the
             // column grants exactly, so a migration that widens one fails the build.
             Map.of(
@@ -206,6 +212,7 @@ record RlsReleaseGate(
                     "northstar.accept_invite(p_token_hash text, p_email text)",
                     "northstar.tenants_with_due_actions()",
                     "northstar.tenants_with_unprocessed_webhooks(p_older_than interval)",
+                    "northstar.tenants_with_unprocessed_events(p_older_than interval)",
                     "northstar.set_invite_token(p_invite_id uuid, p_token_hash text)",
                     "northstar.whatsapp_tenants(p_phone_number_ids text[])",
                     "northstar.whatsapp_waba_tenants(p_waba_ids text[])",
