@@ -39,6 +39,14 @@ public interface TenantDirectory {
     List<UUID> tenantsWithUnprocessedWebhooks(Duration olderThan);
 
     /**
+     * Tenants where a lead's oldest unprocessed engine event (the lead-less events count as one queue) was stored more
+     * than {@code olderThan} ago and never attempted, or waits for a retry due more than {@code olderThan} ago, on the
+     * database's clock (step 3.4a). Runs without a tenant scope through the allowlisted
+     * northstar.tenants_with_unprocessed_events(), which returns IDs only.
+     */
+    List<UUID> tenantsWithUnprocessedEvents(Duration olderThan);
+
+    /**
      * Tenants whose WhatsApp integration is connected with a credential and who have at least one WhatsApp number: the
      * ones the scheduled WhatsApp sync syncs (step 2.8a). Runs without a tenant scope through the allowlisted
      * northstar.tenants_with_whatsapp(), which returns IDs only.

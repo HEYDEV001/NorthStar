@@ -40,6 +40,12 @@ interface TenantGuardedConnection extends Connection {
     void beginUnprocessedWebhookScan() throws SQLException;
 
     /**
+     * Sets no context and allows exactly one statement, the scan for tenants with engine events waiting past a grace
+     * period (step 3.4a). Used by the engine's event sweep, which starts without a tenant; it returns tenant IDs only.
+     */
+    void beginUnprocessedEventScan() throws SQLException;
+
+    /**
      * Sets no context and allows exactly one statement, the WhatsApp routing lookup (step 2.2). Used for an inbound
      * webhook before its tenant is known; it returns phone number IDs and tenant IDs only.
      */

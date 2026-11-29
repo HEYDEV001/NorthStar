@@ -24,10 +24,13 @@ public interface EngineMoves {
     int MAX_ATTEMPTS = 3;
 
     /**
-     * Moves the lead along an exit of its current stage to {@code toStage}, only if that exit's {@code on} is the
-     * trigger's event. Exit conditions ({@code if}) are the caller's to evaluate (step 3.4).
+     * Moves the lead along the first exit of its current stage, in list order, whose {@code on} is the trigger's event
+     * and whose {@code if} is true (step 3.4, workflow-spec.md section 6). The exit is chosen again on every attempt, from
+     * the lead as it then is. Until step 3.4b evaluates conditions, an exit that has an {@code if} is passed over. When
+     * the first such exit cannot be followed (its stage is not declared, or it re-opens a lead whose contact has another
+     * open lead) the move is not allowed; a later exit is not tried.
      */
-    Result followExit(UUID leadId, String toStage, Trigger trigger);
+    Result followExit(UUID leadId, Trigger trigger);
 
     /** Moves an open lead to Needs Human, remembering the stage it came from. A lead already there: unchanged. */
     Result toNeedsHuman(UUID leadId, Trigger trigger, String reason);
@@ -55,18 +58,26 @@ public interface EngineMoves {
         /** The lead's version has no schema_version, or one the engine does not know. */
         VERSION_UNSUPPORTED,
         /** No such lead in the tenant, or a deleted one. */
-        NOT_FOUND;
+        NOT_FOUND,
+        /** No exit of the lead's stage is on the trigger's event (step 3.4). */
+        NO_EXIT,
+        /** Exits of the lead's stage are on the trigger's event, and no {@code if} is true (step 3.4). */
+        CONDITION_FALSE;
 
         public String code() {
             return name().toLowerCase(Locale.ROOT);
         }
     }
 
-    /** Who caused a move the engine makes: the AI, the system (timers, actions), or the client (a message, a tap). */
+    /**
+     * Who caused a move the engine makes: the AI, the system (timers, actions), the client (a message, a tap), or a
+     * member whose action the engine acts on (a take over or hand back, a lead they entered; step 3.4a).
+     */
     enum Actor {
         AI,
         SYSTEM,
-        CONTACT;
+        CONTACT,
+        STAFF;
 
         public String code() {
             return name().toLowerCase(Locale.ROOT);
@@ -75,9 +86,10 @@ public interface EngineMoves {
 
     /**
      * The event behind a move: its type (workflow-spec.md section 6), its {@code events} row when it has one (the
-     * timeline row references it), and its actor.
+     * timeline row references it), its actor, and for a {@link Actor#STAFF} actor, and only for one, the member's
+     * membership, which the timeline row names.
      */
-    record Trigger(String eventType, UUID eventId, Actor actor) {
+    record Trigger(String eventType, UUID eventId, Actor actor, UUID membershipId) {
 
         private static final Pattern EVENT_TYPE = Pattern.compile("[a-z]+(\\.[a-z_]+)+");
 
@@ -86,6 +98,14 @@ public interface EngineMoves {
             if (eventType == null || !EVENT_TYPE.matcher(eventType).matches()) {
                 throw new IllegalArgumentException("eventType must be an event type of workflow-spec.md section 6");
             }
+            if ((actor == Actor.STAFF) != (membershipId != null)) {
+                throw new IllegalArgumentException("A staff actor, and only one, names its membership");
+            }
+        }
+
+        /** A trigger whose actor is not a member. */
+        public Trigger(String eventType, UUID eventId, Actor actor) {
+            this(eventType, eventId, actor, null);
         }
     }
 

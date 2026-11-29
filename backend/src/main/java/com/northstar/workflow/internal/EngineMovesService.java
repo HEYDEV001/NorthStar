@@ -11,6 +11,7 @@ import com.northstar.workflow.LeadChangedConcurrentlyException;
 import com.northstar.workflow.internal.StageChanges.Applied;
 import com.northstar.workflow.internal.StageChanges.Cause;
 import com.northstar.workflow.internal.StageChanges.LeadRow;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -56,6 +57,9 @@ class EngineMovesService implements EngineMoves {
 
     private record NotAllowed(String code) implements Plan {}
 
+    /** No exit to take for the trigger's event: none is on it, or none of those has a true condition. */
+    private record NotTaken(Result result) implements Plan {}
+
     private record Change(String to, MoveKind kind) implements Plan {}
 
     @FunctionalInterface
@@ -64,16 +68,22 @@ class EngineMovesService implements EngineMoves {
     }
 
     @Override
-    public Result followExit(UUID leadId, String toStage, Trigger trigger) {
-        Objects.requireNonNull(toStage, "toStage");
+    public Result followExit(UUID leadId, Trigger trigger) {
         return run(leadId, trigger, null, null, (graph, lead) -> {
             if (!graph.declares(lead.stage())) return new NotAllowed(LEAD_STAGE_NOT_IN_VERSION);
-            // Format v1 refuses an exit to its own stage; a version from before it could still hold one.
-            if (toStage.equals(lead.stage())) return new NotAllowed(NO_SUCH_EXIT);
-            boolean exit = graph.exits(lead.stage()).stream()
-                    .anyMatch(e -> e.to().equals(toStage) && e.on().equals(trigger.eventType()));
-            if (!exit || !graph.declares(toStage)) return new NotAllowed(NO_SUCH_EXIT);
-            return new Change(toStage, MoveKind.EXIT);
+            List<WorkflowGraph.Exit> onEvent = graph.exits(lead.stage()).stream()
+                    .filter(exit -> exit.on().equals(trigger.eventType()))
+                    .toList();
+            if (onEvent.isEmpty()) return new NotTaken(Result.NO_EXIT);
+            // The first in list order wins (decided in step 3.1). Conditions are evaluated from step 3.4b; until then
+            // an exit that has one is passed over.
+            Optional<WorkflowGraph.Exit> first =
+                    onEvent.stream().filter(exit -> !exit.conditional()).findFirst();
+            if (first.isEmpty()) return new NotTaken(Result.CONDITION_FALSE);
+            String to = first.get().to();
+            // Format v1 refuses an exit to its own stage or an undeclared one; a version from before it could hold one.
+            if (to.equals(lead.stage()) || !graph.declares(to)) return new NotAllowed(NO_SUCH_EXIT);
+            return new Change(to, MoveKind.EXIT);
         });
     }
 
@@ -147,6 +157,14 @@ class EngineMovesService implements EngineMoves {
             Plan plan = planner.plan(graph, lead);
             if (plan instanceof Unchanged) return Result.UNCHANGED;
             if (plan instanceof NotAllowed refusal) return notAllowed(leadId, refusal.code());
+            if (plan instanceof NotTaken notTaken) {
+                log.info(
+                        "lead.exit_not_taken lead_id={} event={} reason={}",
+                        leadId,
+                        trigger.eventType(),
+                        notTaken.result().code());
+                return notTaken.result();
+            }
             Change change = (Change) plan;
             if (WorkflowGraph.isClosing(lead.stage())
                     && StageRules.isOpen(change.to())
@@ -166,7 +184,9 @@ class EngineMovesService implements EngineMoves {
                     tenant,
                     moved.get(),
                     change.kind(),
-                    StageChanges.Actor.of(trigger.actor().code()),
+                    trigger.actor() == Actor.STAFF
+                            ? StageChanges.Actor.staff(trigger.membershipId())
+                            : StageChanges.Actor.of(trigger.actor().code()),
                     cause,
                     reason,
                     ruleId);

@@ -48,6 +48,9 @@ class ConversationControlService implements ConversationControl {
             where tenant_id = ? and id = ? and taken_over_at is null
             returning taken_over_at""";
 
+    private static final String AUTOMATION_PAUSED = """
+            select automation_paused from northstar.conversations where tenant_id = ? and id = ?""";
+
     private static final String HAND_BACK = """
             update northstar.conversations
             set automation_paused = false, taken_over_by_membership_id = null, taken_over_at = null
@@ -130,6 +133,17 @@ class ConversationControlService implements ConversationControl {
                             at == null ? null : at.toInstant());
                 })
                 .single();
+    }
+
+    @Override
+    public boolean automationPaused(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        return jdbc.sql(AUTOMATION_PAUSED)
+                .param(TenantScope.require().tenantId())
+                .param(conversationId)
+                .query(Boolean.class)
+                .optional()
+                .orElseThrow(() -> new NotFoundException("conversation", conversationId));
     }
 
     private static UUID memberTenant() {

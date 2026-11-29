@@ -35,7 +35,7 @@ A business's workflow is a versioned set of stages; events move leads between st
 | Action | One side effect with status, attempts and idempotency key | `actions` |
 | Approval | A staff decision required before an action executes (approval mode) | `actions` (status Needs Review) |
 
-**Runtime loop:** event arrives → engine loads lead + its workflow version → evaluates triggers for the current stage → if a transition is allowed, moves the stage and records it → runs entry actions of the new stage → schedules timers. Every step of the loop is written to the lead's timeline.
+**Runtime loop:** event arrives → engine loads lead + its workflow version → evaluates triggers for the current stage → if a transition is allowed, moves the stage and records it → runs entry actions of the new stage → schedules timers. Every step of the loop is written to the lead's timeline. How the engine processes events (once, in order per lead, with an outcome on each) is section 6's, from step 3.4.
 
 ## 3. Lead states and allowed transitions
 
@@ -89,7 +89,8 @@ How step 3.3 builds the state machine (decided 28 Nov 2026, the 3.3 plan). A lea
 | Forced | any stage → any other stage of the version | — | Admins only, always with a reason; audited (`lead.stage_forced`) |
 
 - **Open and closing stages.** `junk`, `lost`, `completed` and `cancelled` close a lead; every other stage is open. Entering a closing stage from an open one sets `closed_at`, so the contact is free for a new lead (W2); leaving one for an open stage clears it, and is refused (409 `contact_has_open_lead`) while the contact has another open lead (one open lead per contact). A move from one closing stage to another keeps `closed_at`.
-- **Not yet.** "Not Booked or later" (Lost) and "Booked / Scheduled" (Cancelled) name stages format v1 cannot identify, so until step 3.5 defines them a lead may move to Lost from any open stage, and to Cancelled only along an exit its version declares or by an admin's forced move. Exit conditions (`if`) are evaluated from step 3.4, for members' moves too.
+- **Not yet.** "Not Booked or later" (Lost) and "Booked / Scheduled" (Cancelled) name stages format v1 cannot identify, so until step 3.5 defines them a lead may move to Lost from any open stage, and to Cancelled only along an exit its version declares or by an admin's forced move. Exit conditions (`if`) are evaluated from step 3.4b, for members' moves too; until then the engine never takes an exit that has one (section 6), and a member's move along one is checked as in step 3.3.
+- **The engine's exit** (step 3.4): on an event, the first exit of the lead's stage, in list order, whose `on` is the event and whose `if` is true (section 6).
 - **Needs Human** remembers the stage it was entered from (`leads.previous_stage`, set exactly while the lead is in it), so a hand back returns to exactly that stage. From Needs Human a member hands back, moves to Lost or follows an exit the version gives Needs Human itself; anything else is two moves (hand back, then an exit) or an admin's forced move.
 - **Every stage must be declared** in the lead's version, the target of a forced move included (else 422 `stage_unknown`); a lead whose own stage is not declared moves only by force.
 - **Every change** moves `stage`, `stage_entered_at` and the lead's `version` (P7) in one update that checks the version, and writes one `stage_changed` timeline row (actor, from, to, trigger, reason; `data-model.md` section 10). A lead's creation writes the first one (— → New). A member's move also records a `staff.action` event (section 6, action `move_stage`); a forced move also writes an audit entry.
@@ -185,8 +186,37 @@ Every input to the engine is a normalised event with a unique ID; the same event
 | `calendar.changed` | Google Calendar sync | event ID + updated time |
 | `sheet.edited` (opted-in fields only) | Sheets poll | row ID + version |
 | `integration.disconnected` | Any connector | provider + tenant + time |
+| `lead.created` (step 3.4a: a lead a member enters by hand, step 2.10) | Dashboard | `lead.created:<lead ID>` |
 
 **Trigger format:** `on: <event>` + optional `if: <condition>` + `do: transition | action[]`. Triggers are evaluated only for the lead's current stage plus global triggers (opt-out, takeover, cancellation).
+
+How the engine processes events (decided 29 Nov 2026, the 3.4 plan; step 3.4a builds the processor, 3.4b conditions, 3.4c format v2):
+
+- **Once, in order per lead.** Every event recorded queues the engine's job for its lead once the recording transaction commits. The job takes a transaction advisory lock for the lead, which nothing else takes, so a lead's events are processed one at a time, oldest first (`received_at`, then ID), each in its own transaction. "Received order" is the order among events already stored: an event committed after one stamped later is processed when the engine sees it, never skipped. An event is processed once (P1): its `outcome` (a fixed code, below) and `processed_at` are set in the transaction that does its work, and the engine never processes it again. An event with no lead is closed as `no_lead`.
+- **Global triggers come first,** whatever the lead's stage. A take over (`staff.action` with action `take_over`, step 2.9c) moves the lead to Needs Human, and a hand back (`hand_back`) back to the stage it came from (section 3), each with the member who did it as the timeline row's actor; a lead already in Needs Human is left as it is, so its hand back returns it to the stage it was in before. A member's stage move (`move_stage`, step 3.3) is a move already made and is never made again (`member_move`). An opt-out (`optout.received`) never changes stage (section 3; `opted_out`). Cancellation joins with its staff action (step 3.5).
+- **Automation paused.** While the lead's conversation is taken over (`conversations.automation_paused`, section 13), every other event is recorded as `automation_paused`: the engine moves nothing and starts nothing for it, and nothing is replayed when the conversation is handed back. Members' own moves still work (section 3).
+- **Exits.** Otherwise the engine reads the current stage's exits in list order, and the first whose `on` is the event and whose `if` is true wins (decided in step 3.1); it moves through the state machine (section 3), which checks the move against the lead's own version (W36). In step 3.4a an exit that has an `if` is passed over (`condition_false`) until step 3.4b evaluates conditions (section 7). Entry actions of the new stage are step 3.5's.
+- **Failures** follow section 10's engine-event row. A failed attempt records `attempts`, a fixed `error_code` and `next_attempt_at`, and the lead's later events wait behind it, so their order holds. After the last attempt the event is closed as `failed` with its last code and the final-failure alert; the lead stays where it is (decided 29 Nov 2026) and its later events go on. A missing tenant context is never recorded: the job fails loudly (P10).
+- **The sweep.** Every minute the engine looks for leads whose oldest unprocessed event is still waiting 2 minutes after it was stored, or 2 minutes after its retry was due, and queues their jobs again, so a job lost between a commit and its creation, or a worker that died, never leaves an event behind.
+- **Before the engine.** Events still unprocessed when step 3.4a was deployed were closed as `recorded_before_engine` and are never replayed (decided in step 3.3); they exist only in development and staging data.
+- **Manual leads.** A lead a member enters by hand (step 2.10) records `lead.created` in the same transaction, with its origin, the member and the time, so the engine sees it. An inbound lead records none: its first `message.received` (`lead: opened`) already says it was created. Format v1 has no exit on `lead.created`; format v2 does (step 3.4c). With the default template's revision 1 (section 14), New → Qualifying is on `message.received`, so a manual lead waits in New until the client writes, and a member can move it by hand. Nothing runs a qualify step yet: the AI is Phase 4, and the "AI enabled for workspace and conversation" guard (section 3) waits for its setting.
+
+| Outcome | When |
+| --- | --- |
+| `recorded_before_engine` | Stored before step 3.4a and closed by its migration |
+| `no_lead` | The event has no lead |
+| `not_found` | The lead is deleted |
+| `version_unsupported` | The lead's workflow version cannot be run (section 3) |
+| `opted_out` | An opt-out; stage unchanged |
+| `member_move` | A member's stage move, already made |
+| `automation_paused` | The lead's conversation is taken over |
+| `moved` | The lead moved: an exit, a take over or a hand back |
+| `unchanged` | A take over of a lead already in Needs Human, or a hand back of one not in it |
+| `not_allowed` | The lead's version refuses the move from where the lead is (a closed lead, an undeclared stage, a contact with another open lead) |
+| `no_exit` | No exit of the lead's stage is `on` this event |
+| `condition_false` | Exits on this event exist, and no `if` is true |
+| `condition_unknown` | An exit's `if` read a value the engine cannot know yet (step 3.4c) |
+| `failed` | Every attempt failed (section 10) |
 
 ## 7. Conditions and rules format
 
@@ -295,10 +325,11 @@ Every side effect runs as an action through the job queue with a status, an idem
 | Email send (Resend) | Same as WhatsApp send (6 attempts) | Failed; alert; for an invite, the admin resends it |
 | WhatsApp sync (steps 2.8a and 2.8b: numbers and templates) | A first try plus 2 retries (3 attempts), waiting 30 s → 5 min; window 5.5 min | Failed; alert; the stored values stay as they were, and the next scheduled sync (one per business every 6 hours) tries again |
 | AI call | 3 attempts | Escalate lead to Needs Human |
+| Engine event (step 3.4a: processing one `events` row, section 6; not an action) | Same as WhatsApp send (6 attempts); the lead's later events wait behind it | Closed as `failed` with its last code; alert; the lead stays where it is and its later events go on |
 
 **Failed Actions screen:** shows lead, action, error, attempts, last try; buttons Retry, Skip (with reason), Open lead.
 
-**Alerts:** same action failing 3 times, or any integration failing for more than 30 minutes, notifies the business admin; repeated failures across tenants notify the Northstar admin. An action raises at most one alert at its third failed attempt and at most one when it fails for good; when its third attempt is also its last, only the final-failure alert is sent. An auth pause raises its own alert; a blocked pause raises none, as the change that blocks it is reported where it happens (a template's status change, `integration-specs.md` section 2).
+**Alerts:** same action failing 3 times, or any integration failing for more than 30 minutes, notifies the business admin; repeated failures across tenants notify the Northstar admin. An action raises at most one alert at its third failed attempt and at most one when it fails for good; when its third attempt is also its last, only the final-failure alert is sent. An auth pause raises its own alert; a blocked pause raises none, as the change that blocks it is reported where it happens (a template's status change, `integration-specs.md` section 2). An engine event (step 3.4a) alerts the same way, at its third failed attempt and when it fails for good; until notifications land these are WARN and ERROR log lines with IDs and codes only.
 
 ## 11. AI contract per stage
 
@@ -416,7 +447,7 @@ The one exception, step 2.9b (decided 22 Nov 2026):
 2. In the same transaction, the conversation's automated sends not yet sent (from the system or the AI; pending, waiting for review, or paused for auth or a blocked template) are cancelled as `conversation_taken_over` and their messages failed with that code. Staff replies continue, and a send already being attempted is left to finish.
 3. While it is taken over, queueing refuses automated sends to the conversation, and the engine (Phase 3) and the AI (Phase 4) do not act on it. Inbound messages, staff replies and timers never hand it back.
 4. Only a hand back resumes automation; nothing it cancelled is re-queued. Handing back a conversation that is not taken over changes nothing.
-5. Each take over and hand back writes an audit entry (`conversation.taken_over` / `conversation.handed_back`, from and to `automated` and `taken_over`) and, when the conversation's contact has an open lead the member can see, a `staff.action` event on it with its fixed reason (`conversation_taken_over` / `conversation_handed_back`): the engine acts on leads only.
+5. Each take over and hand back writes an audit entry (`conversation.taken_over` / `conversation.handed_back`, from and to `automated` and `taken_over`) and, when the conversation's contact has an open lead the member can see, a `staff.action` event on it with its fixed reason (`conversation_taken_over` / `conversation_handed_back`): the engine acts on leads only. From step 3.4a the engine moves that lead to Needs Human on the take over and back to the stage it came from on the hand back, and while the conversation is taken over it records every other event of the lead as `automation_paused` and moves nothing (section 6).
 
 ## 14. Industry templates
 
@@ -440,7 +471,7 @@ The advance percentages and durations above are starting defaults, not recommend
 
 | Stage | Step and parameters | Timers | Exits | Approval |
 | --- | --- | --- | --- | --- |
-| `new` New | — | — | → `qualifying` on `message.received`: the first inbound message creates a lead (section 3's "lead created"; step 3.4 decides manual leads and the "AI enabled" guard) | No |
+| `new` New | — | — | → `qualifying` on `message.received`: the first inbound message creates a lead (section 3's "lead created"); a lead entered by hand waits in New until the client writes, and the "AI enabled" guard waits for its setting (step 3.4, section 6) | No |
 | `qualifying` Qualifying | `qualify`: `required_fields` service, date, time, location, budget (section 4) | `follow_up` after 4 h and 24 h, counted from the timer's start, 2 attempts (section 8) | → `scored` on `ai.fields_extracted` with `all_required_fields` (section 3) | No |
 | `scored` Scored | `score`: hot 75, warm 50 (section 18's assumed thresholds); `meta_lead_event` on (section 4) | — | None yet | No |
 | `needs_human`, `lost` | — | — | The engine's own moves (section 3) | — |
@@ -537,7 +568,7 @@ Published as version 3 of a workflow, the stored document also carries `"workflo
 | --- | --- |
 | Document | `schema_version`✱: the integer 1. `template`: the industry template (section 14), one of `shoot_production`, `agency`, `ac_home_service`, `coaching` and `blank`, and the workflow's own. `approval_mode`: a boolean. `meta_conversion_stage`: a stage key. `quiet_hours`: `{"start"✱, "end"✱}`, 24-hour `HH:MM`, start and end different. `stages`✱: a non-empty list. `filter_rules`, `step_conditions`: lists (section 7). `workflow_id`, `version`: written by publishing only |
 | Stage | `key`✱: 1–50 lowercase letters, digits and `_`, starting with a letter; unique. `name`: 1–60 characters, not blank; required except on the reserved stages. `step`: a step type (section 5). `params`: that step's parameters (below), only with a `step`. `timers`, `exits`: lists. `approval`: a boolean (section 9; how it combines with `approval_mode` and the business's own setting is step 3.7's) |
-| Exit | `to`✱: a declared stage, not the exit's own. `on`✱: an event of section 6 except `optout.received` (an opt-out never changes stage, section 3). `if`: a condition (section 7). `action`: no action names exist in v1, so any value is refused (step 3.5) |
+| Exit | `to`✱: a declared stage, not the exit's own. `on`✱: an event of section 6 except `optout.received` (an opt-out never changes stage, section 3) and `lead.created` (added in step 3.4a; format v2 accepts it, step 3.4c). `if`: a condition (section 7). `action`: no action names exist in v1, so any value is refused (step 3.5) |
 | Timer | `type`✱: `follow_up` (section 8's other timers arrive with their steps, step 3.6); at most one of a type per stage. `after_hours`✱: a non-empty, strictly increasing list of positive integers. `max_attempts`✱: an integer from 1 to the number of `after_hours` |
 | Filter rule | `id`✱: in stage-key form; unique. `if`✱: a condition. `then`✱: `junk`, which must be a declared stage. `reason`✱: 1–200 characters, not blank. Filter rules need a stage whose step is `score`; there is no `rules` parameter |
 | Step condition | `step`✱: a step type some stage uses, or `payment.<kind>` for a payment stage of that kind. Exactly one of `enabled_if` and `skip_if`: a condition |
@@ -587,7 +618,7 @@ Not in v1, until the step that builds each executor defines its shape: `catalogu
 | `stage_unknown` | A reference to an undeclared stage: an exit's `to`, a filter rule's `then`, `meta_conversion_stage` |
 | `stage_unreachable` | A stage `new` cannot reach (not checked when `new` is missing) |
 | `step_unknown` | Not a step type, or a step condition naming a step no stage uses |
-| `event_unknown` | Not an event of section 6 |
+| `event_unknown` | Not an event of section 6 (in v1, `lead.created` too) |
 | `event_not_allowed` | `optout.received` as an exit's trigger |
 | `action_unknown` | An exit's `action` (none exist in v1) |
 | `template_unknown` | Not one of the five industry templates |

@@ -14,8 +14,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
  * northstar.events, the engine's input log (step 2.4a, data-model.md section 6), through the real app_user login with
- * RLS: one event per dedupe key in its tenant (P1), the checks that keep it to IDs, its lifecycle grants, and who sees
- * which event (P11, P10). Another tenant's rows are covered for every table by CrossTenantLeakTests.
+ * RLS: one event per dedupe key in its tenant (P1), the checks that keep it to IDs, its processing state (step 3.4a),
+ * its lifecycle grants, and who sees which event (P11, P10). Another tenant's rows are covered for every table by
+ * CrossTenantLeakTests.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -87,6 +88,48 @@ class EventsSchemaTests {
     }
 
     @Test
+    void theProcessingStateIsChecked() {
+        UUID tenant = data.tenant();
+        // processed_at, outcome, attempts, error_code, next_attempt_at, as SQL
+        for (String[] good : new String[][] {
+            {"null", "null", "0", "null", "null"}, // waiting for its first attempt
+            {"now()", "'moved'", "0", "null", "null"}, // processed
+            {"null", "null", "2", "'database_conflict'", "now() + interval '1 minute'"}, // waiting for its retry
+            {"now()", "'no_exit'", "2", "null", "null"}, // processed after two failed attempts, the code cleared
+            {"now()", "'failed'", "6", "'processing_failed'", "null"} // failed for good, the last code kept
+        }) {
+            assertThat(insertState(tenant, good)).as(String.join(", ", good)).isOne();
+        }
+        for (String[] bad : new String[][] {
+            {"now()", "null", "0", "null", "null"}, // processed without an outcome
+            {"null", "'moved'", "0", "null", "null"}, // an outcome without processed_at
+            {"now()", "'done'", "0", "null", "null"}, // not an outcome code
+            {"now()", "'failed'", "0", "null", "null"}, // failed without a failed attempt
+            {"now()", "'failed'", "6", "null", "null"}, // failed without its code
+            {"now()", "'moved'", "1", "'database_conflict'", "null"}, // a code kept on an event processed after all
+            {"null", "null", "0", "null", "now()"}, // a retry time without a failed attempt
+            {"null", "null", "1", "'database_conflict'", "null"}, // a failed attempt without its retry time
+            {"null", "null", "1", "null", "now()"}, // a failed attempt without its code
+            {"now()", "'failed'", "6", "'processing_failed'", "now()"}, // a retry time on a closed event
+            {"null", "null", "-1", "null", "null"}, // negative attempts
+            {"null", "null", "1", "'Database conflict'", "now()"} // not a fixed code
+        }) {
+            assertThatThrownBy(() -> insertState(tenant, bad))
+                    .as(String.join(", ", bad))
+                    .hasMessageContaining("check constraint");
+        }
+        assertThat(admin.sql("""
+                        insert into northstar.events (tenant_id, type, dedupe_key)
+                        values (:t, 'lead.created', :key) returning type""")
+                        .param("t", tenant)
+                        .param("key", "lead.created:" + UUID.randomUUID())
+                        .query(String.class)
+                        .single())
+                .as("a lead entered by hand records lead.created (step 3.4a)")
+                .isEqualTo("lead.created");
+    }
+
+    @Test
     void anEventsLeadMustBeItsTenantsOwn() {
         UUID tenant = data.tenant();
         UUID foreignTenant = data.tenant();
@@ -103,8 +146,9 @@ class EventsSchemaTests {
     }
 
     @Test
-    void onlyProcessedAtChangesAndNothingIsDeleted() {
-        assertThat(appUserColumns("UPDATE")).containsExactly("processed_at");
+    void onlyTheProcessingColumnsChangeAndNothingIsDeleted() {
+        assertThat(appUserColumns("UPDATE"))
+                .containsExactlyInAnyOrder("processed_at", "outcome", "attempts", "error_code", "next_attempt_at");
         assertThat(appUserColumns("INSERT"))
                 .containsExactlyInAnyOrder("id", "tenant_id", "lead_id", "type", "dedupe_key", "payload");
         assertThat(admin.sql("""
@@ -123,7 +167,8 @@ class EventsSchemaTests {
                 tenant,
                 NIL_USER,
                 "system",
-                jdbc -> assertThat(jdbc.sql("update northstar.events set processed_at = now() where id = :id")
+                jdbc -> assertThat(jdbc.sql(
+                                        "update northstar.events set processed_at = now(), outcome = 'moved' where id = :id")
                                 .param("id", event)
                                 .update())
                         .isEqualTo(1));
@@ -219,6 +264,17 @@ class EventsSchemaTests {
                         .param("payload", "{\"webhook_event_id\": \"" + UUID.randomUUID() + "\"}")
                         .query(UUID.class)
                         .list());
+    }
+
+    /** An event in the given processing state: processed_at, outcome, attempts, error_code, next_attempt_at as SQL. */
+    private int insertState(UUID tenant, String[] state) {
+        return admin.sql("""
+                        insert into northstar.events
+                          (tenant_id, type, dedupe_key, processed_at, outcome, attempts, error_code, next_attempt_at)
+                        values (:t, 'message.received', :key, %s, %s, %s, %s, %s)""".formatted((Object[]) state))
+                .param("t", tenant)
+                .param("key", "k-" + UUID.randomUUID())
+                .update();
     }
 
     private static int insert(JdbcClient jdbc, UUID tenant, UUID lead) {

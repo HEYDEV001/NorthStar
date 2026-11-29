@@ -4,6 +4,7 @@ import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.LeadEntry;
 import com.northstar.workflow.LeadIntake;
 import com.northstar.workflow.LeadOrigin;
@@ -20,8 +21,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * {@link LeadEntry} (step 2.10; a new lead's first timeline row since step 3.3). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7).
- * MANDATORY: each call joins the entry's transaction, so a lead is stored with its contact or not at all.
+ * {@link LeadEntry} (step 2.10; a new lead's first timeline row since step 3.3, and its {@code lead.created} event since
+ * step 3.4a). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7). MANDATORY: each call
+ * joins the entry's transaction, so a lead is stored with its contact, its timeline row and its event, or not at all.
  */
 @Service
 @Transactional(propagation = Propagation.MANDATORY)
@@ -33,7 +35,8 @@ class LeadEntryService implements LeadEntry {
             insert into northstar.leads
               (id, tenant_id, contact_id, workflow_version_id, stage, origin, assigned_membership_id)
             values (?, ?, ?, ?, ?, ?, ?)
-            on conflict (tenant_id, contact_id) where closed_at is null and deleted_at is null do nothing""";
+            on conflict (tenant_id, contact_id) where closed_at is null and deleted_at is null do nothing
+            returning created_at""";
 
     private static final String OPEN_LEAD = """
             select id from northstar.leads
@@ -48,12 +51,19 @@ class LeadEntryService implements LeadEntry {
     private final StageChanges changes;
     private final WorkflowGraphs graphs;
     private final TenantDirectory tenants;
+    private final EngineEvents events;
 
-    LeadEntryService(JdbcClient jdbc, StageChanges changes, WorkflowGraphs graphs, TenantDirectory tenants) {
+    LeadEntryService(
+            JdbcClient jdbc,
+            StageChanges changes,
+            WorkflowGraphs graphs,
+            TenantDirectory tenants,
+            EngineEvents events) {
         this.jdbc = jdbc;
         this.changes = changes;
         this.graphs = graphs;
         this.tenants = tenants;
+        this.events = events;
     }
 
     @Override
@@ -72,16 +82,17 @@ class LeadEntryService implements LeadEntry {
         Objects.requireNonNull(workflowVersionId, "workflowVersionId");
         Objects.requireNonNull(assignedMembershipId, "assignedMembershipId");
         UUID tenant = memberTenant();
-        boolean opened = jdbc.sql(INSERT_LEAD)
-                        .param(leadId)
-                        .param(tenant)
-                        .param(contactId)
-                        .param(workflowVersionId)
-                        .param(LeadIntake.FIRST_STAGE)
-                        .param(LeadOrigin.MANUAL.code())
-                        .param(assignedMembershipId)
-                        .update()
-                == 1;
+        Optional<OffsetDateTime> created = jdbc.sql(INSERT_LEAD)
+                .param(leadId)
+                .param(tenant)
+                .param(contactId)
+                .param(workflowVersionId)
+                .param(LeadIntake.FIRST_STAGE)
+                .param(LeadOrigin.MANUAL.code())
+                .param(assignedMembershipId)
+                .query((row, n) -> row.getObject(1, OffsetDateTime.class))
+                .optional();
+        boolean opened = created.isPresent();
         if (opened) {
             // Its first timeline row (step 3.3): the member who entered it, with no event behind it.
             UUID me = tenants.currentMembershipId()
@@ -94,6 +105,9 @@ class LeadEntryService implements LeadEntry {
                     LeadIntake.FIRST_STAGE,
                     StageChanges.Actor.staff(me),
                     new StageChanges.Cause(null, null, null));
+            // So the engine sees it (step 3.4a): an inbound lead's first message.received says the same.
+            events.recordLeadCreated(
+                    new EngineEvents.LeadCreated(leadId, me, created.get().toInstant()));
         }
         return opened;
     }

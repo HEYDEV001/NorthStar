@@ -112,6 +112,18 @@ class TenantDirectoryService implements TenantDirectory {
     }
 
     @Override
+    public List<UUID> tenantsWithUnprocessedEvents(Duration olderThan) {
+        if (olderThan == null || olderThan.isNegative()) {
+            throw new IllegalArgumentException("olderThan must be zero or positive");
+        }
+        return scanTenantIds(
+                "Unprocessed-event scan",
+                TenantGuardDataSource.UNPROCESSED_EVENT_TENANTS,
+                TenantGuardedConnection::beginUnprocessedEventScan,
+                statement -> statement.setString(1, olderThan.toString()));
+    }
+
+    @Override
     public List<UUID> tenantsWithWhatsApp() {
         return scanTenantIds(
                 "WhatsApp tenant scan",

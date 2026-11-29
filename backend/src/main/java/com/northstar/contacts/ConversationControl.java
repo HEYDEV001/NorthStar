@@ -8,8 +8,8 @@ import java.util.UUID;
  * Taking a conversation over and handing it back (step 2.9c, build-document.md section 3: an admin takes over any
  * conversation, a staff member their assigned ones). Taking over pauses automation for the conversation
  * ({@code automation_paused}) and records who and when; only handing it back resumes it. Every method runs only inside
- * the caller's transaction (none is opened here), in the current tenant, and only for an admin or a staff member, who
- * is the member recorded; a conversation the caller cannot see is not found (P9, P11).
+ * the caller's transaction (none is opened here), in the current tenant; taking over and handing back only for an
+ * admin or a staff member, who is the member recorded. A conversation the caller cannot see is not found (P9, P11).
  *
  * <p>Lock order, as every path that touches a conversation's messages: the conversation's contact (shared), then the
  * conversation; the caller then cancels the sends of {@link TakeOver#queuedAutomatedMessages()}, locking their actions
@@ -57,4 +57,14 @@ public interface ConversationControl {
      * @throws com.northstar.api.NotFoundException if the caller cannot see the conversation
      */
     HandBack handBack(UUID conversationId);
+
+    /**
+     * Whether automation is paused for the conversation (taken over), as the caller sees it: the engine (step 3.4a,
+     * workflow-spec.md section 6) moves nothing for a lead while its conversation is. A plain read that takes no lock:
+     * the engine processes a lead's events in order, so a take over committed after this read is that lead's next
+     * event. Any actor in a tenant scope may ask.
+     *
+     * @throws com.northstar.api.NotFoundException if the caller cannot see the conversation
+     */
+    boolean automationPaused(UUID conversationId);
 }
