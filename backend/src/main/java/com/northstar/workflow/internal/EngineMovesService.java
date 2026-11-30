@@ -44,10 +44,12 @@ class EngineMovesService implements EngineMoves {
 
     private final StageChanges changes;
     private final WorkflowGraphs graphs;
+    private final LeadFacts facts;
 
-    EngineMovesService(StageChanges changes, WorkflowGraphs graphs) {
+    EngineMovesService(StageChanges changes, WorkflowGraphs graphs, LeadFacts facts) {
         this.changes = changes;
         this.graphs = graphs;
+        this.facts = facts;
     }
 
     /** What a move means for a lead as read: nothing to do, a refusal, or a change to make. */
@@ -57,7 +59,7 @@ class EngineMovesService implements EngineMoves {
 
     private record NotAllowed(String code) implements Plan {}
 
-    /** No exit to take for the trigger's event: none is on it, or none of those has a true condition. */
+    /** No exit to take for the trigger's event: none is on it, none of those has a true condition, or one is unknown. */
     private record NotTaken(Result result) implements Plan {}
 
     private record Change(String to, MoveKind kind) implements Plan {}
@@ -75,15 +77,21 @@ class EngineMovesService implements EngineMoves {
                     .filter(exit -> exit.on().equals(trigger.eventType()))
                     .toList();
             if (onEvent.isEmpty()) return new NotTaken(Result.NO_EXIT);
-            // The first in list order wins (decided in step 3.1). Conditions are evaluated from step 3.4b; until then
-            // an exit that has one is passed over.
-            Optional<WorkflowGraph.Exit> first =
-                    onEvent.stream().filter(exit -> !exit.conditional()).findFirst();
-            if (first.isEmpty()) return new NotTaken(Result.CONDITION_FALSE);
-            String to = first.get().to();
-            // Format v1 refuses an exit to its own stage or an undeclared one; a version from before it could hold one.
-            if (to.equals(lead.stage()) || !graph.declares(to)) return new NotAllowed(NO_SUCH_EXIT);
-            return new Change(to, MoveKind.EXIT);
+            // The first in list order whose if is true wins (decided in step 3.1), evaluated on the lead as read (step
+            // 3.4b); an unknown stops the choice, so a later exit never wins past a value the engine cannot know.
+            Conditions.Facts known = facts.of(lead);
+            for (WorkflowGraph.Exit exit : onEvent) {
+                Conditions.Truth truth =
+                        exit.conditional() ? Conditions.evaluate(exit.condition(), known) : Conditions.Truth.TRUE;
+                if (truth == Conditions.Truth.UNKNOWN) return new NotTaken(Result.CONDITION_UNKNOWN);
+                if (truth == Conditions.Truth.FALSE) continue;
+                String to = exit.to();
+                // Format v1 refuses an exit to its own stage or an undeclared one; a version from before it could hold
+                // one.
+                if (to.equals(lead.stage()) || !graph.declares(to)) return new NotAllowed(NO_SUCH_EXIT);
+                return new Change(to, MoveKind.EXIT);
+            }
+            return new NotTaken(Result.CONDITION_FALSE);
         });
     }
 

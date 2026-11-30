@@ -6,6 +6,8 @@ import static com.northstar.workflow.internal.ConfigFormatV1.NEEDS_HUMAN;
 
 import com.northstar.workflow.LeadMoves.LeadStage;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Objects;
@@ -19,8 +21,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The one writer of stage changes (step 3.3, workflow-spec.md section 3; data-model.md sections 6 and 10): it reads a
- * lead as the caller sees it, changes its stage in one update that checks the version it read (P7), and writes the
- * change's {@code stage_changed} timeline row. Native SQL with bind parameters and an explicit tenant filter on top of
+ * lead as the caller sees it, with the fields its exits' conditions read (step 3.4b), changes its stage in one update
+ * that checks the version it read (P7), and writes the change's {@code stage_changed} timeline row. Native SQL with bind parameters and an explicit tenant filter on top of
  * RLS (D7), inside the caller's transaction.
  *
  * <p>The update locks only the lead's row, and as a no-key update (contact_id and id never change), so the foreign key
@@ -34,7 +36,9 @@ class StageChanges {
     static final String STAGE_CHANGED = "stage_changed";
 
     private static final String LEAD = """
-            select id, contact_id, workflow_version_id, stage, previous_stage, stage_entered_at, closed_at, version
+            select id, contact_id, workflow_version_id, stage, previous_stage, stage_entered_at, closed_at, version,
+                   service, budget_paise, event_date, event_time, location, origin, score, band,
+                   requirements::text as requirements
             from northstar.leads
             where tenant_id = ? and id = ? and deleted_at is null""";
 
@@ -70,7 +74,10 @@ class StageChanges {
         this.json = json;
     }
 
-    /** A lead as a move reads it. previousStage is set only in Needs Human, closedAt only in a closing stage. */
+    /**
+     * A lead as a move reads it. previousStage is set only in Needs Human, closedAt only in a closing stage; fields are
+     * what its exits' conditions read, as of the same version.
+     */
     record LeadRow(
             UUID id,
             UUID contactId,
@@ -79,10 +86,37 @@ class StageChanges {
             String previousStage,
             Instant stageEnteredAt,
             Instant closedAt,
-            int version) {
+            int version,
+            Fields fields) {
+
+        LeadRow {
+            Objects.requireNonNull(fields, "fields");
+        }
 
         LeadStage view() {
             return new LeadStage(id, workflowVersionId, stage, previousStage, stageEnteredAt, closedAt, version);
+        }
+    }
+
+    /**
+     * The lead fields a condition reads (workflow-spec.md section 7): service, budget (paise), event date and time,
+     * location, origin (a condition's {@code source}), score, band, and the requirements as stored JSON text. Their
+     * values are the client's, so they never appear in a log or an exception.
+     */
+    record Fields(
+            String service,
+            Long budgetPaise,
+            LocalDate eventDate,
+            LocalTime eventTime,
+            String location,
+            String origin,
+            Integer score,
+            String band,
+            String requirements) {
+
+        @Override
+        public String toString() {
+            return "Fields[...]";
         }
     }
 
@@ -160,7 +194,8 @@ class StageChanges {
                                 NEEDS_HUMAN.equals(to) ? lead.stage() : null,
                                 instant(row.getObject("stage_entered_at", OffsetDateTime.class)),
                                 instant(row.getObject("closed_at", OffsetDateTime.class)),
-                                row.getInt("version"))))
+                                row.getInt("version"),
+                                lead.fields())))
                 .optional();
     }
 
@@ -248,7 +283,17 @@ class StageChanges {
             row.getString("previous_stage"),
             instant(row.getObject("stage_entered_at", OffsetDateTime.class)),
             instant(row.getObject("closed_at", OffsetDateTime.class)),
-            row.getInt("version"));
+            row.getInt("version"),
+            new Fields(
+                    row.getString("service"),
+                    row.getObject("budget_paise", Long.class),
+                    row.getObject("event_date", LocalDate.class),
+                    row.getObject("event_time", LocalTime.class),
+                    row.getString("location"),
+                    row.getString("origin"),
+                    row.getObject("score", Integer.class),
+                    row.getString("band"),
+                    row.getString("requirements")));
 
     private static Instant instant(OffsetDateTime time) {
         return time == null ? null : time.toInstant();

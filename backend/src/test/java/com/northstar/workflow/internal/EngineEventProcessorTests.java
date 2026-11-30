@@ -288,6 +288,32 @@ class EngineEventProcessorTests {
     }
 
     @Test
+    void anExitsConditionDecidesTheEventsOutcomeOnTheLeadAsTheEngineReadsIt() {
+        Shop shop = shop(StageMoveConfigs.revision1());
+        UUID lead = leadWithConversation(shop, "qualifying", null);
+        UUID early = event(shop, lead, "ai.fields_extracted", "{}", "2 seconds");
+
+        process(shop, early);
+        assertThat(state(early))
+                .as("revision 1's Qualifying → Scored needs every required field")
+                .isEqualTo("condition_false|0||false|true");
+        assertThat(leadState(lead)).isEqualTo("qualifying||open|0");
+
+        admin.sql("""
+                        update northstar.leads
+                        set service = 'Car shoot', event_date = '2026-12-14', event_time = '10:00', location = 'Pune',
+                            budget_paise = 2000000
+                        where id = :id""").param("id", lead).update();
+        UUID captured = event(shop, lead, "ai.fields_extracted", "{}", "1 second");
+        process(shop, captured);
+        assertThat(state(captured)).isEqualTo("moved|0||false|true");
+        assertThat(leadState(lead)).isEqualTo("scored||open|1");
+        assertThat(rows(lead))
+                .singleElement()
+                .satisfies(row -> assertThat(row).startsWith("exit|ai||events|" + captured + "|qualifying>scored|"));
+    }
+
+    @Test
     void W36_aLeadFollowsItsOwnVersionsExitsAfterAnotherIsPublished() {
         Shop shop = shop(StageMoveConfigs.revision1());
         UUID onV1 = leadWithConversation(shop, "new", null);

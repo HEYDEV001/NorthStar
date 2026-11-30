@@ -9,7 +9,8 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Conditions in format v1 (workflow-spec.md section 7): one operator per object, over the fields section 7 names. Only
- * checked here; the engine evaluates them from step 3.4.
+ * checked here; {@link Condition} reads them from a published version and {@link Conditions} evaluates them (step
+ * 3.4b).
  */
 final class ConditionRules {
 
@@ -62,7 +63,7 @@ final class ConditionRules {
                     return;
                 }
                 field(at.index(0), operands.get(0));
-                // A workspace setting: none exists yet (step 3.4 defines the service zone).
+                // A workspace setting: none exists yet (the service zone waits for step 4.6, decided 29 Nov 2026).
                 problems.add(at.index(1), operands.get(1).isString() ? CONDITION_FIELD_UNKNOWN : CONDITION_INVALID);
             }
             case "all_required_fields" -> {

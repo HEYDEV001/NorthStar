@@ -6,7 +6,8 @@ import java.util.UUID;
  * The port through which the engine reads what it needs of a lead's contact and conversation (step 3.4a,
  * workflow-spec.md section 6). Contacts and conversations belong to the contacts module, which this module does not
  * depend on; the module above both (integrations) implements it, as it does {@link RecipientConsent}. Runs inside the
- * caller's transaction and tenant scope, as the system actor.
+ * caller's transaction and tenant scope: the engine's, as the system actor, and since step 3.4b a member's move, whose
+ * exit conditions read the contact too. Plain reads with no lock: nothing here decides a send.
  */
 public interface ContactFacts {
 
@@ -17,4 +18,12 @@ public interface ContactFacts {
      * @throws com.northstar.api.NotFoundException if the conversation is not visible in the current tenant
      */
     boolean automationPaused(UUID conversationId);
+
+    /**
+     * Whether the contact has opted out (a condition's {@code opt_out}, step 3.4b, workflow-spec.md section 7), as last
+     * committed. A plain read, with no lock.
+     *
+     * @throws com.northstar.api.NotFoundException if the contact is not visible in the current tenant
+     */
+    boolean optedOut(UUID contactId);
 }

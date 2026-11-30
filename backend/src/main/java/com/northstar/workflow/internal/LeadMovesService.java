@@ -32,7 +32,8 @@ import org.springframework.transaction.annotation.Transactional;
  * {@link LeadMoves} (step 3.3, workflow-spec.md section 3). MANDATORY: every call joins the caller's transaction, and a
  * refusal is an API exception that rolls it back. In order: a staff member's forced move is 403 before anything is
  * read; the lead as the caller sees it (404 otherwise, P9, P11); its own version, which must be one the engine runs;
- * the version the move was made against (P7); the target stage; the move itself (StageRules, or an admin's force);
+ * the version the move was made against (P7); the target stage; the move itself (StageRules, with an exit's condition
+ * evaluated on the lead as read, step 3.4b; or an admin's force);
  * then the change, its {@code staff.action} event, its timeline row and, for a forced move, the audit entry.
  *
  * <p>Logs carry IDs, stage keys and codes only.
@@ -47,6 +48,7 @@ class LeadMovesService implements LeadMoves {
 
     private final StageChanges changes;
     private final WorkflowGraphs graphs;
+    private final LeadFacts facts;
     private final EngineEvents events;
     private final TenantDirectory tenants;
     private final AuditTrail audit;
@@ -54,11 +56,13 @@ class LeadMovesService implements LeadMoves {
     LeadMovesService(
             StageChanges changes,
             WorkflowGraphs graphs,
+            LeadFacts facts,
             EngineEvents events,
             TenantDirectory tenants,
             AuditTrail audit) {
         this.changes = changes;
         this.graphs = graphs;
+        this.facts = facts;
         this.events = events;
         this.tenants = tenants;
         this.audit = audit;
@@ -97,13 +101,14 @@ class LeadMovesService implements LeadMoves {
             throw refused(leadId, new ConflictException("stage_unchanged", "The lead is already in that stage"));
         }
 
-        MoveKind kind = switch (StageRules.forMember(graph, lead.stage(), lead.previousStage(), toStage)) {
-            case StageRules.Allowed allowed -> allowed.kind();
-            case StageRules.Refused refusal -> {
-                if (!force) throw refused(leadId, new ConflictException(refusal.code(), message(refusal)));
-                yield MoveKind.FORCED;
-            }
-        };
+        MoveKind kind =
+                switch (StageRules.forMember(graph, lead.stage(), lead.previousStage(), toStage, facts.of(lead))) {
+                    case StageRules.Allowed allowed -> allowed.kind();
+                    case StageRules.Refused refusal -> {
+                        if (!force) throw refused(leadId, new ConflictException(refusal.code(), message(refusal)));
+                        yield MoveKind.FORCED;
+                    }
+                };
 
         if (WorkflowGraph.isClosing(lead.stage())
                 && StageRules.isOpen(toStage)
@@ -169,9 +174,12 @@ class LeadMovesService implements LeadMoves {
     }
 
     private static String message(StageRules.Refused refusal) {
-        return StageRules.TRANSITION_ENGINE_ONLY.equals(refusal.code())
-                ? "Only a verified payment or refund event moves the lead along this exit"
-                : "The lead's workflow version does not allow this move";
+        return switch (refusal.code()) {
+            case StageRules.TRANSITION_ENGINE_ONLY ->
+                "Only a verified payment or refund event moves the lead along this exit";
+            case StageRules.EXIT_CONDITION_NOT_MET -> "The exit's condition is not met for this lead";
+            default -> "The lead's workflow version does not allow this move";
+        };
     }
 
     /** Logs a refusal by its code, and returns it to throw. */

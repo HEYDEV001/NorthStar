@@ -41,9 +41,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The engine's stage moves (step 3.3, workflow-spec.md section 3) as the system actor: the exit chosen by its event,
- * the first in list order and none with an if until step 3.4b (step 3.4a), a member's event naming them on the
- * timeline, filter rules, Needs Human and back, Lost, re-opening, W36, versions it cannot run, P7's re-read and its
- * bounded retries, and the context it needs (P9, P10).
+ * the first in list order (step 3.4a; conditions are EngineExitConditionTests', step 3.4b), a member's event naming
+ * them on the timeline, filter rules, Needs Human and back, Lost, re-opening, W36, versions it cannot run, P7's re-read
+ * and its bounded retries, and the context it needs (P9, P10).
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -99,7 +99,7 @@ class EngineMovesTests {
                 .as("Qualifying has no exit on message.received")
                 .isEqualTo(Result.NO_EXIT);
         assertThat(asSystem(shop, () -> engine.followExit(lead, new Trigger("ai.fields_extracted", null, Actor.AI))))
-                .as("Qualifying → Scored has an if, passed over until step 3.4b evaluates conditions")
+                .as("Qualifying → Scored needs every required field, and this lead has none")
                 .isEqualTo(Result.CONDITION_FALSE);
 
         assertThat(leadState(lead)).isEqualTo("qualifying||open|1||");

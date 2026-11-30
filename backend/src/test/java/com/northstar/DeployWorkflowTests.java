@@ -8,19 +8,30 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.yaml.snakeyaml.Yaml;
 
 /**
- * The CI workflow's deploy rules (step 1.15, .github/workflows/ci.yml): a staging deploy never runs without the
+ * The CI workflow's rules (.github/workflows/ci.yml). Deploys (step 1.15): a staging deploy never runs without the
  * STAGING_DEPLOY_ENABLED switch, a push to main, and both required checks green; the required checks themselves run on
- * every pull request and push, whatever the switch says.
+ * every pull request and push, whatever the switch says. Tests: both required checks load the test database image
+ * before their tests, from the cache or by a bounded pull, and the tests never pull it (an ECR Public pull limit once
+ * ran the cross-tenant job into its timeout). Every action is pinned to a commit.
  */
 class DeployWorkflowTests {
 
     private static final Path WORKFLOW = Path.of("../.github/workflows/ci.yml");
 
     private static final List<String> REQUIRED_CHECKS = List.of("backend", "cross-tenant");
+
+    /** The steps that put the test database image into the runner's Docker, in order, just before the tests. */
+    private static final List<String> IMAGE_STEPS = List.of(
+            "Read the test database image",
+            "Restore the test database image",
+            "Load or pull the test database image",
+            "Cache the test database image");
 
     /** Every condition the deploy job's if must AND together. */
     private static final List<String> DEPLOY_CONDITIONS = List.of(
@@ -82,7 +93,122 @@ class DeployWorkflowTests {
         assertThat(text.substring(deployStart)).contains("secrets.DIGITALOCEAN_ACCESS_TOKEN");
     }
 
+    @Test
+    void bothRequiredChecksLoadTheTestDatabaseImageJustBeforeTheirTestsWhichNeverPullIt() {
+        for (String check : REQUIRED_CHECKS) {
+            List<Object> steps = list(job(check).get("steps"));
+            List<String> names = steps.stream()
+                    .map(step -> String.valueOf(map(step).get("name")))
+                    .toList();
+            int first = names.indexOf(IMAGE_STEPS.getFirst());
+            assertThat(first).as(check).isPositive();
+            assertThat(names.subList(first, first + IMAGE_STEPS.size()))
+                    .as(check)
+                    .containsExactlyElementsOf(IMAGE_STEPS);
+            assertThat(steps.subList(0, first))
+                    .as(check + ": no tests before the image is in place")
+                    .noneMatch(step -> String.valueOf(map(step).get("run")).contains("mvnw"));
+
+            Map<String, Object> tests = map(steps.get(first + IMAGE_STEPS.size()));
+            assertThat(String.valueOf(tests.get("run")))
+                    .as(check + ": the tests come next")
+                    .contains("./mvnw");
+            assertThat(map(tests.get("env"))).as(check).containsEntry(TestcontainersConfiguration.PULL_SWITCH, "never");
+
+            assertThat(imageSteps(check))
+                    .as(check + ": the same steps as the backend job")
+                    .isEqualTo(imageSteps("backend"));
+        }
+
+        Map<String, Object> restore = imageSteps("backend").get(1);
+        Map<String, Object> load = imageSteps("backend").get(2);
+        Map<String, Object> save = imageSteps("backend").get(3);
+        String restoreAction = String.valueOf(restore.get("uses"));
+        String saveAction = String.valueOf(save.get("uses"));
+        assertThat(restoreAction).startsWith("actions/cache/restore@");
+        assertThat(saveAction).startsWith("actions/cache/save@");
+        assertThat(saveAction.substring(saveAction.indexOf('@')))
+                .as("restore and save from one commit of actions/cache")
+                .isEqualTo(restoreAction.substring(restoreAction.indexOf('@')));
+        assertThat(map(restore.get("with")))
+                .as("saved and restored under one key and path")
+                .isEqualTo(map(save.get("with")));
+        assertThat(String.valueOf(map(restore.get("with")).get("key")))
+                .as("keyed on the exact image reference")
+                .contains("${{ env.TEST_DATABASE_IMAGE }}");
+        assertThat(String.valueOf(save.get("if")))
+                .as("saved only when the cache did not have it")
+                .isEqualTo("steps." + restore.get("id") + ".outputs.cache-hit != 'true'");
+
+        assertThat(load.get("timeout-minutes"))
+                .as("a registry problem fails within minutes, in this step")
+                .isInstanceOfSatisfying(
+                        Integer.class, minutes -> assertThat(minutes).isBetween(1, 10));
+        assertThat(load).as("a failed pull fails the job").doesNotContainKey("continue-on-error");
+        assertThat(String.valueOf(load.get("run"))).contains("../.github/scripts/test-database-image.sh");
+        for (Map<String, Object> cacheStep : List.of(restore, save)) {
+            assertThat(cacheStep)
+                    .as("a cache problem never fails the job: the image is pulled instead, or not saved")
+                    .containsEntry("continue-on-error", true)
+                    .containsKey("timeout-minutes");
+        }
+    }
+
+    @Test
+    void theCacheIsKeyedOnTheImageTheTestsRun(@TempDir Path work) throws Exception {
+        for (String check : REQUIRED_CHECKS) {
+            Path environment = work.resolve(check + ".env");
+            Path output = work.resolve(check + ".log");
+            String directory = String.valueOf(
+                    map(map(job(check).get("defaults")).get("run")).get("working-directory"));
+            // The step exactly as the runner runs it: bash -e, in the job's directory, appending to GITHUB_ENV.
+            ProcessBuilder builder = new ProcessBuilder(
+                            "bash",
+                            "-e",
+                            "-c",
+                            String.valueOf(imageSteps(check).getFirst().get("run")))
+                    .directory(Path.of("..").resolve(directory).toFile())
+                    .redirectErrorStream(true)
+                    .redirectOutput(output.toFile());
+            builder.environment().put("GITHUB_ENV", environment.toString());
+            Process process = builder.start();
+            try {
+                assertThat(process.waitFor(30, TimeUnit.SECONDS))
+                        .as(check + ": finished in time")
+                        .isTrue();
+            } finally {
+                process.destroyForcibly();
+            }
+
+            assertThat(process.exitValue()).as(Files.readString(output)).isZero();
+            assertThat(Files.readAllLines(environment))
+                    .as(check)
+                    .containsExactly("TEST_DATABASE_IMAGE="
+                            + TestcontainersConfiguration.SUPABASE_POSTGRES.asCanonicalNameString());
+        }
+    }
+
+    @Test
+    void everyActionIsPinnedToACommitWithItsVersionAlongside() throws IOException {
+        List<String> uses = Files.readAllLines(WORKFLOW).stream()
+                .map(String::trim)
+                .filter(line -> line.matches("(- )?uses:.*"))
+                .toList();
+
+        assertThat(uses)
+                .isNotEmpty()
+                .allSatisfy(line -> assertThat(line)
+                        .matches("(- )?uses: (\\./\\S+|[\\w.-]+/[\\w./-]+@[0-9a-f]{40} # v\\d+(\\.\\d+)*)"));
+    }
+
     // Helpers.
+
+    private List<Map<String, Object>> imageSteps(String check) {
+        return list(job(check).get("steps")).stream()
+                .map(DeployWorkflowTests::map)
+                .filter(step -> IMAGE_STEPS.contains(String.valueOf(step.get("name"))))
+                .toList();
+    }
 
     private Map<String, Object> job(String name) {
         Map<String, Object> job = map(map(workflow.get("jobs")).get(name));

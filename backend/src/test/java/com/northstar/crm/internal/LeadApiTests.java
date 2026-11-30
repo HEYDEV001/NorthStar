@@ -315,6 +315,10 @@ class LeadApiTests {
         Team team = team(fullConfig());
         Team old = team(SCHEMA_VERSION_2);
         UUID fresh = data.leadInStage(team.tenant(), team.version(), team.staff(), "new", null);
+        UUID cheap = data.leadInStage(team.tenant(), team.version(), team.staff(), "qualifying", null);
+        admin.sql("update northstar.leads set budget_paise = 100000 where id = :id")
+                .param("id", cheap)
+                .update();
         UUID paying = data.leadInStage(team.tenant(), team.version(), team.staff(), "payment_pending", null);
         UUID junk = data.leadInStage(team.tenant(), team.version(), team.staff(), "junk", null);
         admin.sql("""
@@ -328,6 +332,7 @@ class LeadApiTests {
                 new Refusal(team.staffUser(), fresh, move("quoted", 0, "other"), 409, "transition_not_allowed"),
                 new Refusal(team.staffUser(), fresh, move("new", 0, "other"), 409, "stage_unchanged"),
                 new Refusal(team.staffUser(), fresh, move("contacted", 0, "other"), 422, "stage_unknown"),
+                new Refusal(team.staffUser(), cheap, move("quoted", 0, "other"), 409, "exit_condition_not_met"),
                 new Refusal(
                         team.staffUser(), paying, move("booked", 0, "handled_offline"), 409, "transition_engine_only"),
                 new Refusal(team.staffUser(), junk, move("qualifying", 0, "restored"), 409, "contact_has_open_lead"),
@@ -348,7 +353,7 @@ class LeadApiTests {
                     .as(refusal.code() + " keeps no key")
                     .isZero();
         }
-        assertThat(rowCount(fresh) + rowCount(paying) + rowCount(junk) + rowCount(unsupported))
+        assertThat(rowCount(fresh) + rowCount(cheap) + rowCount(paying) + rowCount(junk) + rowCount(unsupported))
                 .isZero();
     }
 
@@ -693,7 +698,8 @@ class LeadApiTests {
                 {"schema_version": 1, "template": "shoot_production",
                  "stages": [
                    {"key": "new", "name": "New", "exits": [{"to": "qualifying", "on": "message.received"}]},
-                   {"key": "qualifying", "name": "Qualifying"},
+                   {"key": "qualifying", "name": "Qualifying",
+                    "exits": [{"to": "quoted", "on": "staff.action", "if": {"gte": ["budget", 5000000]}}]},
                    {"key": "quoted", "name": "Quoted", "exits": [{"to": "payment_pending", "on": "button.clicked"}]},
                    {"key": "payment_pending", "name": "Payment pending",
                     "exits": [{"to": "booked", "on": "payment.captured"}]},

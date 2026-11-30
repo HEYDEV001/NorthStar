@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import tools.jackson.databind.JsonNode;
@@ -13,15 +14,21 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What the state machine reads of a published version's config (step 3.3, workflow-spec.md sections 3 and 15): its
- * stages in order, each stage's name, step and exits, and its filter rules' IDs. A version is run only when its
- * {@code schema_version} is one the engine knows ({@value ConfigFormatV1#SCHEMA_VERSION}); one with none (the 2.11 dev
- * seed's version 1, from before step 3.1) or another one is unsupported, and so is one whose shape cannot be read
- * (versions from before step 3.1 were never validated).
+ * stages in order, each stage's name, step and exits with their conditions (step 3.4b), and its filter rules' IDs. A
+ * version is run only when its {@code schema_version} is one the engine knows ({@value ConfigFormatV1#SCHEMA_VERSION});
+ * one with none (the 2.11 dev seed's version 1, from before step 3.1) or another one is unsupported, and so is one whose
+ * shape cannot be read (versions from before step 3.1 were never validated).
  */
 final class WorkflowGraph {
 
-    /** An exit of a stage: where it leads, the event it waits for, and whether it has a condition ({@code if}). */
-    record Exit(String to, String on, boolean conditional) {}
+    /** An exit of a stage: where it leads, the event it waits for, and its condition ({@code if}; null: none). */
+    record Exit(String to, String on, Condition condition) {
+
+        /** Whether the exit has an {@code if}. */
+        boolean conditional() {
+            return condition != null;
+        }
+    }
 
     private record Stage(String name, String step, List<Exit> exits) {}
 
@@ -71,6 +78,8 @@ final class WorkflowGraph {
             // A reserved stage may leave its name out (its default then); format v1 names every other stage.
             String name = text(stage, "name");
             if (name == null) name = ConfigFormatV1.RESERVED_STAGES.getOrDefault(key, key);
+            List<String> requiredFields = requiredFields(stage, stepNode);
+            if (requiredFields == null) return unsupported(CONFIG_UNREADABLE);
             List<Exit> exits = new ArrayList<>();
             JsonNode exitList = stage.get("exits");
             if (exitList != null) {
@@ -79,7 +88,14 @@ final class WorkflowGraph {
                     String to = text(exit, "to");
                     String on = text(exit, "on");
                     if (to == null || on == null) return unsupported(CONFIG_UNREADABLE);
-                    exits.add(new Exit(to, on, exit.get("if") != null));
+                    JsonNode ifNode = exit.get("if");
+                    Condition condition = null;
+                    if (ifNode != null) {
+                        Optional<Condition> read = Condition.read(ifNode, requiredFields);
+                        if (read.isEmpty()) return unsupported(CONFIG_UNREADABLE);
+                        condition = read.get();
+                    }
+                    exits.add(new Exit(to, on, condition));
                 }
             }
             stages.put(key, new Stage(name, stepNode == null ? null : stepNode.stringValue(), List.copyOf(exits)));
@@ -138,6 +154,24 @@ final class WorkflowGraph {
     /** Whether a stage closes a lead (reserved keys only, so the same in every config). */
     static boolean isClosing(String stage) {
         return ConfigFormatV1.CLOSING_STAGES.contains(stage);
+    }
+
+    /**
+     * The required_fields of a stage whose step is {@code qualify}, which {@code all_required_fields} reads: empty for any
+     * other stage or none, null when the list cannot be read.
+     */
+    private static List<String> requiredFields(JsonNode stage, JsonNode step) {
+        if (step == null || !ConfigFormatV1.QUALIFY.equals(step.stringValue())) return List.of();
+        JsonNode params = stage.get("params");
+        JsonNode fields = params == null || !params.isObject() ? null : params.get("required_fields");
+        if (fields == null) return List.of();
+        if (!fields.isArray()) return null;
+        List<String> names = new ArrayList<>();
+        for (JsonNode field : fields) {
+            if (!field.isString() || !ConfigFormatV1.isLeadField(field.stringValue())) return null;
+            names.add(field.stringValue());
+        }
+        return List.copyOf(names);
     }
 
     private static Parsed unsupported(String reason) {
