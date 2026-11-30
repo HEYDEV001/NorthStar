@@ -192,9 +192,18 @@ public class TestcontainersConfiguration {
         };
     }
 
+    /** How long any session of the test database waits for a lock before its statement fails (SQLSTATE 55P03). */
+    static final String LOCK_TIMEOUT = "1min";
+
     /**
      * The image initialises as supabase_admin and loads its config from /etc/postgresql; tests then connect as the
      * non-superuser postgres role, the same admin role operators get on hosted Supabase.
+     *
+     * <p>Every session gives up on a lock after {@link #LOCK_TIMEOUT}, far longer than any wait a test means to make:
+     * a lock that is never released (a transaction left open, or two connections of one thread waiting on each other,
+     * which Postgres cannot see as a deadlock) fails that test instead of hanging the run. JUnit's own timeout
+     * (junit-platform.properties) cannot end such a wait, since a JDBC call does not answer to interrupts. Tests and
+     * code that set their own lock_timeout for a transaction keep it.
      */
     static class SupabasePostgresContainer extends PostgreSQLContainer {
 
@@ -203,7 +212,7 @@ public class TestcontainersConfiguration {
             withDatabaseName("postgres");
             withUsername("postgres");
             withPassword("postgres");
-            withCommand("postgres", "-D", "/etc/postgresql", "-c", "fsync=off");
+            withCommand("postgres", "-D", "/etc/postgresql", "-c", "fsync=off", "-c", "lock_timeout=" + LOCK_TIMEOUT);
         }
 
         @Override
