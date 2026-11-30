@@ -51,9 +51,12 @@ final class StageMoveConfigs {
              "filter_rules": [{"id": "min_budget", "if": {"lt": ["budget", 1500000]}, "then": "junk",
                                "reason": "Below minimum budget"}]}""";
 
-    /** A config whose schema_version is one the engine does not know (the database's shape check allows any). */
-    static final String SCHEMA_VERSION_2 = """
-            {"schema_version": 2, "stages": [{"key": "new", "name": "New",
+    /**
+     * A config whose schema_version is one the engine does not know (the database's shape check allows any): 3, since 2
+     * is format v2 (step 3.4c).
+     */
+    static final String SCHEMA_VERSION_3 = """
+            {"schema_version": 3, "stages": [{"key": "new", "name": "New",
               "exits": [{"to": "qualifying", "on": "message.received"}]}, {"key": "qualifying", "name": "Qualifying"},
               {"key": "needs_human"}, {"key": "lost"}]}""";
 }

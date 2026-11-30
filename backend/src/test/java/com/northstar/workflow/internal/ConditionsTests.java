@@ -46,7 +46,7 @@ class ConditionsTests {
             Map.entry("requirements.venue", Conditions.json(JSON.readTree("{\"name\": \"Taj\"}")))));
 
     private static Truth on(Conditions.Facts facts, String condition, List<String> requiredFields) {
-        Condition read = Condition.read(JSON.readTree(condition), requiredFields)
+        Condition read = Condition.read(JSON.readTree(condition), requiredFields, ConfigFormat.V1, null)
                 .orElseThrow(() -> new AssertionError("format v1 accepts " + condition));
         return Conditions.evaluate(read, facts);
     }

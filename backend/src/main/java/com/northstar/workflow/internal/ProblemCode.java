@@ -2,7 +2,7 @@ package com.northstar.workflow.internal;
 
 import java.util.Locale;
 
-/** The fixed codes of a workflow config's problems (workflow-spec.md section 15, format v1). */
+/** The fixed codes of a workflow config's problems (workflow-spec.md section 15, formats v1 and v2). */
 enum ProblemCode {
     // A draft with one of these four cannot be stored at all.
     JSON_INVALID,
@@ -22,6 +22,8 @@ enum ProblemCode {
     STAGE_UNKNOWN,
     STAGE_UNREACHABLE,
     STEP_UNKNOWN,
+    // A step type a stage already has (format v2, step 3.4c).
+    STEP_DUPLICATE,
     EVENT_UNKNOWN,
     EVENT_NOT_ALLOWED,
     ACTION_UNKNOWN,

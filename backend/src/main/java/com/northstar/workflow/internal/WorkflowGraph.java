@@ -14,10 +14,11 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What the state machine reads of a published version's config (step 3.3, workflow-spec.md sections 3 and 15): its
- * stages in order, each stage's name, step and exits with their conditions (step 3.4b), and its filter rules' IDs. A
- * version is run only when its {@code schema_version} is one the engine knows ({@value ConfigFormatV1#SCHEMA_VERSION});
- * one with none (the 2.11 dev seed's version 1, from before step 3.1) or another one is unsupported, and so is one whose
- * shape cannot be read (versions from before step 3.1 were never validated).
+ * stages in order, each stage's name, step types and exits with their conditions (step 3.4b), and its filter rules' IDs.
+ * A version is run only when its {@code schema_version} names a format the engine knows ({@link ConfigFormat}: v1, and
+ * v2 since step 3.4c, read by its own rules); one with none (the 2.11 dev seed's version 1, from before step 3.1) or
+ * another one is unsupported, and so is one whose shape cannot be read (versions from before step 3.1 were never
+ * validated).
  */
 final class WorkflowGraph {
 
@@ -30,7 +31,11 @@ final class WorkflowGraph {
         }
     }
 
-    private record Stage(String name, String step, List<Exit> exits) {}
+    /** A stage: its name, its step types in run order (format v1: its step, if any), and its exits. */
+    private record Stage(String name, List<String> steps, List<Exit> exits) {}
+
+    /** A step as stored: its type and its parameters (null: none). */
+    private record StoredStep(String type, JsonNode params) {}
 
     /** A stored config: its graph, or why it cannot be run (exactly one of the two). */
     record Parsed(WorkflowGraph graph, String unsupported) {
@@ -62,23 +67,21 @@ final class WorkflowGraph {
         }
         JsonNode schemaVersion = config.get("schema_version");
         if (schemaVersion == null) return unsupported(SCHEMA_VERSION_MISSING);
-        if (!schemaVersion.isIntegralNumber()
-                || !schemaVersion.canConvertToInt()
-                || schemaVersion.intValue() != ConfigFormatV1.SCHEMA_VERSION) {
-            return unsupported(SCHEMA_VERSION_UNKNOWN);
-        }
+        Optional<ConfigFormat> known = ConfigFormat.of(schemaVersion);
+        if (known.isEmpty()) return unsupported(SCHEMA_VERSION_UNKNOWN);
+        ConfigFormat format = known.get();
         JsonNode stageList = config.get("stages");
         if (stageList == null || !stageList.isArray()) return unsupported(CONFIG_UNREADABLE);
         Map<String, Stage> stages = new LinkedHashMap<>();
         for (JsonNode stage : stageList) {
             String key = text(stage, "key");
             if (key == null || stages.containsKey(key)) return unsupported(CONFIG_UNREADABLE);
-            JsonNode stepNode = stage.get("step");
-            if (stepNode != null && !stepNode.isString()) return unsupported(CONFIG_UNREADABLE);
-            // A reserved stage may leave its name out (its default then); format v1 names every other stage.
+            List<StoredStep> steps = steps(stage, format);
+            if (steps == null) return unsupported(CONFIG_UNREADABLE);
+            // A reserved stage may leave its name out (its default then); both formats name every other stage.
             String name = text(stage, "name");
             if (name == null) name = ConfigFormatV1.RESERVED_STAGES.getOrDefault(key, key);
-            List<String> requiredFields = requiredFields(stage, stepNode);
+            List<String> requiredFields = requiredFields(steps);
             if (requiredFields == null) return unsupported(CONFIG_UNREADABLE);
             List<Exit> exits = new ArrayList<>();
             JsonNode exitList = stage.get("exits");
@@ -91,14 +94,15 @@ final class WorkflowGraph {
                     JsonNode ifNode = exit.get("if");
                     Condition condition = null;
                     if (ifNode != null) {
-                        Optional<Condition> read = Condition.read(ifNode, requiredFields);
+                        Optional<Condition> read = Condition.read(ifNode, requiredFields, format, on);
                         if (read.isEmpty()) return unsupported(CONFIG_UNREADABLE);
                         condition = read.get();
                     }
                     exits.add(new Exit(to, on, condition));
                 }
             }
-            stages.put(key, new Stage(name, stepNode == null ? null : stepNode.stringValue(), List.copyOf(exits)));
+            List<String> types = steps.stream().map(StoredStep::type).toList();
+            stages.put(key, new Stage(name, types, List.copyOf(exits)));
         }
         Set<String> junkRules = new TreeSet<>();
         JsonNode rules = config.get("filter_rules");
@@ -140,10 +144,10 @@ final class WorkflowGraph {
         return found == null ? List.of() : found.exits();
     }
 
-    /** Whether this declared stage's step is {@code score}, the stage filter rules send to Junk from. */
+    /** Whether this declared stage has a {@code score} step, the stage filter rules send to Junk from. */
     boolean isScoreStage(String stage) {
         Stage found = stages.get(stage);
-        return found != null && ConfigFormatV1.SCORE.equals(found.step());
+        return found != null && found.steps().contains(ConfigFormatV1.SCORE);
     }
 
     /** Whether the version has a filter rule with this ID whose {@code then} is Junk. */
@@ -157,12 +161,39 @@ final class WorkflowGraph {
     }
 
     /**
-     * The required_fields of a stage whose step is {@code qualify}, which {@code all_required_fields} reads: empty for any
-     * other stage or none, null when the list cannot be read.
+     * A stage's steps in run order: format v1's one {@code step} with the stage's {@code params}, or format v2's
+     * {@code steps}, each a type and its parameters. Empty for none; null when they cannot be read.
      */
-    private static List<String> requiredFields(JsonNode stage, JsonNode step) {
-        if (step == null || !ConfigFormatV1.QUALIFY.equals(step.stringValue())) return List.of();
-        JsonNode params = stage.get("params");
+    private static List<StoredStep> steps(JsonNode stage, ConfigFormat format) {
+        if (!format.stepLists()) {
+            JsonNode step = stage.get("step");
+            if (step == null) return List.of();
+            if (!step.isString()) return null;
+            return List.of(new StoredStep(step.stringValue(), stage.get("params")));
+        }
+        JsonNode list = stage.get("steps");
+        if (list == null) return List.of();
+        if (!list.isArray()) return null;
+        List<StoredStep> steps = new ArrayList<>();
+        for (JsonNode step : list) {
+            String type = text(step, "type");
+            if (type == null) return null;
+            steps.add(new StoredStep(type, step.get("params")));
+        }
+        return List.copyOf(steps);
+    }
+
+    /**
+     * The required_fields of the stage's {@code qualify} step, which {@code all_required_fields} reads: empty when it has
+     * no such step or none, null when the list cannot be read.
+     */
+    private static List<String> requiredFields(List<StoredStep> steps) {
+        StoredStep qualify = steps.stream()
+                .filter(step -> ConfigFormatV1.QUALIFY.equals(step.type()))
+                .findFirst()
+                .orElse(null);
+        if (qualify == null) return List.of();
+        JsonNode params = qualify.params();
         JsonNode fields = params == null || !params.isObject() ? null : params.get("required_fields");
         if (fields == null) return List.of();
         if (!fields.isArray()) return null;

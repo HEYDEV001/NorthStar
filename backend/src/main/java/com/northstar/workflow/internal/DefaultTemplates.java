@@ -20,7 +20,8 @@ import org.springframework.stereotype.Component;
  * revision is kept. A workflow copies the current revision once, as its draft, when it is created; nothing here changes
  * a business's draft or versions afterwards.
  *
- * <p>Every revision is read and checked against format v1 when the application starts (this constructor reads classpath
+ * <p>Every revision is read and checked against its own format, the one its {@code schema_version} names (revision 1
+ * of {@code shoot_production} is format v1 and stays so), when the application starts (this constructor reads classpath
  * files only, never the database), so the app does not start with a template that could not be published. Only
  * {@code shoot_production} has one so far; the other industry templates start with no draft.
  */
@@ -49,8 +50,8 @@ class DefaultTemplates {
     }
 
     /**
-     * A revision's JSON text, checked against format v1 for its template. Fails with IllegalStateException naming the
-     * file, and its problems if it has any.
+     * A revision's JSON text, checked for its template against the format its schema_version names (ConfigValidator).
+     * Fails with IllegalStateException naming the file, and its problems if it has any.
      */
     static String read(String template, int revision) {
         String path = path(template, revision);
@@ -75,7 +76,7 @@ class DefaultTemplates {
                 parsed.isStorable() ? ConfigValidator.validate(parsed.document(), template) : parsed.refused();
         if (!problems.isEmpty()) {
             throw new IllegalStateException(
-                    "Workflow template revision " + path + " does not pass format v1: " + problems);
+                    "Workflow template revision " + path + " does not pass its format: " + problems);
         }
         return text;
     }

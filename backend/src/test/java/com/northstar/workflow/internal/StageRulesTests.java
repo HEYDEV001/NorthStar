@@ -35,7 +35,7 @@ class StageRulesTests {
         Map<String, String> unsupported = new LinkedHashMap<>();
         // The 2.11 dev seed's version 1, from before step 3.1, has no schema_version.
         unsupported.put("{\"stages\": [{\"key\": \"new\", \"name\": \"New\"}]}", "schema_version_missing");
-        unsupported.put("{\"schema_version\": 2, \"stages\": []}", "schema_version_unknown");
+        unsupported.put("{\"schema_version\": 3, \"stages\": []}", "schema_version_unknown");
         unsupported.put("{\"schema_version\": \"1\", \"stages\": []}", "schema_version_unknown");
         unsupported.put("{\"schema_version\": 1.5, \"stages\": []}", "schema_version_unknown");
         unsupported.put("{\"schema_version\": 1}", "config_unreadable");
@@ -284,6 +284,61 @@ class StageRulesTests {
                           {"key": "lost"}, {"key": "needs_human"}]}""".formatted(nineDeep)).graph())
                 .as("ten levels, as format v1 allows")
                 .isNotNull();
+    }
+
+    @Test
+    void aFormatV2VersionIsReadByItsOwnRules() {
+        WorkflowGraph graph = WorkflowGraph.parse(EngineFormatV2Tests.CONFIG).graph();
+
+        assertThat(graph).isNotNull();
+        assertThat(graph.isScoreStage("scored"))
+                .as("a score step in the stage's list")
+                .isTrue();
+        assertThat(graph.isScoreStage("quoted")).isFalse();
+        assertThat(graph.exits("qualifying"))
+                .as("all_required_fields reads the required_fields of the stage's qualify step")
+                .extracting(WorkflowGraph.Exit::condition)
+                .containsExactly(new Condition.AllRequiredFields(List.of("service")));
+        assertThat(graph.exits("quoted"))
+                .extracting(WorkflowGraph.Exit::condition)
+                .first()
+                .isEqualTo(new Condition.Compare(
+                        Condition.Comparison.EQ, "event.button", new Conditions.Text("request_changes")));
+        assertThat(WorkflowGraph.parse(StageMoveConfigs.revision1()).graph().isScoreStage("scored"))
+                .as("format v1: the stage's one step")
+                .isTrue();
+
+        String stage = """
+                {"schema_version": %d, "stages": [{"key": "new", "name": "New", %s}, {"key": "lost"}, {"key": "needs_human"}]}""";
+        Map<String, String> unreadable = new LinkedHashMap<>();
+        unreadable.put("steps not a list", stage.formatted(2, "\"steps\": {\"type\": \"score\"}"));
+        unreadable.put("a step with no type", stage.formatted(2, "\"steps\": [{\"params\": {}}]"));
+        unreadable.put("a step that is not an object", stage.formatted(2, "\"steps\": [\"score\"]"));
+        unreadable.put(
+                "an event field of another event",
+                stage.formatted(
+                        2,
+                        "\"exits\": [{\"to\": \"lost\", \"on\": \"staff.action\","
+                                + " \"if\": {\"eq\": [\"event.button\", \"accept\"]}}]"));
+        unreadable.put(
+                "format v2's fields in format v1",
+                stage.formatted(
+                        1,
+                        "\"exits\": [{\"to\": \"lost\", \"on\": \"staff.action\","
+                                + " \"if\": {\"gt\": [\"amount_due\", 0]}}]"));
+        unreadable.put(
+                "an event field in format v1",
+                stage.formatted(
+                        1,
+                        "\"exits\": [{\"to\": \"lost\", \"on\": \"button.clicked\","
+                                + " \"if\": {\"eq\": [\"event.button\", \"accept\"]}}]"));
+        unreadable.forEach((what, config) ->
+                assertThat(WorkflowGraph.parse(config).unsupported()).as(what).isEqualTo("config_unreadable"));
+        assertThat(WorkflowGraph.parse(stage.formatted(1, "\"steps\": [{\"type\": \"score\"}]"))
+                        .graph()
+                        .isScoreStage("new"))
+                .as("format v1 reads only its one step: a steps list is not one (and not published, as v1 refuses it)")
+                .isFalse();
     }
 
     /**

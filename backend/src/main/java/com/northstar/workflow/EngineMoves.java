@@ -1,6 +1,7 @@
 package com.northstar.workflow;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -26,11 +27,11 @@ public interface EngineMoves {
     /**
      * Moves the lead along the first exit of its current stage, in list order, whose {@code on} is the trigger's event
      * and whose {@code if} is true or absent (step 3.4, workflow-spec.md section 6). The exit is chosen again on every
-     * attempt, from the lead as it then is, and its condition is evaluated on the lead as read (workflow-spec.md section
-     * 7, step 3.4b). At the first exit whose {@code if} is unknown the engine stops ({@link Result#CONDITION_UNKNOWN}):
-     * a later exit never wins past a value it cannot know. When the chosen exit cannot be followed (its stage is not
-     * declared, or it re-opens a lead whose contact has another open lead) the move is not allowed; a later exit is not
-     * tried.
+     * attempt, from the lead as it then is, and its condition is evaluated on the lead as read and on the trigger's event
+     * fields (workflow-spec.md section 7, steps 3.4b and 3.4c). At the first exit whose {@code if} is unknown (format
+     * v2's amount due, until Phase 5) the engine stops ({@link Result#CONDITION_UNKNOWN}): a later exit never wins past
+     * a value it cannot know. When the chosen exit cannot be followed (its stage is not declared, or it re-opens a lead
+     * whose contact has another open lead) the move is not allowed; a later exit is not tried.
      */
     Result followExit(UUID leadId, Trigger trigger);
 
@@ -67,7 +68,7 @@ public interface EngineMoves {
         CONDITION_FALSE,
         /**
          * The first exit on the trigger's event whose {@code if} is not false read a value the engine cannot know yet
-         * (step 3.4b; format v2's amount_due, step 3.4c): no move.
+         * (format v2's amount_due until Phase 5, step 3.4c): no move.
          */
         CONDITION_UNKNOWN;
 
@@ -93,12 +94,17 @@ public interface EngineMoves {
 
     /**
      * The event behind a move: its type (workflow-spec.md section 6), its {@code events} row when it has one (the
-     * timeline row references it), its actor, and for a {@link Actor#STAFF} actor, and only for one, the member's
-     * membership, which the timeline row names.
+     * timeline row references it), its actor, for a {@link Actor#STAFF} actor, and only for one, the member's
+     * membership, which the timeline row names, and the event's fields that exits' conditions read (format v2,
+     * workflow-spec.md section 6's event fields, step 3.4c): fixed codes by field name, none for most events.
      */
-    record Trigger(String eventType, UUID eventId, Actor actor, UUID membershipId) {
+    record Trigger(String eventType, UUID eventId, Actor actor, UUID membershipId, Map<String, String> eventFields) {
 
         private static final Pattern EVENT_TYPE = Pattern.compile("[a-z]+(\\.[a-z_]+)+");
+        private static final Pattern FIELD_NAME = Pattern.compile("[a-z][a-z_]{0,31}");
+
+        /** What an event field's value is: a fixed code, never text. */
+        public static final Pattern FIELD_VALUE = Pattern.compile("[a-z][a-z0-9_]{0,63}");
 
         public Trigger {
             Objects.requireNonNull(actor, "actor");
@@ -108,11 +114,23 @@ public interface EngineMoves {
             if ((actor == Actor.STAFF) != (membershipId != null)) {
                 throw new IllegalArgumentException("A staff actor, and only one, names its membership");
             }
+            eventFields = Map.copyOf(Objects.requireNonNull(eventFields, "eventFields"));
+            eventFields.forEach((name, value) -> {
+                if (!FIELD_NAME.matcher(name).matches()
+                        || !FIELD_VALUE.matcher(value).matches()) {
+                    throw new IllegalArgumentException("An event field is a name and a fixed code");
+                }
+            });
         }
 
-        /** A trigger whose actor is not a member. */
+        /** A trigger whose event carries no field a condition reads. */
+        public Trigger(String eventType, UUID eventId, Actor actor, UUID membershipId) {
+            this(eventType, eventId, actor, membershipId, Map.of());
+        }
+
+        /** A trigger whose actor is not a member, and whose event carries no field a condition reads. */
         public Trigger(String eventType, UUID eventId, Actor actor) {
-            this(eventType, eventId, actor, null);
+            this(eventType, eventId, actor, null, Map.of());
         }
     }
 

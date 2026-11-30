@@ -46,17 +46,25 @@ class DefaultTemplatesTests {
             }""";
 
     @Test
-    void everyRevisionOfEveryTemplatePassesFormatV1() {
+    void everyRevisionOfEveryTemplatePassesItsOwnFormat() {
         assertThat(DefaultTemplates.REVISIONS).as("templates with a default").containsOnlyKeys(SHOOT_PRODUCTION);
         assertThat(ConfigFormatV1.TEMPLATES).containsAll(DefaultTemplates.REVISIONS.keySet());
         for (Map.Entry<String, Integer> template : DefaultTemplates.REVISIONS.entrySet()) {
             for (int revision = 1; revision <= template.getValue(); revision++) {
                 String text = DefaultTemplates.read(template.getKey(), revision);
+                assertThat(ConfigFormat.of(ConfigJson.stored(text).get("schema_version")))
+                        .as(DefaultTemplates.path(template.getKey(), revision) + " names a format")
+                        .isPresent();
                 assertThat(problems(text, template.getKey()))
                         .as(DefaultTemplates.path(template.getKey(), revision))
                         .isEmpty();
             }
         }
+        assertThat(ConfigJson.stored(DefaultTemplates.read(SHOOT_PRODUCTION, 1))
+                        .get("schema_version")
+                        .intValue())
+                .as("shoot_production's revision 1 stays format v1 (step 3.4c)")
+                .isEqualTo(ConfigFormatV1.SCHEMA_VERSION);
     }
 
     @Test

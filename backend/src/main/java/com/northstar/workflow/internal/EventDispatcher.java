@@ -5,6 +5,8 @@ import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.EngineMoves;
 import com.northstar.workflow.EngineMoves.Actor;
 import com.northstar.workflow.EngineMoves.Trigger;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
@@ -65,7 +67,8 @@ class EventDispatcher {
     /**
      * The trigger the timeline row names: the event's type and row, and who caused it. The client for a message, a tap
      * or an opt-out; the member for a staff action or a lead they entered (the payload's membership); the AI for its
-     * events; the system for the rest.
+     * events; the system for the rest. It carries the event's fields that exits' conditions read (format v2, step
+     * 3.4c).
      */
     private static Trigger trigger(EngineEventRows.Head event, JsonNode payload) {
         Actor actor = switch (event.type()) {
@@ -74,10 +77,24 @@ class EventDispatcher {
             case "ai.fields_extracted", "ai.escalation" -> Actor.AI;
             default -> Actor.SYSTEM;
         };
-        if (actor != Actor.STAFF) return new Trigger(event.type(), event.id(), actor);
+        Map<String, String> fields = eventFields(event.type(), payload);
+        if (actor != Actor.STAFF) return new Trigger(event.type(), event.id(), actor, null, fields);
         String membership = text(payload, "membership_id");
         if (membership == null) throw new IllegalStateException("A member's event names its membership");
-        return new Trigger(event.type(), event.id(), Actor.STAFF, UUID.fromString(membership));
+        return new Trigger(event.type(), event.id(), Actor.STAFF, UUID.fromString(membership), fields);
+    }
+
+    /**
+     * The fields this event type carries for exits' conditions (workflow-spec.md section 6), each from the payload
+     * member of the same name: a member that is absent, or whose value is not a fixed code, leaves its field missing.
+     */
+    private static Map<String, String> eventFields(String type, JsonNode payload) {
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (String name : ConfigFormatV2.eventFields(type)) {
+            String value = text(payload, name);
+            if (value != null && Trigger.FIELD_VALUE.matcher(value).matches()) fields.put(name, value);
+        }
+        return fields;
     }
 
     private static String text(JsonNode payload, String member) {

@@ -26,7 +26,10 @@ final class Conditions {
 
     private Conditions() {}
 
-    /** A condition's value: unknown is a value the engine cannot know yet (format v2's amount_due, step 3.4c). */
+    /**
+     * A condition's value: unknown is a value that cannot be known (format v2, step 3.4c: the amount due until Phase 5,
+     * and an event field in a member's move, which has no event).
+     */
     enum Truth {
         TRUE,
         FALSE,
@@ -100,7 +103,7 @@ final class Conditions {
         }
     }
 
-    /** No value: missing (false for every operator but exists), or unknown (a value the engine cannot know yet). */
+    /** No value: missing (false for every operator but exists), or unknown (a value that cannot be known). */
     enum Absent implements Reading {
         MISSING,
         UNKNOWN
