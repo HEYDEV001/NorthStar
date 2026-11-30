@@ -289,7 +289,7 @@ class EngineMovesTests {
 
     @Test
     void aVersionTheEngineCannotRunLeavesTheLeadWhereItIsAndIsLoggedOnce(CapturedOutput output) {
-        Shop shop = shop(StageMoveConfigs.SCHEMA_VERSION_2);
+        Shop shop = shop(StageMoveConfigs.SCHEMA_VERSION_3);
         UUID lead = data.leadInStage(shop.tenant(), shop.version(), null, "new", null);
 
         assertThat(asSystem(shop, () -> engine.followExit(lead, trigger("message.received", null))))

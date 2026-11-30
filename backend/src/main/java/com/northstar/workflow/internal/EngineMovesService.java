@@ -78,8 +78,9 @@ class EngineMovesService implements EngineMoves {
                     .toList();
             if (onEvent.isEmpty()) return new NotTaken(Result.NO_EXIT);
             // The first in list order whose if is true wins (decided in step 3.1), evaluated on the lead as read (step
-            // 3.4b); an unknown stops the choice, so a later exit never wins past a value the engine cannot know.
-            Conditions.Facts known = facts.of(lead);
+            // 3.4b) and the event's fields (step 3.4c); an unknown stops the choice, so a later exit never wins past a
+            // value the engine cannot know.
+            Conditions.Facts known = facts.of(lead, trigger.eventFields());
             for (WorkflowGraph.Exit exit : onEvent) {
                 Conditions.Truth truth =
                         exit.conditional() ? Conditions.evaluate(exit.condition(), known) : Conditions.Truth.TRUE;

@@ -270,7 +270,7 @@ class EngineEventProcessorTests {
                 .param("id", deleted)
                 .update();
         UUID undeclared = leadWithConversation(shop, "quoted", null);
-        Shop unrunnable = shop(StageMoveConfigs.SCHEMA_VERSION_2);
+        Shop unrunnable = shop(StageMoveConfigs.SCHEMA_VERSION_3);
         UUID unsupported = data.leadInStage(unrunnable.tenant(), unrunnable.version(), null, "new", null);
 
         UUID toDeleted = event(shop, deleted, "message.received", "{}", "1 second");

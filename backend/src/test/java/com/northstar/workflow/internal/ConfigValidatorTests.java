@@ -19,9 +19,9 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * Format v1 of a workflow config (workflow-spec.md sections 7 and 15, step 3.1): what passes, one refusal per code, and
- * every problem at once, in document order, each with its path. Pure: no database. The configs here are neutral test
- * values, never a business's.
+ * Format v1 of a workflow config (workflow-spec.md sections 7 and 15, step 3.1): what passes, one refusal per code (format
+ * v2's step_duplicate included), and every problem at once, in document order, each with its path. Format v2's own rules
+ * are ConfigFormatV2Tests'. Pure: no database. The configs here are neutral test values, never a business's.
  */
 class ConfigValidatorTests {
 
@@ -120,13 +120,23 @@ class ConfigValidatorTests {
     }
 
     @Test
-    void theExampleInWorkflowSpecSection15Passes() throws IOException {
+    void theExamplesInWorkflowSpecSection15PassTheirFormats() throws IOException {
         String spec = Files.readString(Path.of("..", "docs", "workflow-spec.md"));
-        String section = spec.substring(spec.indexOf("## 15. Workflow configuration"));
-        int start = section.indexOf("```json\n") + "```json\n".length();
-        String example = section.substring(start, section.indexOf("```", start));
+        String section = spec.substring(
+                spec.indexOf("## 15. Workflow configuration"), spec.indexOf("## 16. Versioning and migration"));
+        List<String> examples = new java.util.ArrayList<>();
+        for (int at = section.indexOf("```json\n"); at >= 0; at = section.indexOf("```json\n", at)) {
+            int start = at + "```json\n".length();
+            int end = section.indexOf("```", start);
+            examples.add(section.substring(start, end));
+            at = end + 3;
+        }
 
-        assertThat(problems(example, "shoot_production")).isEmpty();
+        assertThat(examples).as("format v1's example, then format v2's").hasSize(2);
+        assertThat(examples.get(0)).contains("\"schema_version\": 1,");
+        assertThat(examples.get(1)).contains("\"schema_version\": 2,");
+        for (String example : examples)
+            assertThat(problems(example, "shoot_production")).isEmpty();
     }
 
     static Stream<Arguments> oneRefusalPerCode() {
@@ -143,7 +153,7 @@ class ConfigValidatorTests {
                 refusal(ProblemCode.CONFIG_NOT_OBJECT, "[1, 2]", "$ config_not_object"),
                 refusal(
                         ProblemCode.SCHEMA_VERSION_UNSUPPORTED,
-                        MINIMAL.replace("\"schema_version\": 1", "\"schema_version\": 2"),
+                        MINIMAL.replace("\"schema_version\": 1", "\"schema_version\": 3"),
                         "$.schema_version schema_version_unsupported"),
                 refusal(
                         ProblemCode.FIELD_REQUIRED,
@@ -179,6 +189,11 @@ class ConfigValidatorTests {
                                 "{'key': 'new', 'name': 'New'}, {'key': 'needs_human'}, {'key': 'island', 'name': 'Island'}"),
                         "$.stages[2] stage_unreachable"),
                 refusal(ProblemCode.STEP_UNKNOWN, newStage("'step': 'dance'"), "$.stages[0].step step_unknown"),
+                refusal(
+                        ProblemCode.STEP_DUPLICATE,
+                        json("{'schema_version': 2, 'stages': [{'key': 'new', 'name': 'New',"
+                                + " 'steps': [{'type': 'score'}, {'type': 'score'}]}, {'key': 'needs_human'}]}"),
+                        "$.stages[0].steps[1].type step_duplicate"),
                 refusal(
                         ProblemCode.EVENT_UNKNOWN,
                         newStage("'exits': [{'to': 'needs_human', 'on': 'action.succeeded'}]"),

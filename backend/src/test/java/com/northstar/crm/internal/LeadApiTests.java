@@ -138,7 +138,7 @@ class LeadApiTests {
                         .get("closedAt")
                         .stringValue())
                 .endsWith("Z");
-        Team old = team(SCHEMA_VERSION_2);
+        Team old = team(SCHEMA_VERSION_3);
         UUID unsupported = data.leadInStage(old.tenant(), old.version(), old.staff(), "new", null);
         JsonNode unnamed = json(get(old.staffUser(), "/api/v1/leads/" + unsupported), 200);
         assertThat(unnamed.get("stage").stringValue()).isEqualTo("new");
@@ -313,7 +313,7 @@ class LeadApiTests {
     @Test
     void everyRefusalAnswersWithItsCodeAndKeepsNoKey() {
         Team team = team(fullConfig());
-        Team old = team(SCHEMA_VERSION_2);
+        Team old = team(SCHEMA_VERSION_3);
         UUID fresh = data.leadInStage(team.tenant(), team.version(), team.staff(), "new", null);
         UUID cheap = data.leadInStage(team.tenant(), team.version(), team.staff(), "qualifying", null);
         admin.sql("update northstar.leads set budget_paise = 100000 where id = :id")
@@ -708,7 +708,7 @@ class LeadApiTests {
                  ]}""";
     }
 
-    private static final String SCHEMA_VERSION_2 = """
-            {"schema_version": 2, "stages": [{"key": "new", "name": "New"}, {"key": "qualifying", "name": "Qualifying"},
+    private static final String SCHEMA_VERSION_3 = """
+            {"schema_version": 3, "stages": [{"key": "new", "name": "New"}, {"key": "qualifying", "name": "Qualifying"},
               {"key": "needs_human"}, {"key": "lost"}]}""";
 }

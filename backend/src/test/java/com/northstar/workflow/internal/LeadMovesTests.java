@@ -543,7 +543,7 @@ class LeadMovesTests {
 
     @Test
     void aVersionTheEngineCannotRunRefusesEveryMoveAndIsLoggedOnce(CapturedOutput output) {
-        Shop shop = shop(StageMoveConfigs.SCHEMA_VERSION_2);
+        Shop shop = shop(StageMoveConfigs.SCHEMA_VERSION_3);
         UUID lead = data.leadInStage(shop.tenant(), shop.version(), shop.staff(), "new", null);
         UUID other = data.leadInStage(shop.tenant(), shop.version(), shop.staff(), "new", null);
 

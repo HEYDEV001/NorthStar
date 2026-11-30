@@ -81,6 +81,10 @@ class ModuleDependencyTests {
         assertThat(graph.get("crm")).contains("workflow", "tenancy");
         for (String below : List.of("contacts", "integrations", "workflow", "tenancy"))
             assertThat(graph.getOrDefault(below, Set.of())).as(below).doesNotContain("crm");
+        // Step 3.4c: the engine reads a lead's amount due through its own port, AmountDue, which commercial implements
+        // (quotes and the ledger are commercial's); workflow never depends on commercial.
+        assertThat(graph.get("commercial")).contains("workflow");
+        assertThat(graph.get("workflow")).doesNotContain("commercial");
     }
 
     @Test

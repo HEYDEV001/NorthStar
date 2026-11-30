@@ -1,0 +1,359 @@
+package com.northstar.workflow.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.northstar.contacts.InboundMessageType;
+import com.northstar.workflow.ConfigProblem;
+import com.northstar.workflow.EngineEvents;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Format v2 of a workflow config (workflow-spec.md sections 5, 6, 7 and 15; step 3.4c): a stage's ordered steps (at most
+ * 10, each type once), exits on lead.created, and conditions that read the amount due and, in an exit, its own event's
+ * fields with their declared values; and each document checked by its own schema_version, so format v1 stays as it was.
+ * Pure: no database. The configs here are neutral test values, never a business's.
+ */
+class ConfigFormatV2Tests {
+
+    /**
+     * Every member format v2 adds: several steps in a stage (every step type somewhere, each with its parameters), exits
+     * on lead.created and on every event that carries fields, each field read with its values, amount_due in exits, a
+     * filter rule and a step condition, a filter rule from a score step to Junk and a payment step condition.
+     */
+    private static final String FULL = json("""
+            {
+              'schema_version': 2,
+              'template': 'shoot_production',
+              'approval_mode': true,
+              'meta_conversion_stage': 'paying',
+              'stages': [
+                {'key': 'new', 'name': 'Start', 'exits': [
+                  {'to': 'asking', 'on': 'lead.created'},
+                  {'to': 'asking', 'on': 'message.received', 'if': {'all': [
+                    {'eq': ['event.lead', 'opened']}, {'in': ['event.message_type', ['text', 'interactive', 'image',
+                     'document', 'audio', 'location', 'unsupported']]}]}},
+                  {'to': 'needs_human', 'on': 'message.received', 'if': {'eq': ['event.lead', 'joined']}}]},
+                {
+                  'key': 'asking', 'name': 'Asking',
+                  'steps': [{'type': 'qualify', 'params': {'required_fields': ['service', 'budget'], 'max_turns': 5}}],
+                  'timers': [{'type': 'follow_up', 'after_hours': [2, 6], 'max_attempts': 2}],
+                  'exits': [
+                    {'to': 'scoring', 'on': 'ai.fields_extracted', 'if': {'all_required_fields': true}},
+                    {'to': 'lost', 'on': 'timer.fired', 'if': {'eq': ['event.timer', 'follow_up']}}]
+                },
+                {
+                  'key': 'scoring', 'name': 'Scoring',
+                  'steps': [{'type': 'score', 'params': {'band_thresholds': {'hot': 80, 'warm': 40}}}, {'type': 'call'},
+                            {'type': 'site_visit', 'params': {'duration_min': 45}}],
+                  'exits': [{'to': 'quoting', 'on': 'staff.action', 'if': {'eq': ['event.action', 'approve']}}]
+                },
+                {
+                  'key': 'quoting', 'name': 'Quoting',
+                  'steps': [{'type': 'schedule'}, {'type': 'quote', 'params': {'validity_days': 3}}],
+                  'exits': [
+                    {'to': 'paying', 'on': 'button.clicked', 'if': {'eq': ['event.button', 'accept']}},
+                    {'to': 'negotiating', 'on': 'button.clicked',
+                     'if': {'in': ['event.button', ['request_changes', 'reschedule', 'confirm']]}}]
+                },
+                {
+                  'key': 'paying', 'name': 'Paying',
+                  'steps': [{'type': 'payment', 'params': {'kind': 'advance', 'advance_pct': 25}}],
+                  'exits': [{'to': 'working', 'on': 'payment.captured'}]
+                },
+                {
+                  'key': 'working', 'name': 'Working',
+                  'steps': [{'type': 'invoice', 'params': {'on': 'payment_captured'}}, {'type': 'assign'},
+                            {'type': 'job', 'params': {'overdue_after_hours': 4}}, {'type': 'batch_assign'},
+                            {'type': 'delivery'}],
+                  'exits': [
+                    {'to': 'settling', 'on': 'staff.action',
+                     'if': {'all': [{'eq': ['event.action', 'mark_done']}, {'gt': ['amount_due', 0]}]}},
+                    {'to': 'completed', 'on': 'staff.action',
+                     'if': {'all': [{'eq': ['event.action', 'mark_done']}, {'eq': ['amount_due', 0]}]}},
+                    {'to': 'needs_human', 'on': 'staff.action',
+                     'if': {'in': ['event.action', ['mark_started', 'reject', 'reassign', 'cancel']]}}]
+                },
+                {
+                  'key': 'settling', 'name': 'Settling',
+                  'steps': [{'type': 'payment', 'params': {'kind': 'balance'}}],
+                  'exits': [{'to': 'completed', 'on': 'payment.captured', 'if': {'lte': ['amount_due', 0]}}]
+                },
+                {'key': 'completed', 'name': 'Done',
+                 'steps': [{'type': 'invoice'}, {'type': 'review_request'}, {'type': 'close'}]},
+                {'key': 'negotiating', 'exits': [{'to': 'quoting', 'on': 'staff.action'}]},
+                {'key': 'junk', 'steps': []},
+                {'key': 'lost'},
+                {'key': 'needs_human'}
+              ],
+              'filter_rules': [{'id': 'owes', 'if': {'exists': ['amount_due']}, 'then': 'junk', 'reason': 'Test only'}],
+              'step_conditions': [
+                {'step': 'site_visit', 'enabled_if': {'gt': ['amount_due', 5000000]}},
+                {'step': 'payment.advance', 'skip_if': {'eq': ['is_repeat_customer', true]}},
+                {'step': 'payment.balance', 'skip_if': {'eq': ['amount_due', 0]}}
+              ]
+            }""");
+
+    @Test
+    void aConfigUsingEveryAdditionPasses() {
+        assertThat(problems(FULL)).isEmpty();
+    }
+
+    @Test
+    void eachDocumentIsCheckedByItsOwnSchemaVersion() {
+        String stepsInV1 = v1("{'key': 'new', 'name': 'New', 'steps': [{'type': 'score'}]}, {'key': 'needs_human'}");
+        String stepInV2 = v2("{'key': 'new', 'name': 'New', 'step': 'score', 'params': {'meta_lead_event': true}},"
+                + " {'key': 'needs_human'}");
+
+        assertThat(problems(stepsInV1)).containsExactly("$.stages[0].steps field_unknown");
+        assertThat(problems(stepInV2))
+                .as("v2 replaces a stage's step and params with its steps")
+                .containsExactly("$.stages[0].step field_unknown", "$.stages[0].params field_unknown");
+        assertThat(problems(stepsInV1.replace("\"schema_version\": 1", "\"schema_version\": 3")))
+                .as("a schema_version no format has: reported, and the rest checked as format v1")
+                .containsExactly("$.schema_version schema_version_unsupported", "$.stages[0].steps field_unknown");
+        assertThat(problems(stepsInV1.replace("\"schema_version\": 1", "\"schema_version\": \"2\"")))
+                .containsExactly("$.schema_version type_invalid", "$.stages[0].steps field_unknown");
+    }
+
+    @Test
+    void formatV1KeepsRefusingWhatOnlyFormatV2Has() {
+        assertThat(problems(v1Exit("'on': 'lead.created'"))).containsExactly("$.stages[0].exits[0].on event_unknown");
+        assertThat(problems(v1Exit("'on': 'staff.action', 'if': {'gt': ['amount_due', 0]}")))
+                .containsExactly("$.stages[0].exits[0].if.gt[0] condition_field_unknown");
+        assertThat(problems(v1Exit("'on': 'button.clicked', 'if': {'eq': ['event.button', 'accept']}")))
+                .containsExactly("$.stages[0].exits[0].if.eq[0] condition_field_unknown");
+        assertThat(problems(v2Exit("'on': 'lead.created'"))).isEmpty();
+    }
+
+    @Test
+    void aStageRunsAtMostTenStepsEachTypeOnceInOrder() {
+        String ten = IntStream.range(0, 10)
+                .mapToObj(i -> "{'type': '" + STEP_TYPES.get(i) + "'}")
+                .collect(Collectors.joining(", "));
+        String eleven = ten + ", {'type': '" + STEP_TYPES.get(10) + "'}";
+
+        assertThat(problems(v2Steps(ten))).isEmpty();
+        assertThat(problems(v2Steps(eleven))).containsExactly("$.stages[0].steps value_invalid");
+        assertThat(problems(v2Steps("")).isEmpty())
+                .as("a stage may have no steps")
+                .isTrue();
+        assertThat(problems(v2Steps("{'type': 'quote'}, {'type': 'dance'}, {'type': 'quote'}, {'params': {}}")))
+                .containsExactly(
+                        "$.stages[0].steps[1].type step_unknown",
+                        "$.stages[0].steps[2].type step_duplicate",
+                        "$.stages[0].steps[3].type field_required");
+        assertThat(problems(v2Steps("{'type': 3}, 'quote', {'type': 'quote', 'colour': 'red'}")))
+                .containsExactly(
+                        "$.stages[0].steps[0].type type_invalid",
+                        "$.stages[0].steps[1] type_invalid",
+                        "$.stages[0].steps[2].colour field_unknown");
+        assertThat(problems(v2("{'key': 'new', 'name': 'New', 'steps': {'type': 'quote'}}, {'key': 'needs_human'}")))
+                .containsExactly("$.stages[0].steps type_invalid");
+    }
+
+    @Test
+    void eachStepsParametersAreItsTypesAsInFormatV1() {
+        assertThat(
+                        problems(
+                                v2Steps(
+                                        "{'type': 'qualify', 'params': {'max_turns': 0, 'colour': 'red'}},"
+                                                + " {'type': 'quote', 'params': {'discount_limit_pct': 101}}, {'type': 'close', 'params': []}")))
+                .containsExactly(
+                        "$.stages[0].steps[0].params.max_turns value_invalid",
+                        "$.stages[0].steps[0].params.colour field_unknown",
+                        "$.stages[0].steps[1].params.discount_limit_pct value_invalid",
+                        "$.stages[0].steps[2].params type_invalid");
+        assertThat(problems(v2Steps("{'type': 'payment'}, {'type': 'dance', 'params': {'anything': 1}}")))
+                .as("a payment names its kind; an unknown step's parameters are not checked")
+                .containsExactly(
+                        "$.stages[0].steps[0].params.kind field_required", "$.stages[0].steps[1].type step_unknown");
+        assertThat(problems(v2Steps("{'type': 'payment', 'params': {'kind': 'advance'}}")))
+                .containsExactly("$.stages[0].steps[0].params.advance_pct field_required");
+        assertThat(problems(v2Steps("{'type': 'payment', 'params': {'kind': 'full', 'advance_pct': 10}}")))
+                .containsExactly("$.stages[0].steps[0].params.advance_pct value_invalid");
+    }
+
+    @Test
+    void whatReadsAStagesStepReadsItsSteps() {
+        String rule = "'filter_rules': [{'id': 'low', 'if': {'lt': ['budget', 100]}, 'then': 'junk', 'reason': 'Low'}]";
+        String noScore = v2With(
+                "{'key': 'new', 'name': 'New', 'steps': [{'type': 'call'}]}, {'key': 'needs_human'}, {'key': 'junk'}",
+                rule);
+        String scoreSecond = v2With(
+                "{'key': 'new', 'name': 'New', 'steps': [{'type': 'call'}, {'type': 'score'}]}, {'key': 'needs_human'},"
+                        + " {'key': 'junk'}",
+                rule);
+
+        assertThat(problems(noScore))
+                .as("filter rules run in a score step, and none leads to Junk")
+                .containsExactly("$.stages[2] stage_unreachable", "$.filter_rules value_invalid");
+        assertThat(problems(scoreSecond))
+                .as("a score step anywhere in the list")
+                .isEmpty();
+
+        String required = "{'to': 'needs_human', 'on': 'ai.fields_extracted', 'if': {'all_required_fields': true}}";
+        assertThat(problems(v2("{'key': 'new', 'name': 'New', 'steps': [{'type': 'call'},"
+                        + " {'type': 'qualify', 'params': {'required_fields': ['service']}}], 'exits': [" + required
+                        + "]}, {'key': 'needs_human'}")))
+                .isEmpty();
+        assertThat(problems(v2("{'key': 'new', 'name': 'New', 'steps': [{'type': 'qualify'}], 'exits': [" + required
+                        + "]}, {'key': 'needs_human'}")))
+                .containsExactly("$.stages[0].exits[0].if.all_required_fields condition_invalid");
+
+        String conditions = v2With(
+                "{'key': 'new', 'name': 'New', 'steps': [{'type': 'call'},"
+                        + " {'type': 'payment', 'params': {'kind': 'balance'}}]}, {'key': 'needs_human'}",
+                "'step_conditions': [{'step': 'call', 'skip_if': {'exists': ['band']}},"
+                        + " {'step': 'payment.balance', 'skip_if': {'exists': ['band']}},"
+                        + " {'step': 'payment.advance', 'skip_if': {'exists': ['band']}}]");
+        assertThat(problems(conditions)).containsExactly("$.step_conditions[2].step step_unknown");
+    }
+
+    @Test
+    void anExitReadsOnlyTheFieldsItsOwnEventCarriesWithTheirDeclaredValues() {
+        assertThat(problems(v2Exit("'on': 'staff.action', 'if': {'eq': ['event.action', 'mark_started']}")))
+                .isEmpty();
+        assertThat(problems(v2Exit("'on': 'timer.fired', 'if': {'exists': ['event.timer']}")))
+                .isEmpty();
+        assertThat(problems(v2Exit("'on': 'staff.action', 'if': {'eq': ['event.button', 'accept']}")))
+                .as("a field of another event")
+                .containsExactly("$.stages[0].exits[0].if.eq[0] condition_field_unknown");
+        assertThat(problems(v2Exit("'on': 'payment.captured', 'if': {'exists': ['event.payment']}")))
+                .as("an event that carries no field")
+                .containsExactly("$.stages[0].exits[0].if.exists[0] condition_field_unknown");
+        assertThat(problems(v2Exit("'on': 'message.status', 'if': {'eq': ['event.lead', 'opened']}")))
+                .containsExactly("$.stages[0].exits[0].if.eq[0] condition_field_unknown");
+        assertThat(problems(v2Exit("'if': {'eq': ['event.button', 'accept']}, 'on': 'button.clicked'")))
+                .as("whichever member comes first")
+                .isEmpty();
+        assertThat(problems(v2Exit("'on': 'opened.never', 'if': {'eq': ['event.lead', 'opened']}")))
+                .containsExactly(
+                        "$.stages[0].exits[0].on event_unknown",
+                        "$.stages[0].exits[0].if.eq[0] condition_field_unknown");
+
+        assertThat(
+                        problems(
+                                v2Exit(
+                                        "'on': 'staff.action', 'if': {'any': [{'eq': ['event.action', 'take_over']},"
+                                                + " {'in': ['event.action', ['mark_done', 'Mark_done', 3]]}, {'neq': ['event.action', true]}]}")))
+                .as("global triggers' actions, a value spelled otherwise, and values that are not texts")
+                .containsExactly(
+                        "$.stages[0].exits[0].if.any[0].eq[1] condition_invalid",
+                        "$.stages[0].exits[0].if.any[1].in[1][1] condition_invalid",
+                        "$.stages[0].exits[0].if.any[1].in[1][2] condition_invalid",
+                        "$.stages[0].exits[0].if.any[2].neq[1] condition_invalid");
+        assertThat(problems(v2Exit("'on': 'message.received', 'if': {'any': [{'eq': ['event.lead', 'none']},"
+                        + " {'eq': ['event.message_type', 'video']}]}")))
+                .containsExactly(
+                        "$.stages[0].exits[0].if.any[0].eq[1] condition_invalid",
+                        "$.stages[0].exits[0].if.any[1].eq[1] condition_invalid");
+    }
+
+    @Test
+    void eventFieldsAreReadInExitsOnly() {
+        String elsewhere = v2With(
+                "{'key': 'new', 'name': 'New', 'steps': [{'type': 'score'}]}, {'key': 'needs_human'}, {'key': 'junk'}",
+                "'filter_rules': [{'id': 'tap', 'if': {'eq': ['event.button', 'accept']}, 'then': 'junk',"
+                        + " 'reason': 'Tap'}], 'step_conditions': [{'step': 'score',"
+                        + " 'skip_if': {'eq': ['event.action', 'approve']}}]");
+
+        assertThat(problems(elsewhere))
+                .containsExactly(
+                        "$.filter_rules[0].if.eq[0] condition_field_unknown",
+                        "$.step_conditions[0].skip_if.eq[0] condition_field_unknown");
+    }
+
+    @Test
+    void theAmountDueIsAnIntegerInPaise() {
+        assertThat(problems(v2Exit("'on': 'staff.action', 'if': {'all': [{'gte': ['amount_due', 0]},"
+                        + " {'not_in': ['amount_due', [100, 250000]]}, {'exists': ['amount_due']}]}")))
+                .isEmpty();
+        assertThat(problems(v2Exit("'on': 'staff.action', 'if': {'any': [{'gt': ['amount_due', 0.5]},"
+                        + " {'eq': ['amount_due', '0']}, {'eq': ['amount_due', false]}]}")))
+                .containsExactly(
+                        "$.stages[0].exits[0].if.any[0].gt[1] condition_invalid",
+                        "$.stages[0].exits[0].if.any[1].eq[1] condition_invalid",
+                        "$.stages[0].exits[0].if.any[2].eq[1] condition_invalid");
+    }
+
+    @Test
+    void theDeclaredValuesAreTheCodesTheirEventsCarry() {
+        assertThat(ConfigFormatV2.EVENT_FIELDS.get("message.received").get("message_type"))
+                .as("2.4b's stored message types")
+                .containsExactlyInAnyOrderElementsOf(Arrays.stream(InboundMessageType.values())
+                        .map(InboundMessageType::code)
+                        .toList());
+        assertThat(ConfigFormatV2.EVENT_FIELDS.get("message.received").get("lead"))
+                .as("a message without a lead (none) never reaches an exit")
+                .containsExactlyInAnyOrder(
+                        EngineEvents.LeadOutcome.OPENED.code(), EngineEvents.LeadOutcome.JOINED.code());
+        assertThat(ConfigFormatV2.EVENT_FIELDS.get("staff.action").get("action"))
+                .as("take over, hand back and a stage move are global triggers")
+                .doesNotContain(
+                        EngineEvents.StaffActionKind.TAKE_OVER.code(),
+                        EngineEvents.StaffActionKind.HAND_BACK.code(),
+                        EngineEventsService.MOVE_STAGE)
+                .contains("mark_started", "mark_done");
+        assertThat(ConfigFormatV2.EVENTS)
+                .containsAll(ConfigFormatV1.EVENTS)
+                .contains("lead.created")
+                .containsAll(ConfigFormatV2.EVENT_FIELDS.keySet())
+                .doesNotContain("optout.received");
+    }
+
+    // Helpers.
+
+    private static final List<String> STEP_TYPES =
+            List.copyOf(new java.util.TreeSet<>(ConfigFormatV1.STEPS.keySet())).stream()
+                    .filter(type -> !type.equals("payment"))
+                    .toList();
+
+    /** JSON written with ' for " (none of these configs needs an apostrophe). */
+    private static String json(String singleQuoted) {
+        return singleQuoted.replace('\'', '"');
+    }
+
+    private static String v1(String stages) {
+        return json("{'schema_version': 1, 'stages': [" + stages + "]}");
+    }
+
+    private static String v2(String stages) {
+        return json("{'schema_version': 2, 'stages': [" + stages + "]}");
+    }
+
+    /** A v2 config with these stages and these members after them. */
+    private static String v2With(String stages, String members) {
+        return json("{'schema_version': 2, 'stages': [" + stages + "], " + members + "}");
+    }
+
+    /** The smallest v2 config, with these steps in the stage new. */
+    private static String v2Steps(String steps) {
+        return v2("{'key': 'new', 'name': 'New', 'steps': [" + steps + "]}, {'key': 'needs_human'}");
+    }
+
+    /** The smallest v2 config, with an exit from new to Needs Human with these members. */
+    private static String v2Exit(String members) {
+        return v2("{'key': 'new', 'name': 'New', 'exits': [{'to': 'needs_human', " + members + "}]},"
+                + " {'key': 'needs_human'}");
+    }
+
+    /** The same exit in the smallest v1 config. */
+    private static String v1Exit(String members) {
+        return v1("{'key': 'new', 'name': 'New', 'exits': [{'to': 'needs_human', " + members + "}]},"
+                + " {'key': 'needs_human'}");
+    }
+
+    private static List<String> problems(String text) {
+        ConfigJson.Parsed parsed = ConfigJson.parse(text);
+        List<ConfigProblem> found = parsed.isStorable()
+                ? ConfigValidator.validate(parsed.document(), "shoot_production")
+                : parsed.refused();
+        return found.stream()
+                .map(problem -> problem.path() + " " + problem.code())
+                .toList();
+    }
+}

@@ -21,6 +21,7 @@ import static com.northstar.workflow.internal.ProblemCode.STAGE_NEEDS_HUMAN_MISS
 import static com.northstar.workflow.internal.ProblemCode.STAGE_NEW_MISSING;
 import static com.northstar.workflow.internal.ProblemCode.STAGE_UNKNOWN;
 import static com.northstar.workflow.internal.ProblemCode.STAGE_UNREACHABLE;
+import static com.northstar.workflow.internal.ProblemCode.STEP_DUPLICATE;
 import static com.northstar.workflow.internal.ProblemCode.STEP_UNKNOWN;
 import static com.northstar.workflow.internal.ProblemCode.TEMPLATE_UNKNOWN;
 import static com.northstar.workflow.internal.ProblemCode.TIMER_DUPLICATE;
@@ -41,22 +42,32 @@ import java.util.Set;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Checks a workflow config against format v1 (workflow-spec.md section 15, {@link ConfigFormatV1}) and reports every
- * problem at once, in document order, each with its path and fixed code. Pure: no database, no clock, no logging. The
- * same rules run on a draft save (as warnings) and on publish (any problem refuses it).
+ * Checks a workflow config against the format its own {@code schema_version} names (workflow-spec.md section 15:
+ * {@link ConfigFormatV1}, and {@link ConfigFormatV2} since step 3.4c; format v1 when it names none Northstar knows) and
+ * reports every problem at once, in document order, each with its path and fixed code. Pure: no database, no clock, no
+ * logging. The same rules run on a draft save (as warnings) and on publish (any problem refuses it).
  *
- * <p>A first pass collects the stages (the first with each valid key counts; a later one is a duplicate), whether a
- * stage scores and whether filter rules lead to Junk, and which stages {@code new} can reach. The second walks the
- * document member by member and reports.
+ * <p>A first pass collects the stages (the first with each valid key counts; a later one is a duplicate), their step
+ * types, whether a stage scores and whether filter rules lead to Junk, and which stages {@code new} can reach. The
+ * second walks the document member by member and reports.
  */
 final class ConfigValidator {
 
-    /** A stage as the first pass sees it. key is null when missing or not a valid key. */
+    /**
+     * A stage as the first pass sees it: key is null when missing or not a valid key; steps are its step types (v1: its
+     * step), paymentKinds the kinds of its payment steps, and requiredFields whether its qualify step has any.
+     */
     private record Stage(
-            int index, String key, String step, String paymentKind, boolean requiredFields, JsonNode exits) {}
+            int index,
+            String key,
+            Set<String> steps,
+            Set<String> paymentKinds,
+            boolean requiredFields,
+            JsonNode exits) {}
 
     private final Problems problems = new Problems();
-    private final ConditionRules conditions = new ConditionRules(problems);
+    private final ConfigFormat format;
+    private final ConditionRules conditions;
     private final String workflowTemplate;
     private final List<Stage> stageList = new ArrayList<>();
     private final Map<String, Stage> stages = new LinkedHashMap<>();
@@ -65,16 +76,22 @@ final class ConfigValidator {
     /** The stages new can reach; null when there is no stage new (then reachability is not checked). */
     private Set<String> reachable;
 
-    private ConfigValidator(String workflowTemplate) {
+    private ConfigValidator(ConfigFormat format, String workflowTemplate) {
+        this.format = format;
+        this.conditions = new ConditionRules(problems, format);
         this.workflowTemplate = workflowTemplate;
     }
 
     /**
-     * Every problem the document has. {@code workflowTemplate} is the workflow's own template (null if none), which a
-     * config's {@code template} must equal.
+     * Every problem the document has, by the format its {@code schema_version} names (format v1 when that is missing or
+     * names none Northstar knows, which is itself reported). {@code workflowTemplate} is the workflow's own template
+     * (null if none), which a config's {@code template} must equal.
      */
     static List<ConfigProblem> validate(JsonNode document, String workflowTemplate) {
-        ConfigValidator validator = new ConfigValidator(workflowTemplate);
+        ConfigFormat format = document != null && document.isObject()
+                ? ConfigFormat.of(document.get("schema_version")).orElse(ConfigFormat.V1)
+                : ConfigFormat.V1;
+        ConfigValidator validator = new ConfigValidator(format, workflowTemplate);
         validator.document(document);
         return validator.problems.list();
     }
@@ -118,17 +135,26 @@ final class ConfigValidator {
                 }
                 String key = string(item.get("key"));
                 if (key != null && !ConfigFormatV1.KEY.matcher(key).matches()) key = null;
-                String step = string(item.get("step"));
-                JsonNode params = item.get("params");
-                boolean withParams = params != null && params.isObject();
-                String kind = PAYMENT.equals(step) && withParams ? string(params.get("kind")) : null;
-                JsonNode fields = withParams ? params.get("required_fields") : null;
-                boolean requiredFields =
-                        QUALIFY.equals(step) && fields != null && fields.isArray() && !fields.isEmpty();
-                Stage stage = new Stage(i, key, step, kind, requiredFields, item.get("exits"));
+                Set<String> steps = new HashSet<>();
+                Set<String> kinds = new HashSet<>();
+                boolean requiredFields = false;
+                if (format.stepLists()) {
+                    JsonNode stepList = item.get("steps");
+                    if (stepList != null && stepList.isArray()) {
+                        for (JsonNode step : stepList) {
+                            if (step.isObject()) {
+                                requiredFields |= survey(string(step.get("type")), step.get("params"), steps, kinds);
+                            }
+                        }
+                    }
+                } else {
+                    requiredFields = survey(string(item.get("step")), item.get("params"), steps, kinds);
+                }
+                Stage stage =
+                        new Stage(i, key, Set.copyOf(steps), Set.copyOf(kinds), requiredFields, item.get("exits"));
                 stageList.add(stage);
                 if (key != null) stages.putIfAbsent(key, stage);
-                if (SCORE.equals(step)) scoreStage = true;
+                if (steps.contains(SCORE)) scoreStage = true;
             }
         }
         JsonNode rules = document.get("filter_rules");
@@ -139,6 +165,22 @@ final class ConfigValidator {
             }
         }
         if (stages.containsKey(NEW)) reachable = reach();
+    }
+
+    /**
+     * Notes one step of a stage: its type, a payment's kind, and returns whether it is a qualify step with
+     * required_fields.
+     */
+    private static boolean survey(String type, JsonNode params, Set<String> steps, Set<String> kinds) {
+        if (type == null) return false;
+        steps.add(type);
+        if (params == null || !params.isObject()) return false;
+        if (PAYMENT.equals(type)) {
+            String kind = string(params.get("kind"));
+            if (kind != null) kinds.add(kind);
+        }
+        JsonNode fields = params.get("required_fields");
+        return QUALIFY.equals(type) && fields != null && fields.isArray() && !fields.isEmpty();
     }
 
     /**
@@ -165,7 +207,7 @@ final class ConfigValidator {
                     if (to != null) next.add(to);
                 }
             }
-            if (SCORE.equals(stage.step()) && rulesToJunk) next.add(JUNK);
+            if (stage.steps().contains(SCORE) && rulesToJunk) next.add(JUNK);
             for (String key : next) {
                 if (stages.containsKey(key) && seen.add(key)) queue.add(key);
             }
@@ -178,7 +220,7 @@ final class ConfigValidator {
     private void schemaVersion(JsonPath at, JsonNode value) {
         if (!value.isIntegralNumber()) {
             problems.add(at, TYPE_INVALID);
-        } else if (!value.canConvertToInt() || value.intValue() != ConfigFormatV1.SCHEMA_VERSION) {
+        } else if (ConfigFormat.of(value).isEmpty()) {
             problems.add(at, SCHEMA_VERSION_UNSUPPORTED);
         }
     }
@@ -260,8 +302,19 @@ final class ConfigValidator {
             switch (member.getKey()) {
                 case "key" -> stageKey(memberAt, value, first);
                 case "name" -> text(memberAt, value, 1, ConfigFormatV1.MAX_STAGE_NAME);
-                case "step" -> step(memberAt, value);
-                case "params" -> params(memberAt, value, node.get("step"));
+                // Format v1: one step and its parameters; format v2: a list of steps instead.
+                case "step" -> {
+                    if (format.stepLists()) problems.add(memberAt, FIELD_UNKNOWN);
+                    else step(memberAt, value);
+                }
+                case "params" -> {
+                    if (format.stepLists()) problems.add(memberAt, FIELD_UNKNOWN);
+                    else stageParams(memberAt, value, node.get("step"));
+                }
+                case "steps" -> {
+                    if (format.stepLists()) steps(memberAt, value);
+                    else problems.add(memberAt, FIELD_UNKNOWN);
+                }
                 case "timers" -> timers(memberAt, value);
                 case "exits" -> exits(memberAt, value, stage);
                 case "approval" -> bool(memberAt, value);
@@ -271,7 +324,7 @@ final class ConfigValidator {
         required(at, node, "key");
         boolean reserved = stage.key() != null && ConfigFormatV1.RESERVED_STAGES.containsKey(stage.key());
         if (node.get("name") == null && !reserved) problems.add(at.member("name"), FIELD_REQUIRED);
-        requiredParams(at, node);
+        if (!format.stepLists()) requiredParams(at, string(node.get("step")), node.get("params"));
     }
 
     private void stageKey(JsonPath at, JsonNode value, boolean first) {
@@ -292,15 +345,56 @@ final class ConfigValidator {
         }
     }
 
+    /** Format v2's steps: at most 10, in run order, each type at most once in the stage. */
+    private void steps(JsonPath at, JsonNode value) {
+        if (!value.isArray()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        if (value.size() > ConfigFormatV2.MAX_STEPS) problems.add(at, VALUE_INVALID);
+        Set<String> types = new HashSet<>();
+        for (int i = 0; i < value.size(); i++) stepItem(at.index(i), value.get(i), types);
+    }
+
+    private void stepItem(JsonPath at, JsonNode node, Set<String> types) {
+        if (!node.isObject()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        for (Map.Entry<String, JsonNode> member : node.properties()) {
+            JsonPath memberAt = at.member(member.getKey());
+            JsonNode value = member.getValue();
+            switch (member.getKey()) {
+                case "type" -> {
+                    step(memberAt, value);
+                    if (value.isString()
+                            && ConfigFormatV1.STEPS.containsKey(value.stringValue())
+                            && !types.add(value.stringValue())) {
+                        problems.add(memberAt, STEP_DUPLICATE);
+                    }
+                }
+                case "params" -> params(memberAt, value, string(node.get("type")));
+                default -> problems.add(memberAt, FIELD_UNKNOWN);
+            }
+        }
+        required(at, node, "type");
+        requiredParams(at, string(node.get("type")), node.get("params"));
+    }
+
     // Step parameters.
 
-    private void params(JsonPath at, JsonNode value, JsonNode stepNode) {
+    /** Format v1's stage parameters, which belong to its step. */
+    private void stageParams(JsonPath at, JsonNode value, JsonNode stepNode) {
         if (stepNode == null) {
             problems.add(at, FIELD_UNKNOWN); // parameters belong to a step
             return;
         }
-        String step = string(stepNode);
-        if (step == null || !ConfigFormatV1.STEPS.containsKey(step)) return; // the step itself is reported
+        params(at, value, string(stepNode));
+    }
+
+    /** A step's parameters, for a step type; nothing for a missing or unknown one, which is reported itself. */
+    private void params(JsonPath at, JsonNode value, String step) {
+        if (step == null || !ConfigFormatV1.STEPS.containsKey(step)) return;
         if (!value.isObject()) {
             problems.add(at, TYPE_INVALID);
             return;
@@ -321,10 +415,9 @@ final class ConfigValidator {
         }
     }
 
-    /** A payment step's kind, and an advance payment's percentage. */
-    private void requiredParams(JsonPath at, JsonNode stage) {
-        if (!PAYMENT.equals(string(stage.get("step")))) return;
-        JsonNode params = stage.get("params");
+    /** A payment step's kind, and an advance payment's percentage; {@code at} holds the step's params. */
+    private void requiredParams(JsonPath at, String step, JsonNode params) {
+        if (!PAYMENT.equals(step)) return;
         if (params != null && !params.isObject()) return; // reported as the wrong type
         JsonPath paramsAt = at.member("params");
         JsonNode kind = params == null ? null : params.get("kind");
@@ -484,6 +577,9 @@ final class ConfigValidator {
             problems.add(at, TYPE_INVALID);
             return;
         }
+        // The event whose fields the exit's condition may read (format v2), whichever member comes first.
+        String on = string(node.get("on"));
+        String exitEvent = on != null && format.exitEvents().contains(on) ? on : null;
         for (Map.Entry<String, JsonNode> member : node.properties()) {
             JsonPath memberAt = at.member(member.getKey());
             JsonNode value = member.getValue();
@@ -502,11 +598,11 @@ final class ConfigValidator {
                         problems.add(memberAt, TYPE_INVALID);
                     } else if (ConfigFormatV1.OPT_OUT_EVENT.equals(value.stringValue())) {
                         problems.add(memberAt, EVENT_NOT_ALLOWED);
-                    } else if (!ConfigFormatV1.EVENTS.contains(value.stringValue())) {
+                    } else if (!format.exitEvents().contains(value.stringValue())) {
                         problems.add(memberAt, EVENT_UNKNOWN);
                     }
                 }
-                case "if" -> conditions.check(memberAt, value, stage.requiredFields());
+                case "if" -> conditions.check(memberAt, value, stage.requiredFields(), exitEvent);
                 // No action names exist in v1; step 3.5 names each step's actions.
                 case "action" -> problems.add(memberAt, value.isString() ? ACTION_UNKNOWN : TYPE_INVALID);
                 default -> problems.add(memberAt, FIELD_UNKNOWN);
@@ -545,7 +641,7 @@ final class ConfigValidator {
                         problems.add(memberAt, FILTER_RULE_ID_DUPLICATE);
                     }
                 }
-                case "if" -> conditions.check(memberAt, value, false);
+                case "if" -> conditions.check(memberAt, value, false, null);
                 case "then" -> {
                     if (!value.isString()) {
                         problems.add(memberAt, TYPE_INVALID);
@@ -586,7 +682,7 @@ final class ConfigValidator {
                         problems.add(memberAt, STEP_UNKNOWN);
                     }
                 }
-                case "enabled_if", "skip_if" -> conditions.check(memberAt, value, false);
+                case "enabled_if", "skip_if" -> conditions.check(memberAt, value, false, null);
                 default -> problems.add(memberAt, FIELD_UNKNOWN);
             }
         }
@@ -597,19 +693,19 @@ final class ConfigValidator {
         if (enabled && skipped) problems.add(at, VALUE_INVALID);
     }
 
-    /** A step type some stage uses, or payment.<kind> for a payment stage of that kind. */
+    /** A step type some stage uses, or payment.<kind> for a payment step of that kind. */
     private boolean usedStep(String name) {
         int dot = name.indexOf('.');
         if (dot < 0) {
             return ConfigFormatV1.STEPS.containsKey(name)
-                    && stageList.stream().anyMatch(stage -> stage != null && name.equals(stage.step()));
+                    && stageList.stream()
+                            .anyMatch(stage -> stage != null && stage.steps().contains(name));
         }
         String type = name.substring(0, dot);
         String kind = name.substring(dot + 1);
         return PAYMENT.equals(type)
                 && stageList.stream()
-                        .anyMatch(stage ->
-                                stage != null && PAYMENT.equals(stage.step()) && kind.equals(stage.paymentKind()));
+                        .anyMatch(stage -> stage != null && stage.paymentKinds().contains(kind));
     }
 
     // Values.
