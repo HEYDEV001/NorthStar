@@ -160,6 +160,13 @@ Run the formatter and the relevant tests before every commit. Update this sectio
 - Edge-case tests are named with their case ID first, e.g. `W18_duplicateRazorpayWebhookCreatesOnePayment`.
   A phase is done only when every case for that phase passes.
 - Backend integration tests run against real Postgres with RLS on (Testcontainers), never H2.
+- The Supabase Postgres image they run is named once, in `backend/src/test/resources/test-database-image.properties`
+  (keep it in step with the local Supabase CLI). CI reads the same file: both test jobs load the image from
+  `actions/cache` or pull it once (`.github/scripts/test-database-image.sh`) before the tests, which there never pull it
+  (`TEST_DATABASE_IMAGE_PULL=never`). A new image is pulled once and then cached.
+- A hang fails fast: every test and lifecycle method times out after 3 minutes with a thread dump first
+  (`junit-platform.properties`), and the test database gives up on any lock after a minute (`lock_timeout`);
+  `TestTimeoutsTests` checks both. Give every wait a test makes (a latch, future, join or poll) its own limit too.
 - Tests never read `.env.local`: the test classpath turns the app's import of it off, so a test behaves the same on a
   developer's machine as in CI (`LocalEnvFileTests`). `spring-boot:run`, `spring-boot:test-run` and `initialize` still
   read it.

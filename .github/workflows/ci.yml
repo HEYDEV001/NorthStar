@@ -37,8 +37,47 @@ jobs:
           java-version: '21'
           cache: maven
 
-      # Format check, unit and integration tests. Testcontainers uses the runner's Docker for Supabase Postgres.
+      # The test database image (Supabase Postgres) goes into the runner's Docker before the tests, so Testcontainers
+      # never pulls it: ECR Public limits anonymous pulls from GitHub's shared runners, and a refused pull inside the
+      # tests is retried for minutes in every test class. The reference comes from the file the tests read, so a new
+      # version changes the cache key. These four steps are the same in both test jobs (DeployWorkflowTests).
+      - name: Read the test database image
+        run: |
+          image="$(sed -n 's/^image=//p' src/test/resources/test-database-image.properties)"
+          [[ -n $image ]] || { echo "::error::test-database-image.properties has no image= line"; exit 1; }
+          echo "TEST_DATABASE_IMAGE=$image" >> "$GITHUB_ENV"
+
+      # A slow or failed restore counts as a miss: the next step then pulls the image.
+      - name: Restore the test database image
+        id: test-database-image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/test-database-image.tar
+          key: test-database-image-${{ runner.os }}-${{ runner.arch }}-${{ env.TEST_DATABASE_IMAGE }}
+
+      # Loads the cached copy, or pulls the image (3 tries of at most 2 minutes each) and saves it for the cache. A
+      # registry problem fails the job here, naming the image, not inside the tests.
+      - name: Load or pull the test database image
+        timeout-minutes: 8
+        run: ../.github/scripts/test-database-image.sh "$TEST_DATABASE_IMAGE" "$RUNNER_TEMP/test-database-image.tar"
+
+      # Only after a pull. A cache that cannot be saved never fails the job.
+      - name: Cache the test database image
+        if: steps.test-database-image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/test-database-image.tar
+          key: test-database-image-${{ runner.os }}-${{ runner.arch }}-${{ env.TEST_DATABASE_IMAGE }}
+
+      # Format check, unit and integration tests. Testcontainers runs Supabase Postgres in the runner's Docker from the
+      # image loaded above; TEST_DATABASE_IMAGE_PULL=never makes a missing image fail at once instead of being pulled.
       - name: Verify
+        env:
+          TEST_DATABASE_IMAGE_PULL: never
         run: ./mvnw -B -ntp verify
 
       # The migration runner's own build (db/migrate, step 1.15): format check and packaging. Its tests run in Verify.
@@ -66,7 +105,38 @@ jobs:
           java-version: '21'
           cache: maven
 
+      # The test database image, exactly as in the backend job.
+      - name: Read the test database image
+        run: |
+          image="$(sed -n 's/^image=//p' src/test/resources/test-database-image.properties)"
+          [[ -n $image ]] || { echo "::error::test-database-image.properties has no image= line"; exit 1; }
+          echo "TEST_DATABASE_IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Restore the test database image
+        id: test-database-image
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/test-database-image.tar
+          key: test-database-image-${{ runner.os }}-${{ runner.arch }}-${{ env.TEST_DATABASE_IMAGE }}
+
+      - name: Load or pull the test database image
+        timeout-minutes: 8
+        run: ../.github/scripts/test-database-image.sh "$TEST_DATABASE_IMAGE" "$RUNNER_TEMP/test-database-image.tar"
+
+      - name: Cache the test database image
+        if: steps.test-database-image.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/test-database-image.tar
+          key: test-database-image-${{ runner.os }}-${{ runner.arch }}-${{ env.TEST_DATABASE_IMAGE }}
+
       - name: Cross-tenant suite (P9, P10, P11)
+        env:
+          TEST_DATABASE_IMAGE_PULL: never
         run: ./mvnw -B -ntp test -Dtest='*Tests#P9_*+P10_*+P11_*,CrossTenantSuiteGuardTests'
 
   # The staging deploy (step 1.15, docs/staging-runbook.md): only for pushes to main, only after both required jobs

@@ -1,9 +1,14 @@
 package com.northstar;
 
 import com.northstar.fakes.HmacSigner;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.util.Objects;
+import java.util.Properties;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
@@ -12,6 +17,8 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistrar;
+import org.testcontainers.images.ImagePullPolicy;
+import org.testcontainers.images.PullPolicy;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -22,10 +29,18 @@ import org.testcontainers.utility.DockerImageName;
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfiguration {
 
-    // Keep in step with the image the Supabase CLI runs (docker images | grep supabase/postgres).
-    static final DockerImageName SUPABASE_POSTGRES = DockerImageName.parse(
-                    "public.ecr.aws/supabase/postgres:17.11.0.004")
-            .asCompatibleSubstituteFor("postgres");
+    /**
+     * The image's reference lives in test-database-image.properties, which CI reads too (ci.yml): it caches the image
+     * under that reference and loads it before the tests, so the tests and the cache never disagree on the version.
+     */
+    static final DockerImageName SUPABASE_POSTGRES =
+            DockerImageName.parse(imageReference()).asCompatibleSubstituteFor("postgres");
+
+    /**
+     * Set to {@code never} on CI's test steps (ci.yml), which load the image first: the tests then never pull it, and a
+     * missing image fails at once instead of a pull retrying against the registry for minutes. Unset elsewhere.
+     */
+    static final String PULL_SWITCH = "TEST_DATABASE_IMAGE_PULL";
 
     @Bean
     PostgreSQLContainer postgresContainer() {
@@ -209,6 +224,7 @@ public class TestcontainersConfiguration {
 
         SupabasePostgresContainer() {
             super(SUPABASE_POSTGRES);
+            withImagePullPolicy(pullPolicy(System.getenv(PULL_SWITCH)));
             withDatabaseName("postgres");
             withUsername("postgres");
             withPassword("postgres");
@@ -219,6 +235,30 @@ public class TestcontainersConfiguration {
         protected void configure() {
             super.configure();
             addEnv("POSTGRES_USER", "supabase_admin");
+        }
+    }
+
+    /**
+     * How the tests get the image, by {@link #PULL_SWITCH}: unset, Testcontainers' default, which pulls it only when
+     * Docker does not have it yet; {@code never}, never. Any other value is a mistake and fails.
+     */
+    static ImagePullPolicy pullPolicy(String setting) {
+        return switch (setting) {
+            case null -> PullPolicy.defaultPolicy();
+            case "never" -> image -> false;
+            default -> throw new IllegalArgumentException(PULL_SWITCH + " must be unset or never");
+        };
+    }
+
+    private static String imageReference() {
+        try (InputStream file =
+                TestcontainersConfiguration.class.getResourceAsStream("/test-database-image.properties")) {
+            Properties properties = new Properties();
+            properties.load(Objects.requireNonNull(file, "test-database-image.properties is missing"));
+            return Objects.requireNonNull(
+                    properties.getProperty("image"), "test-database-image.properties has no image line");
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot read test-database-image.properties", e);
         }
     }
 }
