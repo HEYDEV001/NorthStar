@@ -37,9 +37,10 @@ import org.springframework.web.context.request.RequestContextHolder;
 
 /**
  * The step runner (step 3.5a, workflow-spec.md sections 2, 3, 5 and 6) through the engine's event processor, against
- * Postgres with RLS on, with fake executors for score, schedule and quote ({@link FakeStepExecutors}): steps in order,
- * each after the previous one finishes; skipped by a condition or as not built, waiting on an unknown one; stopped by a
- * failed or cancelled action; a step's action moving the lead (action.succeeded), a late one moving nothing and a
+ * Postgres with RLS on, with the fake executors ({@link FakeStepExecutors}; score creates nothing, schedule hold_slot,
+ * quote send_quote): steps in order, each after the previous one finishes; skipped by a condition, waiting on an
+ * unknown one (a type not built is {@link StepExecutorsTests}'s, as every type has a fake here); stopped by a failed or
+ * cancelled action; a step's action moving the lead (action.succeeded), a late one moving nothing and a
  * restored stage entry moving it after all; Needs Human's flag and pause; a closing lead's sends cancelled; nothing
  * started while automation is paused; a lead with no conversation; P1, P10 and W36.
  */
@@ -50,7 +51,7 @@ class EngineStepRunnerTests {
 
     /**
      * Scored runs score (nothing of its own), schedule (hold_slot) and quote (send_quote, to the client), and moves to
-     * Quoted when the quote is sent; Quoted's job step is not built. A repeat customer skips the schedule step.
+     * Quoted when the quote is sent; Quoted's job step creates nothing. A repeat customer skips the schedule step.
      */
     static final String CONFIG = """
             {"schema_version": 2, "template": "shoot_production",
@@ -156,7 +157,9 @@ class EngineStepRunnerTests {
         assertThat(moveRows(lead))
                 .containsExactly(
                         "exit|new>scored|message.received|events", "exit|scored>quoted|action.succeeded|events");
-        assertThat(runs(entry(lead))).as("job is not built yet").containsExactly("0|job|skipped|not_built");
+        assertThat(runs(entry(lead)))
+                .as("job creates nothing: finished at once")
+                .containsExactly("0|job|finished|");
         assertThat(stepRows(lead))
                 .containsExactly(
                         "started|scored|0|score|",
@@ -164,7 +167,8 @@ class EngineStepRunnerTests {
                         "started|scored|1|schedule|",
                         "finished|scored|1|schedule|",
                         "started|scored|2|quote|",
-                        "skipped|quoted|0|job|not_built");
+                        "started|quoted|0|job|",
+                        "finished|quoted|0|job|");
         StepRun quoteRun = runOf(lead, "quote");
         assertThat(quoteRun.paramsJson()).isEqualTo("{\"validity_days\":7}");
         assertThat(quoteRun.conversationId()).isNotNull();

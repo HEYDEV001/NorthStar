@@ -1,0 +1,172 @@
+package com.northstar.workflow.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.northstar.PostgresAdmin;
+import com.northstar.TestData;
+import com.northstar.TestcontainersConfiguration;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.context.request.RequestContextHolder;
+
+/**
+ * The app's own step executors (step 3.5c, workflow-spec.md section 5), with no fakes, against Postgres with RLS on:
+ * {@code close} is the only type built so far, and every other type's step is skipped as {@code not_built} through the
+ * engine's event processor, so a lead goes on as it did before steps ran. Each type's step is named in
+ * backend-roadmap.md (step 3.5c); when one is built, this test changes with it. The real close's sends are
+ * StepSendTests'.
+ */
+@SpringBootTest
+@Import(TestcontainersConfiguration.class)
+class StepExecutorsTests {
+
+    /** Every step type, seven in each of two stages; the second is entered on the next message. */
+    static final String CONFIG = """
+            {"schema_version": 2, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "first", "on": "message.received"}]},
+               {"key": "first", "name": "First",
+                "steps": [{"type": "qualify"}, {"type": "score"}, {"type": "call"}, {"type": "site_visit"},
+                          {"type": "quote"}, {"type": "payment", "params": {"kind": "full"}}, {"type": "invoice"}],
+                "exits": [{"to": "second", "on": "message.received"}]},
+               {"key": "second", "name": "Second",
+                "steps": [{"type": "schedule"}, {"type": "assign"}, {"type": "job"}, {"type": "batch_assign"},
+                          {"type": "delivery"}, {"type": "review_request"}, {"type": "close"}]},
+               {"key": "needs_human"}
+             ]}""";
+
+    private final ProcessEngineEventHandler job;
+    private final StepExecutors executors;
+    private final TestData data;
+    private final JdbcClient admin;
+
+    StepExecutorsTests(
+            @Autowired ProcessEngineEventHandler job,
+            @Autowired StepExecutors executors,
+            @Autowired PostgresAdmin postgres) {
+        this.job = job;
+        this.executors = executors;
+        this.data = new TestData(postgres);
+        this.admin = postgres.jdbc();
+    }
+
+    /** Jobs run on worker threads with no web request; Spring's test support binds one to the test thread. */
+    @BeforeEach
+    void runLikeAWorkerThread() {
+        RequestContextHolder.resetRequestAttributes();
+    }
+
+    @Test
+    void theConfigIsOneFormatV2AcceptsWithEveryStepType() {
+        assertThat(ConfigValidator.validate(ConfigJson.stored(CONFIG), "shoot_production"))
+                .isEmpty();
+        assertThat(WorkflowGraph.parse(CONFIG).graph().steps("first").size()
+                        + WorkflowGraph.parse(CONFIG).graph().steps("second").size())
+                .isEqualTo(ConfigFormatV1.STEPS.size());
+    }
+
+    @Test
+    void closeIsTheOnlyStepTypeBuiltSoFar() {
+        for (String type : ConfigFormatV1.STEPS.keySet()) {
+            if ("close".equals(type)) {
+                assertThat(executors.get(type)).get().isInstanceOf(CloseStep.class);
+            } else {
+                assertThat(executors.get(type)).as(type).isEmpty();
+            }
+        }
+    }
+
+    @Test
+    void everyOtherTypesStepIsSkippedAsNotBuiltAndTheLeadGoesOn() {
+        TestData.Member owner = data.member("admin");
+        UUID tenant = owner.tenantId();
+        UUID version = data.workflow(tenant, CONFIG).versionId();
+        UUID contact = data.contact(tenant);
+        UUID lead = admin.sql("""
+                        insert into northstar.leads
+                          (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin, stage_entry_id)
+                        values (:t, :contact, :conversation, :version, 'new', 'direct', gen_random_uuid())
+                        returning id""")
+                .param("t", tenant)
+                .param("contact", contact)
+                .param("conversation", data.conversation(tenant, contact, null))
+                .param("version", version)
+                .query(UUID.class)
+                .single();
+
+        process(tenant, event(tenant, lead));
+        UUID first = entry(lead);
+        process(tenant, event(tenant, lead));
+
+        assertThat(runs(first))
+                .containsExactly(
+                        "0|qualify|skipped|not_built",
+                        "1|score|skipped|not_built",
+                        "2|call|skipped|not_built",
+                        "3|site_visit|skipped|not_built",
+                        "4|quote|skipped|not_built",
+                        "5|payment|skipped|not_built",
+                        "6|invoice|skipped|not_built");
+        assertThat(admin.sql("select stage from northstar.leads where id = :id")
+                        .param("id", lead)
+                        .query(String.class)
+                        .single())
+                .isEqualTo("second");
+        assertThat(runs(entry(lead)))
+                .as("close with no message creates nothing and finishes")
+                .containsExactly(
+                        "0|schedule|skipped|not_built",
+                        "1|assign|skipped|not_built",
+                        "2|job|skipped|not_built",
+                        "3|batch_assign|skipped|not_built",
+                        "4|delivery|skipped|not_built",
+                        "5|review_request|skipped|not_built",
+                        "6|close|finished|");
+        assertThat(admin.sql("select count(*) from northstar.actions where lead_id = :id")
+                        .param("id", lead)
+                        .query(Long.class)
+                        .single())
+                .isZero();
+        assertThat(admin.sql("""
+                        select count(*) from northstar.timeline_events
+                        where lead_id = :id and type = 'step' and data->>'reason' = 'not_built'""").param("id", lead).query(Long.class).single())
+                .as("each skip is on the lead's timeline")
+                .isEqualTo(13L);
+    }
+
+    private UUID event(UUID tenant, UUID lead) {
+        return admin.sql("""
+                        insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload, received_at)
+                        values (:t, :lead, 'message.received', :key, '{}', now() - interval '1 second')
+                        returning id""")
+                .param("t", tenant)
+                .param("lead", lead)
+                .param("key", "message.received:" + UUID.randomUUID())
+                .query(UUID.class)
+                .single();
+    }
+
+    private void process(UUID tenant, UUID event) {
+        job.run(new ProcessEngineEvent(tenant, event));
+    }
+
+    private UUID entry(UUID lead) {
+        return admin.sql("select stage_entry_id from northstar.leads where id = :id")
+                .param("id", lead)
+                .query(UUID.class)
+                .single();
+    }
+
+    /** index|type|status|reason, in step order. */
+    private List<String> runs(UUID entry) {
+        return admin.sql("""
+                        select step_index || '|' || step_type || '|' || status || '|' || coalesce(reason, '')
+                        from northstar.step_runs where stage_entry_id = :entry order by step_index""").param("entry", entry).query(String.class).list();
+    }
+}
