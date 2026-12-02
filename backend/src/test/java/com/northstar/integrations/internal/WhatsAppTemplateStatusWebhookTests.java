@@ -216,6 +216,7 @@ class WhatsAppTemplateStatusWebhookTests {
         assertThat(output.getAll())
                 .contains("whatsapp.template.category_change_notice template_id=" + template.id()
                         + " current=UTILITY upcoming=MARKETING");
+        assertThat(flag(template)).as("a notice flags nothing").isEqualTo("|");
 
         UUID applied = deliver(
                 account,
@@ -224,11 +225,45 @@ class WhatsAppTemplateStatusWebhookTests {
         runJob(account.tenant(), applied);
 
         assertThat(category(template)).isEqualTo("MARKETING");
-        assertThat(status(template)).isEqualTo("approved");
+        assertThat(status(template)).as("its sends go on").isEqualTo("approved");
         assertThat(processing(applied)).isEqualTo("true|");
+        assertThat(flag(template))
+                .as("step 3.5b: flagged for the admin with the category it had and Meta's time")
+                .isEqualTo("UTILITY|" + Instant.ofEpochSecond(T0 + 86_400));
+        String changed = "whatsapp.template.category_changed template_id=" + template.id()
+                + " from=UTILITY to=MARKETING source=webhook flagged=true";
+        assertThat(output.getAll()).contains(changed);
+        assertThat(output.getAll()
+                        .lines()
+                        .filter(line -> line.contains(changed))
+                        .findFirst()
+                        .orElseThrow())
+                .as("the admin's warning until step 3.8 shows the flag")
+                .contains("WARN");
+    }
+
+    @Test
+    void aTemplatesFirstCategoryIsNotAChange(CapturedOutput output) {
+        Account account = account();
+        Template template = template(account, "approved");
+        admin.sql("update northstar.message_templates set category = null where id = :id")
+                .param("id", template.id())
+                .update();
+
+        runJob(
+                account.tenant(),
+                deliver(
+                        account,
+                        categoryValue(template)
+                                .put("previous_category", "UTILITY")
+                                .put("new_category", "UTILITY"),
+                        T0));
+
+        assertThat(category(template)).isEqualTo("UTILITY");
+        assertThat(flag(template)).isEqualTo("|");
         assertThat(output.getAll())
                 .contains("whatsapp.template.category_changed template_id=" + template.id()
-                        + " from=UTILITY to=MARKETING source=webhook");
+                        + " from=none to=UTILITY source=webhook flagged=false");
     }
 
     @Test
@@ -436,6 +471,15 @@ class WhatsAppTemplateStatusWebhookTests {
 
     private String category(Template template) {
         return column(template, "category");
+    }
+
+    /** previous_category|category_changed_at, as an instant. */
+    private String flag(Template template) {
+        return admin.sql("""
+                        select coalesce(previous_category, '') || '|'
+                               || coalesce(to_char(category_changed_at at time zone 'UTC',
+                                                   'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '')
+                        from northstar.message_templates where id = :id""").param("id", template.id()).query(String.class).single();
     }
 
     private String column(Template template, String column) {

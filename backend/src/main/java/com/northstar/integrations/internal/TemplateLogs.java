@@ -8,7 +8,8 @@ import org.slf4j.LoggerFactory;
 /**
  * The template log lines the webhook job and the sync share (step 2.8b): Northstar's template ID, statuses, Meta's
  * categories, where the change came from and Meta's rejection reason as a fixed code; never a name, text or Meta's ID.
- * A template newly unable to send is a WARN, the admin's alert until Phase 8.
+ * A template newly unable to send is a WARN, the admin's alert until Phase 8, and so is a category Meta changed (step
+ * 3.5b), which is also flagged on the template.
  */
 final class TemplateLogs {
 
@@ -49,12 +50,21 @@ final class TemplateLogs {
                 source);
     }
 
+    /** A template's category as Meta now has it: a WARN when it replaced another (flagged), INFO for a first one. */
     static void categoryChanged(UUID templateId, String from, String to, String source) {
-        log.info(
-                "whatsapp.template.category_changed template_id={} from={} to={} source={}",
-                templateId,
-                from == null ? "none" : from,
-                to,
-                source);
+        if (from == null) {
+            log.info(
+                    "whatsapp.template.category_changed template_id={} from=none to={} source={} flagged=false",
+                    templateId,
+                    to,
+                    source);
+        } else {
+            log.warn(
+                    "whatsapp.template.category_changed template_id={} from={} to={} source={} flagged=true",
+                    templateId,
+                    from,
+                    to,
+                    source);
+        }
     }
 }

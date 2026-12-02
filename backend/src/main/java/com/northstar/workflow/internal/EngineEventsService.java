@@ -119,7 +119,8 @@ class EngineEventsService implements EngineEvents {
         if (event.errorCode() != null) payload.put("error_code", event.errorCode());
         payload.put("status_at", event.statusAt().toString());
 
-        return insert(null, MESSAGE_STATUS, dedupeKey, payload);
+        // On the message's own lead (step 3.5b), so the engine processes it with the lead's events; none, no_lead.
+        return insert(event.leadId(), MESSAGE_STATUS, dedupeKey, payload);
     }
 
     @Override

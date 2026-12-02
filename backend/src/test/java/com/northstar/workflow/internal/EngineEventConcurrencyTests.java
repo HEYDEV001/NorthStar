@@ -153,9 +153,9 @@ class EngineEventConcurrencyTests {
             List<Integer> versions =
                     admin.sql("""
                             select (data->>'lead_version')::int from northstar.timeline_events
-                            where lead_id = :lead order by occurred_at, id""").param("lead", lead).query(Integer.class).list();
+                            where lead_id = :lead and type = 'stage_changed' order by occurred_at, id""").param("lead", lead).query(Integer.class).list();
             assertThat(versions)
-                    .as("round %d: each change on the lead's next version", round)
+                    .as("round %d: each change on the lead's next version (step rows, step 3.5a, carry none)", round)
                     .isSorted()
                     .doesNotHaveDuplicates();
             assertThat(admin.sql("select version from northstar.leads where id = :id")

@@ -256,7 +256,20 @@ class WhatsAppTemplateSyncTests {
         assertThat(row(template)).startsWith("approved|MARKETING|6001|");
         assertThat(output.getAll())
                 .contains("whatsapp.template.category_changed template_id=" + template
-                        + " from=UTILITY to=MARKETING source=sync");
+                        + " from=UTILITY to=MARKETING source=sync flagged=true");
+        assertThat(admin.sql("""
+                                select previous_category || '|' || (category_changed_at = meta_updated_at)
+                                from northstar.message_templates where id = :id""").param("id", template).query(String.class).single())
+                .as("step 3.5b: flagged with the category it had, at the sync's time for the write")
+                .isEqualTo("UTILITY|true");
+
+        sync(business);
+        assertThat(admin.sql("select previous_category from northstar.message_templates where id = :id")
+                        .param("id", template)
+                        .query(String.class)
+                        .single())
+                .as("an unchanged sync leaves the flag")
+                .isEqualTo("UTILITY");
     }
 
     // The listing

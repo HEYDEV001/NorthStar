@@ -55,7 +55,27 @@ public interface OutboundMessages {
      * @throws AutomationPausedException if a staff member has taken the conversation over (step 2.9c); nothing is
      *     stored. A repeat of a send queued before the take over still returns it (its send was cancelled then)
      */
-    Queued queue(UUID messageId, UUID conversationId, Sender sender, OutboundContent content);
+    default Queued queue(UUID messageId, UUID conversationId, Sender sender, OutboundContent content) {
+        return queue(messageId, conversationId, sender, content, null);
+    }
+
+    /**
+     * {@link #queue(UUID, UUID, Sender, OutboundContent)} for a lead (step 3.5b): the message names the lead it was
+     * queued for ({@code messages.lead_id}), so its delivery statuses are recorded on that lead. The caller passes the
+     * lead whose conversation this is (the engine reads both from the lead); null for a send that belongs to no lead. A
+     * repeat returns the message stored first, with its own lead.
+     */
+    Queued queue(UUID messageId, UUID conversationId, Sender sender, OutboundContent content, UUID leadId);
+
+    /**
+     * Whether the conversation's 24-hour window is open now (step 3.5b): {@code window_expires_at} more than
+     * {@code windowMargin} away on the database's clock, the same test the send makes when it runs; a conversation with
+     * no inbound message has none. A plain read, inside the caller's transaction, which holds the conversation's lock
+     * when the answer must stay true until it commits (the engine's).
+     *
+     * @throws com.northstar.api.NotFoundException if the conversation is not visible in the current tenant
+     */
+    boolean windowOpen(UUID conversationId, Duration windowMargin);
 
     /**
      * A staff member's reply as queued (step 2.9b): the message, its recipient (the conversation's contact), whether it
@@ -125,7 +145,8 @@ public interface OutboundMessages {
 
     /**
      * What a delivery status did to the outbound message Meta knows by its provider ID (step 2.7). Every result but
-     * {@link NotFound} names the message, its conversation and its contact, for the engine event.
+     * {@link NotFound} and {@link Ignored} names the message, its conversation, its contact and the lead it was queued
+     * for (step 3.5b; null when it names none), for the engine event.
      */
     sealed interface StatusUpdate {}
 
@@ -133,17 +154,19 @@ public interface OutboundMessages {
     record NotFound() implements StatusUpdate {}
 
     /** The status moved forward, or the message failed: from and to are messages.status values. */
-    record Applied(UUID messageId, UUID conversationId, UUID contactId, String from, String to)
+    record Applied(UUID messageId, UUID conversationId, UUID contactId, UUID leadId, String from, String to)
             implements StatusUpdate {}
 
     /** The message already had this status (Meta's sent after the send's own, or a replay): nothing changed. */
-    record Unchanged(UUID messageId, UUID conversationId, UUID contactId, String status) implements StatusUpdate {}
+    record Unchanged(UUID messageId, UUID conversationId, UUID contactId, UUID leadId, String status)
+            implements StatusUpdate {}
 
     /**
      * A delivered status for a message already read (Meta may send read first, or without delivered): the status stays
      * read, and delivered_at was filled if it was empty (filled says whether it was).
      */
-    record LateDelivered(UUID messageId, UUID conversationId, UUID contactId, boolean filled) implements StatusUpdate {}
+    record LateDelivered(UUID messageId, UUID conversationId, UUID contactId, UUID leadId, boolean filled)
+            implements StatusUpdate {}
 
     /**
      * The status would move the message backward (sent after delivered), or is a failure after delivered or read, or

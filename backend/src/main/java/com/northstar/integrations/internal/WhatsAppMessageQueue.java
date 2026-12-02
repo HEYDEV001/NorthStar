@@ -74,6 +74,47 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
     }
 
     @Override
+    public Queued queueForLead(UUID conversationId, OutboundContent content, ForLead lead) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        Objects.requireNonNull(content, "content");
+        Objects.requireNonNull(lead, "lead");
+        TenantContext context = TenantScope.require();
+        if (!context.isSystem()) throw new IllegalStateException("Sends for a lead are queued by the system actor");
+        UUID messageId = leadMessageIdFor(context.tenantId(), lead.idempotencyKey());
+        return transactions.execute(status -> {
+            OutboundMessages.Queued message =
+                    messages.queue(messageId, conversationId, OutboundMessages.Sender.SYSTEM, content, lead.leadId());
+            Actions.Created created = actions.create(new NewAction(
+                    SEND_TYPE,
+                    lead.idempotencyKey(),
+                    lead.mode(),
+                    lead.needsReview(),
+                    WhatsAppSendHandler.payloadFor(messageId),
+                    lead.leadId(),
+                    lead.stageEntryId(),
+                    message.recipientContactId(),
+                    lead.step()));
+            log.info(
+                    "whatsapp.send.queued message_id={} action_id={} lead_id={} created={} status={}",
+                    messageId,
+                    created.action().id(),
+                    lead.leadId(),
+                    created.created(),
+                    created.action().status());
+            return new Queued(messageId, created.action(), created.created());
+        });
+    }
+
+    /**
+     * A lead's send's message ID (step 3.5b), from the tenant and the action's own key; its own namespace, so no key of
+     * {@link #queueText} or {@link #queueTemplate} gives it.
+     */
+    static UUID leadMessageIdFor(UUID tenantId, String idempotencyKey) {
+        return UUID.nameUUIDFromBytes(
+                ("whatsapp-send:lead:v1|" + tenantId + "|" + idempotencyKey).getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Override
     public Queued queueText(UUID conversationId, String text, OutboundMessages.Sender sender, String idempotencyKey) {
         return queue(conversationId, new OutboundContent.Text(text), sender, idempotencyKey);
     }

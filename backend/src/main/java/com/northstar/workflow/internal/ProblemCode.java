@@ -28,6 +28,8 @@ enum ProblemCode {
     EVENT_NOT_ALLOWED,
     ACTION_UNKNOWN,
     TEMPLATE_UNKNOWN,
+    // A step message's WhatsApp template the business does not have (format v2, step 3.5b).
+    MESSAGE_TEMPLATE_UNKNOWN,
     TIMER_TYPE_UNKNOWN,
     TIMER_DUPLICATE,
     CONDITION_OPERATOR_UNKNOWN,

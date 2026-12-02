@@ -10,6 +10,7 @@ import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.ActionRecipient;
 import com.northstar.workflow.ActionRequest;
 import com.northstar.workflow.ActionView;
+import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.ClosedAction;
 import com.northstar.workflow.FailureClass;
 import com.northstar.workflow.RetryPolicy;
@@ -68,7 +69,7 @@ class WhatsAppSendHandler implements ActionHandler {
     static final String MESSAGE_NOT_FOUND = "message_not_found";
     static final String MESSAGE_NOT_QUEUED = "message_not_queued";
     static final String MESSAGE_TYPE_UNSUPPORTED = "message_type_unsupported";
-    static final String WINDOW_CLOSED_NO_TEMPLATE = "window_closed_no_template";
+    static final String WINDOW_CLOSED_NO_TEMPLATE = ClientMessages.WINDOW_CLOSED_NO_TEMPLATE;
     static final String TEMPLATE_NOT_APPROVED = TemplateStatuses.TEMPLATE_NOT_APPROVED;
     static final String INTEGRATION_NOT_CONNECTED = "integration_not_connected";
     static final String CREDENTIAL_UNREADABLE = "credential_unreadable";

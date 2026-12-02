@@ -1,5 +1,6 @@
 package com.northstar.workflow.internal;
 
+import com.northstar.workflow.ClientMessages;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -39,10 +40,16 @@ final class WorkflowGraph {
     }
 
     /**
-     * A step of a stage (step 3.5a): its type, its parameters as JSON text ({@code {}} when it has none), and a payment
-     * step's kind (null for any other step, or one with no kind).
+     * A step of a stage (step 3.5a): its type, its parameters as JSON text ({@code {}} when it has none), a payment
+     * step's kind (null for any other step, or one with no kind), and its {@code message} (step 3.5b, format v2; null
+     * when it has none).
      */
-    record Step(String type, String paramsJson, String paymentKind) {}
+    record Step(String type, String paramsJson, String paymentKind, ClientMessages.Message message) {
+
+        Step(String type, String paramsJson, String paymentKind) {
+            this(type, paramsJson, paymentKind, null);
+        }
+    }
 
     /**
      * A step condition (workflow-spec.md section 7): the step it applies to (a type, or {@code payment.<kind>}), its
@@ -185,7 +192,47 @@ final class WorkflowGraph {
         boolean object = params != null && params.isObject();
         String kind = null;
         if (object && ConfigFormatV1.PAYMENT.equals(stored.type())) kind = text(params, "kind");
-        return new Step(stored.type(), object ? params.toString() : "{}", kind);
+        return new Step(stored.type(), object ? params.toString() : "{}", kind, object ? message(params) : null);
+    }
+
+    /**
+     * A step's {@code message} parameter (step 3.5b, workflow-spec.md section 15): its text and its template with the
+     * template's values. Published versions were validated; anything else reads as no message, and a step that sends
+     * one then stops as {@code message_missing}.
+     */
+    static ClientMessages.Message message(JsonNode params) {
+        JsonNode message = params.get(ConfigFormatV2.MESSAGE);
+        if (message == null || !message.isObject()) return null;
+        String text = text(message, "text");
+        ClientMessages.Template template = null;
+        JsonNode stored = message.get("template");
+        if (stored != null && stored.isObject()) {
+            String name = text(stored, "name");
+            String language = text(stored, "language");
+            if (name == null || language == null) return null;
+            List<String> values = null;
+            Map<String, String> named = null;
+            JsonNode positional = stored.get("values");
+            if (positional != null) {
+                if (!positional.isArray()) return null;
+                values = new ArrayList<>();
+                for (JsonNode value : positional) {
+                    if (!value.isString()) return null;
+                    values.add(value.stringValue());
+                }
+            }
+            JsonNode byName = stored.get("named_values");
+            if (byName != null) {
+                if (!byName.isObject() || values != null) return null;
+                named = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonNode> value : byName.properties()) {
+                    if (!value.getValue().isString()) return null;
+                    named.put(value.getKey(), value.getValue().stringValue());
+                }
+            }
+            template = new ClientMessages.Template(name, language, values, named);
+        }
+        return text == null && template == null ? null : new ClientMessages.Message(text, template);
     }
 
     /** The step conditions as stored, or null when they cannot be read. None without any. */

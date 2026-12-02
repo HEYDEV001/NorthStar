@@ -406,6 +406,7 @@ class WhatsAppStatusTests {
                                 UUID.randomUUID(),
                                 sent.conversation(),
                                 sent.message(),
+                                null,
                                 "read",
                                 null,
                                 READ_AT)))))

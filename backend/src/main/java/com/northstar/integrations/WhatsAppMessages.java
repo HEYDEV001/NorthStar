@@ -3,8 +3,11 @@ package com.northstar.integrations;
 import com.northstar.contacts.OutboundContent;
 import com.northstar.contacts.OutboundMessages;
 import com.northstar.contacts.TemplateParameters;
+import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
+import com.northstar.workflow.NewAction;
 import java.util.Collection;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -13,9 +16,12 @@ import java.util.UUID;
  * if it has one): its recipient is the conversation's contact, so an opt-out refuses it (W32), and its payload is the
  * message ID only, never the text. The worker sends it later and checks the 24-hour window then, not now (W33).
  *
- * <p>Runs in the caller's tenant scope: {@link #queueText} and {@link #queueTemplate} as the system actor (the engine,
- * the AI), and refused with {@link com.northstar.contacts.AutomationPausedException} for a conversation a staff member
- * has taken over (step 2.9c); {@link #queueStaffReply} as an admin or staff member (step 2.9b). The idempotency key names the send:
+ * <p>Runs in the caller's tenant scope: {@link #queueForLead}, {@link #queueText} and {@link #queueTemplate} as the
+ * system actor, and refused with {@link com.northstar.contacts.AutomationPausedException} for a conversation whose
+ * automation is paused (step 2.9c); {@link #queueStaffReply} as an admin or staff member (step 2.9b). Every send for a
+ * lead goes through {@link #queueForLead} (step 3.5b: the engine's, through workflow's ClientMessages port, and the
+ * AI's from Phase 4), so its message names the lead; {@link #queueText} and {@link #queueTemplate} queue a send that
+ * names none (the Phase 2 gate's tool). The idempotency key names the send:
  * queueing again with the same key stores no second message and creates no second action, and returns the first (P1,
  * P21). Another tenant's conversation or template is not found (P9).
  */
@@ -26,6 +32,40 @@ public interface WhatsAppMessages {
 
     /** The queued message and its send action; created is false when the key had been queued before. */
     record Queued(UUID messageId, ActionView action, boolean created) {}
+
+    /**
+     * A send for a lead (step 3.5b): the lead, the action's own idempotency key (a step's is
+     * {@code step:<stage entry>:<step index>:<action name>}, workflow-spec.md section 10; at most 200 characters), its
+     * mode and whether it waits for review, and the stage entry and step that send it (null for a send no step makes).
+     */
+    record ForLead(
+            UUID leadId,
+            String idempotencyKey,
+            ActionMode mode,
+            boolean needsReview,
+            UUID stageEntryId,
+            NewAction.Step step) {
+
+        public ForLead {
+            Objects.requireNonNull(leadId, "leadId");
+            Objects.requireNonNull(idempotencyKey, "idempotencyKey");
+            Objects.requireNonNull(mode, "mode");
+            if (idempotencyKey.isBlank() || idempotencyKey.length() > 200) {
+                throw new IllegalArgumentException("An action's idempotency key is 1 to 200 characters");
+            }
+        }
+    }
+
+    /**
+     * Queues a send for a lead in the lead's own conversation (step 3.5b), as the system actor: the message names the
+     * lead ({@code messages.lead_id}), so its delivery statuses are recorded on the lead, and the send action carries
+     * the lead, the key, mode, approval, stage entry and step given. The message ID derives from the tenant and the key,
+     * so queueing the same key again stores and creates nothing more and returns the first (P1). The window and the
+     * template's status are read when the send runs (W33, W34).
+     *
+     * @throws com.northstar.contacts.AutomationPausedException if automation is paused for the conversation
+     */
+    Queued queueForLead(UUID conversationId, OutboundContent content, ForLead lead);
 
     /** The longest Idempotency-Key a staff reply takes. */
     int MAX_STAFF_KEY_LENGTH = 100;
