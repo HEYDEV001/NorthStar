@@ -16,8 +16,6 @@ import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.ConfigProblem;
 import com.northstar.workflow.MessageTemplateNames;
-import com.northstar.workflow.StepExecutor;
-import com.northstar.workflow.StepRun;
 import com.northstar.workflow.WorkflowConfigInvalidException;
 import com.northstar.workflow.Workflows;
 import com.northstar.workflow.internal.ExecuteAction;
@@ -33,10 +31,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -46,37 +42,18 @@ import org.springframework.web.context.request.RequestContextHolder;
 /**
  * A step's message to the client (step 3.5b, workflow-spec.md sections 5, 6, 12 and 15; integration-specs.md section 2)
  * from the engine's event to Meta, against Postgres with RLS on, the worker's real credential store and the fake Cloud
- * API. A test executor for {@code close} sends its thank-you ({@code send_thank_you}), as step 3.5c's will. Covers the
- * window and template choice (all four cases), a text alone outside the window failing visibly, W33 (the template sent
+ * API, through the app's own {@code close} executor (step 3.5c), which sends the step's thank-you
+ * ({@code send_thank_you}) when it has one: with none it sends nothing and finishes, and its Purchase event waits for
+ * step 7.3. Covers the window and template choice (all four cases), a text alone outside the window failing visibly, W33 (the template sent
  * after a text the window refused, once), W34 (a template not approved when the send runs), nothing queued for a lead
- * with no conversation, a missing message, an unknown template or values that do not fit, a paused conversation, a
+ * with no conversation, an unknown template or values that do not fit, a paused conversation, a
  * stage's approval, message.status recorded on the send's lead, the publish check ({@code message_template_unknown}),
  * P1, P9 and P10. The texts and templates are neutral test values, never a business's.
  */
 @SpringBootTest
-@Import({TestcontainersConfiguration.class, WhatsAppSendTests.WorkerCredentials.class, StepSendTests.CloseStep.class})
+@Import({TestcontainersConfiguration.class, WhatsAppSendTests.WorkerCredentials.class})
 @ExtendWith(OutputCaptureExtension.class)
 class StepSendTests {
-
-    /** close sends its thank-you, whatever its message (a missing one stops the step). */
-    @TestConfiguration(proxyBeanMethods = false)
-    static class CloseStep {
-
-        @Bean
-        StepExecutor testCloseStep() {
-            return new StepExecutor() {
-                @Override
-                public String stepType() {
-                    return "close";
-                }
-
-                @Override
-                public void start(StepRun run) {
-                    run.actions().send("send_thank_you");
-                }
-            };
-        }
-    }
 
     private static final String TEXT = "Test thank-you text";
 
@@ -267,7 +244,7 @@ class StepSendTests {
     // Nothing queued
 
     @Test
-    void nothingIsQueuedForALeadWithNoConversationAMissingMessageOrTemplateOrValuesThatDoNotFit(CapturedOutput output) {
+    void nothingIsQueuedForALeadWithNoConversationAnUnknownTemplateOrValuesThatDoNotFit(CapturedOutput output) {
         Shop noConversation = shop(textOnly(), true);
         UUID manual = data.contact(noConversation.tenant());
         UUID lead = lead(noConversation.tenant(), noConversation.version(), manual, null);
@@ -275,10 +252,6 @@ class StepSendTests {
         assertThat(runsOf(lead))
                 .as("a lead entered by hand before the client writes")
                 .containsExactly("0|close|stopped|no_conversation");
-
-        Shop noMessage = shop(null, true);
-        enterCompletedQueuingNothing(noMessage);
-        assertThat(runs(noMessage)).containsExactly("0|close|stopped|message_missing");
 
         Shop unknown = shop(templateOnly().replace("\"en\"", "\"hi\""), false);
         enterCompletedQueuingNothing(unknown);
@@ -293,7 +266,7 @@ class StepSendTests {
         assertThat(runs(tooLarge)).containsExactly("0|close|stopped|template_values_too_large");
 
         assertThat(output)
-                .contains("step.send_refused lead_id=" + noMessage.lead())
+                .contains("step.send_refused lead_id=" + unknown.lead())
                 .doesNotContain(TEXT)
                 .doesNotContain("x".repeat(100));
     }
@@ -313,6 +286,37 @@ class StepSendTests {
                         "select count(*) from northstar.messages where conversation_id = :id and direction = 'out'",
                         shop.conversation()))
                 .isZero();
+    }
+
+    // The close step (step 3.5c)
+
+    @Test
+    void aCloseStepWithNoMessageSendsNothingAndFinishesAtOnce() {
+        Shop shop = shop(null, true);
+
+        enterCompletedQueuingNothing(shop);
+
+        assertThat(runs(shop))
+                .as("the thank-you is the business's own words: with none, nothing is written for it")
+                .containsExactly("0|close|finished|");
+        assertThat(count("select count(*) from northstar.actions where lead_id = :id", shop.lead()))
+                .isZero();
+    }
+
+    @Test
+    void theCloseStepsPurchaseEventWaitsForStep73AndOnlyItsThankYouGoesOut() {
+        Shop shop = shop(both(), true, false, true);
+
+        UUID send = enterCompleted(shop);
+
+        assertThat(admin.sql("select step_action from northstar.actions where lead_id = :lead")
+                        .param("lead", shop.lead())
+                        .query(String.class)
+                        .list())
+                .containsExactly("send_thank_you");
+        process(shop, succeed(shop, send));
+        assertThat(runs(shop)).containsExactly("0|close|finished|");
+        assertThat(whatsApp.sent(messageOf(send))).hasSize(1);
     }
 
     // Approval, P1
@@ -468,10 +472,14 @@ class StepSendTests {
     }
 
     private Shop shop(String message, boolean windowOpen, boolean approval) {
+        return shop(message, windowOpen, approval, false);
+    }
+
+    private Shop shop(String message, boolean windowOpen, boolean approval, boolean purchaseEvent) {
         UUID tenant = data.tenant();
         connect(tenant);
         String template = template(tenant, "approved");
-        String config = config(message == null ? null : message.replace("TEMPLATE", template), approval);
+        String config = config(message == null ? null : message.replace("TEMPLATE", template), approval, purchaseEvent);
         UUID version = data.workflow(tenant, config).versionId();
         UUID contact = data.contact(tenant);
         UUID conversation = data.conversation(tenant, contact, null);
@@ -485,9 +493,19 @@ class StepSendTests {
         return shop;
     }
 
-    /** New moves to Completed on a message; Completed's one step is close, with this message (null: none). */
     private static String config(String message, boolean approval) {
-        String params = message == null ? "" : ", \"params\": {\"message\": " + message + "}";
+        return config(message, approval, false);
+    }
+
+    /**
+     * New moves to Completed on a message; Completed's one step is close, with this message (null: none) and its
+     * Purchase event on or off.
+     */
+    private static String config(String message, boolean approval, boolean purchaseEvent) {
+        String params = message == null
+                ? ""
+                : ", \"params\": {\"message\": " + message + (purchaseEvent ? ", \"send_purchase_event\": true" : "")
+                        + "}";
         return "{\"schema_version\": 2, \"template\": \"shoot_production\""
                 + (approval ? ", \"approval_mode\": true" : "")
                 + ", \"stages\": ["

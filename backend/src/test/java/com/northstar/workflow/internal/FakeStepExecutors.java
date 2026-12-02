@@ -4,51 +4,112 @@ import com.northstar.workflow.StepExecutor;
 import com.northstar.workflow.StepRun;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 
 /**
- * Test-only step executors (step 3.5a) for the runner's tests, imported by the classes that use them (so the other test
- * contexts keep every step type unbuilt): score creates nothing of its own, schedule an internal action
- * ({@value FakeActionHandlers#TYPE}, {@code hold_slot}), quote one to the lead's contact
- * ({@value FakeActionHandlers#CONTACT_TYPE}, {@code send_quote}), and close sends the step's own message
- * ({@code send_thank_you}, step 3.5b), a real WhatsApp send queued through the ClientMessages port. Every run is
- * recorded, and a test may change what a type creates.
+ * Test-only step executors (steps 3.5a and 3.5c): one for every step type of workflow-spec.md section 5, imported by
+ * the classes that use them, so every other test context keeps the app's own executors ({@code close}'s, and every
+ * other type not built). A test plans what a type's steps do for one lead ({@link FakeSteps#plan}), in order: create
+ * one of the type's actions ({@link Create}: an internal {@value FakeActionHandlers#TYPE}, or a
+ * {@value FakeActionHandlers#CONTACT_TYPE} to the client, both answered by the fake provider), queue the step's own
+ * message ({@link Send}), run the type's real executor ({@link Real}) or throw as a bug would ({@link Throw}).
+ * Unplanned, schedule creates {@code hold_slot}, quote {@code send_quote} to the client, close runs its real executor
+ * and every other type creates nothing. Every run is recorded.
+ *
+ * <p>A type the app has a real executor for ({@code close}, since step 3.5c) has no fake bean here: a post-processor
+ * wraps the real executor in its type's fake, so each type still has exactly one executor. When a later step builds a
+ * type's executor, remove that type's bean here.
  */
 @TestConfiguration(proxyBeanMethods = false)
 class FakeStepExecutors {
 
-    /** What one of the step's actions is: its name, its action type, and whether it messages the contact. */
-    record Planned(String name, String type, boolean toContact) {}
+    /** One thing a fake step does when it starts. */
+    sealed interface Does {}
 
-    /** The runs the fakes saw, and what each type creates. */
+    /** Creates one of the step's actions: its name, its action type, and whether it messages the contact. */
+    record Create(String name, String type, boolean toContact) implements Does {}
+
+    /** Queues the step's own message under this action name (step 3.5b). */
+    record Send(String name) implements Does {}
+
+    /** Runs the type's real executor. */
+    record Real() implements Does {}
+
+    /** Throws, as an executor with a bug would, after what came before it. */
+    record Throw() implements Does {}
+
+    /** What each type does for a lead no test planned. */
+    private static final Map<String, List<Does>> UNPLANNED = Map.of(
+            "schedule", List.of(new Create("hold_slot", FakeActionHandlers.TYPE, false)),
+            "quote", List.of(new Create("send_quote", FakeActionHandlers.CONTACT_TYPE, true)),
+            "close", List.of(new Real()));
+
+    /** The runs the fakes saw, and what each lead's steps do. */
     static final class FakeSteps {
 
         private final List<StepRun> runs = new CopyOnWriteArrayList<>();
-        private final Map<String, List<Planned>> plans = new ConcurrentHashMap<>(Map.of(
-                "score",
-                List.of(),
-                "schedule",
-                List.of(new Planned("hold_slot", FakeActionHandlers.TYPE, false)),
-                "quote",
-                List.of(new Planned("send_quote", FakeActionHandlers.CONTACT_TYPE, true))));
+        private final Map<UUID, Map<String, List<Does>>> plans = new ConcurrentHashMap<>();
 
         List<StepRun> runs() {
             return List.copyOf(runs);
         }
 
-        void plan(String stepType, List<Planned> actions) {
-            plans.put(stepType, List.copyOf(actions));
+        /** From now on, this lead's steps of this type do these, in order (none: create nothing). */
+        void plan(UUID lead, String stepType, Does... does) {
+            plans.computeIfAbsent(lead, key -> new ConcurrentHashMap<>()).put(stepType, List.of(does));
         }
 
-        private void start(String stepType, StepRun run) {
+        private void start(String stepType, StepRun run, StepExecutor real) {
             runs.add(run);
-            for (Planned action : plans.getOrDefault(stepType, List.of())) {
-                run.actions().create(action.name(), action.type(), "{}", action.toContact());
+            List<Does> planned = plans.getOrDefault(run.leadId(), Map.of()).get(stepType);
+            for (Does does : planned != null ? planned : UNPLANNED.getOrDefault(stepType, List.of())) {
+                switch (does) {
+                    case Create create -> run.actions().create(create.name(), create.type(), "{}", create.toContact());
+                    case Send send -> run.actions().send(send.name());
+                    case Real ignored -> {
+                        if (real == null) throw new IllegalStateException("No real executor for " + stepType);
+                        real.start(run);
+                    }
+                    case Throw ignored -> throw new IllegalStateException("A fake step's planned failure");
+                }
             }
-            if ("close".equals(stepType)) run.actions().send("send_thank_you");
+        }
+    }
+
+    /** A step type's fake: the lead's plan for it, or what the type does unplanned. */
+    static final class Fake implements StepExecutor {
+
+        private final String stepType;
+        private final Supplier<FakeSteps> steps;
+        private final StepExecutor real;
+
+        Fake(String stepType, Supplier<FakeSteps> steps, StepExecutor real) {
+            this.stepType = Objects.requireNonNull(stepType, "stepType");
+            this.steps = Objects.requireNonNull(steps, "steps");
+            this.real = real;
+        }
+
+        /** The app's executor this fake stands in for; null for a type not built. */
+        StepExecutor real() {
+            return real;
+        }
+
+        @Override
+        public String stepType() {
+            return stepType;
+        }
+
+        @Override
+        public void start(StepRun run) {
+            steps.get().start(stepType, run, real);
         }
     }
 
@@ -57,37 +118,91 @@ class FakeStepExecutors {
         return new FakeSteps();
     }
 
+    /**
+     * Wraps each of the app's real executors in its type's fake, which runs it unless a test plans otherwise. Static, so
+     * it exists before the executors it wraps; it reads the runs' record only when a step starts.
+     */
     @Bean
-    StepExecutor fakeScoreStep(FakeSteps steps) {
-        return executor("score", steps);
+    static BeanPostProcessor fakesAroundRealStepExecutors(ObjectProvider<FakeSteps> steps) {
+        return new BeanPostProcessor() {
+            @Override
+            public Object postProcessAfterInitialization(Object bean, String beanName) {
+                if (bean instanceof StepExecutor real && !(bean instanceof Fake)) {
+                    return new Fake(real.stepType(), steps::getObject, real);
+                }
+                return bean;
+            }
+        };
+    }
+
+    // One fake for each step type the app has no executor for yet.
+
+    @Bean
+    StepExecutor fakeQualifyStep(FakeSteps steps) {
+        return fake("qualify", steps);
     }
 
     @Bean
-    StepExecutor fakeScheduleStep(FakeSteps steps) {
-        return executor("schedule", steps);
+    StepExecutor fakeScoreStep(FakeSteps steps) {
+        return fake("score", steps);
+    }
+
+    @Bean
+    StepExecutor fakeCallStep(FakeSteps steps) {
+        return fake("call", steps);
+    }
+
+    @Bean
+    StepExecutor fakeSiteVisitStep(FakeSteps steps) {
+        return fake("site_visit", steps);
     }
 
     @Bean
     StepExecutor fakeQuoteStep(FakeSteps steps) {
-        return executor("quote", steps);
+        return fake("quote", steps);
     }
 
     @Bean
-    StepExecutor fakeCloseStep(FakeSteps steps) {
-        return executor("close", steps);
+    StepExecutor fakePaymentStep(FakeSteps steps) {
+        return fake("payment", steps);
     }
 
-    static StepExecutor executor(String stepType, FakeSteps steps) {
-        return new StepExecutor() {
-            @Override
-            public String stepType() {
-                return stepType;
-            }
+    @Bean
+    StepExecutor fakeInvoiceStep(FakeSteps steps) {
+        return fake("invoice", steps);
+    }
 
-            @Override
-            public void start(StepRun run) {
-                steps.start(stepType, run);
-            }
-        };
+    @Bean
+    StepExecutor fakeScheduleStep(FakeSteps steps) {
+        return fake("schedule", steps);
+    }
+
+    @Bean
+    StepExecutor fakeAssignStep(FakeSteps steps) {
+        return fake("assign", steps);
+    }
+
+    @Bean
+    StepExecutor fakeJobStep(FakeSteps steps) {
+        return fake("job", steps);
+    }
+
+    @Bean
+    StepExecutor fakeBatchAssignStep(FakeSteps steps) {
+        return fake("batch_assign", steps);
+    }
+
+    @Bean
+    StepExecutor fakeDeliveryStep(FakeSteps steps) {
+        return fake("delivery", steps);
+    }
+
+    @Bean
+    StepExecutor fakeReviewRequestStep(FakeSteps steps) {
+        return fake("review_request", steps);
+    }
+
+    private static StepExecutor fake(String stepType, FakeSteps steps) {
+        return new Fake(stepType, () -> steps, null);
     }
 }
