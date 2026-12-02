@@ -117,7 +117,7 @@ class LeadMovesService implements LeadMoves {
         }
         Optional<Applied> moved;
         try {
-            moved = changes.move(tenant, lead, toStage, kind, reason.code(), null);
+            moved = changes.move(tenant, lead, toStage, kind, reason.code(), null, timelineEventId);
         } catch (DuplicateKeyException openLeadMeanwhile) {
             // The one-open-lead index: another open lead the caller cannot see, or one opened meanwhile.
             throw refused(leadId, contactHasOpenLead());

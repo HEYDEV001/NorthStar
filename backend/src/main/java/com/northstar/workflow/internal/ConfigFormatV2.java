@@ -19,8 +19,34 @@ final class ConfigFormatV2 {
 
     static final String LEAD_CREATED = "lead.created";
 
-    /** The events an exit may wait for: format v1's and a lead entered by hand. */
-    static final Set<String> EVENTS = withLeadCreated();
+    /** A step's action succeeded (step 3.5a): an exit waits for one by its name, with {@code action}. */
+    static final String ACTION_SUCCEEDED = "action.succeeded";
+
+    /** A step's action failed for good (step 3.5a): recorded and processed, but no exit waits for it. */
+    static final String ACTION_FAILED = "action.failed";
+
+    /** The events an exit may wait for: format v1's, a lead entered by hand, and a step's action succeeding. */
+    static final Set<String> EVENTS = withV2Events();
+
+    /**
+     * Each step type's action names (workflow-spec.md section 5, step 3.5a): what its executor names the actions it
+     * creates, and what an exit's {@code action} may wait for. Empty for a type that creates none of its own.
+     */
+    static final Map<String, Set<String>> STEP_ACTIONS = Map.ofEntries(
+            Map.entry("qualify", Set.of()),
+            Map.entry("score", Set.of("send_lead_event")),
+            Map.entry("call", Set.of("book_call")),
+            Map.entry("site_visit", Set.of("book_visit")),
+            Map.entry("quote", Set.of("send_quote")),
+            Map.entry("payment", Set.of("send_payment_link")),
+            Map.entry("invoice", Set.of("send_invoice")),
+            Map.entry("schedule", Set.of("hold_slot", "create_events")),
+            Map.entry("assign", Set.of("assign_staff")),
+            Map.entry("job", Set.of("open_tasks")),
+            Map.entry("batch_assign", Set.of()),
+            Map.entry("delivery", Set.of("send_delivery")),
+            Map.entry("review_request", Set.of("send_review_request")),
+            Map.entry("close", Set.of("send_thank_you", "send_purchase_event")));
 
     /** The lead's amount due in paise (section 7): read through the AmountDue port, never from the lead row. */
     static final String AMOUNT_DUE = "amount_due";
@@ -63,9 +89,10 @@ final class ConfigFormatV2 {
         return EVENT_FIELDS.getOrDefault(exitEvent, Map.of()).get(field.substring(EVENT.length()));
     }
 
-    private static Set<String> withLeadCreated() {
+    private static Set<String> withV2Events() {
         Set<String> events = new HashSet<>(ConfigFormatV1.EVENTS);
         events.add(LEAD_CREATED);
+        events.add(ACTION_SUCCEEDED);
         return Set.copyOf(events);
     }
 }

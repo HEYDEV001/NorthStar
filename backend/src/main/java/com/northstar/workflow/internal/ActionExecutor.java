@@ -67,6 +67,7 @@ class ActionExecutor implements DisposableBean {
     private final RecipientConsent consent;
     private final ActionAlerts alerts;
     private final Jobs jobs;
+    private final StepOutcomes stepOutcomes;
     private final TransactionTemplate transactions;
     private final TransactionTemplate readOnly;
     private final ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor();
@@ -77,12 +78,14 @@ class ActionExecutor implements DisposableBean {
             RecipientConsent consent,
             ActionAlerts alerts,
             Jobs jobs,
+            StepOutcomes stepOutcomes,
             PlatformTransactionManager transactionManager) {
         this.actions = actions;
         this.handlers = handlers;
         this.consent = consent;
         this.alerts = alerts;
         this.jobs = jobs;
+        this.stepOutcomes = stepOutcomes;
         this.transactions = new TransactionTemplate(transactionManager);
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
@@ -229,7 +232,11 @@ class ActionExecutor implements DisposableBean {
             return;
         }
         switch (outcome) {
-            case ActionOutcome.Succeeded succeeded -> action.succeed(succeeded.resultJson());
+            case ActionOutcome.Succeeded succeeded -> {
+                action.succeed(succeeded.resultJson());
+                // A step's action: the engine hears of it in order with the lead's events (step 3.5a).
+                stepOutcomes.succeeded(action);
+            }
             case ActionOutcome.Failed failed -> recordFailure(claim, action, failed);
         }
     }

@@ -596,19 +596,38 @@ final class ConfigValidator {
                 case "on" -> {
                     if (!value.isString()) {
                         problems.add(memberAt, TYPE_INVALID);
-                    } else if (ConfigFormatV1.OPT_OUT_EVENT.equals(value.stringValue())) {
+                    } else if (ConfigFormatV1.OPT_OUT_EVENT.equals(value.stringValue())
+                            || (format.stepLists() && ConfigFormatV2.ACTION_FAILED.equals(value.stringValue()))) {
                         problems.add(memberAt, EVENT_NOT_ALLOWED);
                     } else if (!format.exitEvents().contains(value.stringValue())) {
                         problems.add(memberAt, EVENT_UNKNOWN);
                     }
                 }
                 case "if" -> conditions.check(memberAt, value, stage.requiredFields(), exitEvent);
-                // No action names exist in v1; step 3.5 names each step's actions.
-                case "action" -> problems.add(memberAt, value.isString() ? ACTION_UNKNOWN : TYPE_INVALID);
+                case "action" -> action(memberAt, value, on, stage);
                 default -> problems.add(memberAt, FIELD_UNKNOWN);
             }
         }
         required(at, node, "to", "on");
+        if (format.stepLists() && ConfigFormatV2.ACTION_SUCCEEDED.equals(on)) required(at, node, "action");
+    }
+
+    /**
+     * An exit's {@code action}: none exist in v1. In v2 (step 3.5a) it names an action of a step in the exit's own stage
+     * (the action runs in the stage it moves the lead out of, workflow-spec.md section 4), and only on action.succeeded.
+     */
+    private void action(JsonPath at, JsonNode value, String on, Stage stage) {
+        if (!value.isString()) {
+            problems.add(at, TYPE_INVALID);
+        } else if (!format.stepLists()) {
+            problems.add(at, ACTION_UNKNOWN);
+        } else if (!ConfigFormatV2.ACTION_SUCCEEDED.equals(on)) {
+            problems.add(at, VALUE_INVALID);
+        } else if (stage.steps().stream()
+                .noneMatch(step ->
+                        ConfigFormatV2.STEP_ACTIONS.getOrDefault(step, Set.of()).contains(value.stringValue()))) {
+            problems.add(at, ACTION_UNKNOWN);
+        }
     }
 
     // Filter rules and step conditions (workflow-spec.md section 7).

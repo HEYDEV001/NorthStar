@@ -427,10 +427,10 @@ class ActionsTests {
     @Test
     void handlerTimeoutsMustBeShorterThanTheLease() {
         FakeActionHandler quick = new FakeActionHandler("test.limit", Duration.ofMillis(300), provider);
-        assertThatThrownBy(() -> new ActionHandlers(List.of(quick), Duration.ofMillis(300)))
+        assertThatThrownBy(() -> new ActionHandlers(List.of(quick), Duration.ofMillis(300), null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("shorter than the lease");
-        assertThatThrownBy(() -> new ActionHandlers(List.of(quick, quick), Duration.ofMinutes(5)))
+        assertThatThrownBy(() -> new ActionHandlers(List.of(quick, quick), Duration.ofMinutes(5), null))
                 .hasMessageContaining("Two action handlers");
     }
 

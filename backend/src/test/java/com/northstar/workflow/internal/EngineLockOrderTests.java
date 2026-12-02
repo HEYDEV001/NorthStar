@@ -1,0 +1,172 @@
+package com.northstar.workflow.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.northstar.PostgresAdmin;
+import com.northstar.TestData;
+import com.northstar.TestcontainersConfiguration;
+import com.northstar.contacts.ConversationControl;
+import com.northstar.jobs.SystemScope;
+import com.northstar.tenancy.Role;
+import com.northstar.tenancy.TenantContext;
+import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.OutboundCancellation;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * The engine's lock order (step 3.5a, workflow-spec.md section 6) against everything else that locks one contact's
+ * rows: the engine moving a lead whose new stage starts a step (contact shared, conversation, lead, action), a writer in
+ * the inbound job's order (contact, conversation, then the lead), a take over (contact shared, conversation) and an
+ * opt-out's cancellation (contact, then actions), all at once, five rounds. Each path takes its locks in the same order,
+ * so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
+ */
+@SpringBootTest
+@Import({TestcontainersConfiguration.class, FakeStepExecutors.class})
+class EngineLockOrderTests {
+
+    private static final int ROUNDS = 5;
+
+    private final ProcessEngineEventHandler job;
+    private final ConversationControl control;
+    private final OutboundCancellation cancellation;
+    private final TransactionTemplate transactions;
+    private final JdbcClient appJdbc;
+    private final PostgresAdmin postgres;
+    private final TestData data;
+    private final JdbcClient admin;
+    private final ExecutorService threads = Executors.newCachedThreadPool();
+
+    EngineLockOrderTests(
+            @Autowired ProcessEngineEventHandler job,
+            @Autowired ConversationControl control,
+            @Autowired OutboundCancellation cancellation,
+            @Autowired PlatformTransactionManager transactionManager,
+            @Autowired JdbcClient appJdbc,
+            @Autowired PostgresAdmin postgres) {
+        this.job = job;
+        this.control = control;
+        this.cancellation = cancellation;
+        this.transactions = new TransactionTemplate(transactionManager);
+        this.appJdbc = appJdbc;
+        this.postgres = postgres;
+        this.data = new TestData(postgres);
+        this.admin = postgres.jdbc();
+    }
+
+    @AfterEach
+    void stopThreads() {
+        threads.shutdownNow();
+    }
+
+    @Test
+    void theEngineTheInboundOrderATakeOverAndAnOptOutOnOneContactNeverDeadlock() throws Exception {
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, EngineStepRunnerTests.CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            UUID lead = admin.sql("""
+                            insert into northstar.leads
+                              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin,
+                               stage_entry_id)
+                            values (:t, :c, :v, :version, 'new', 'direct', gen_random_uuid()) returning id""")
+                    .param("t", tenant)
+                    .param("c", contact)
+                    .param("v", conversation)
+                    .param("version", version)
+                    .query(UUID.class)
+                    .single();
+            UUID message = admin.sql("""
+                            insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload, received_at)
+                            values (:t, :lead, 'message.received', :key, '{}', now() - interval '1 second')
+                            returning id""")
+                    .param("t", tenant)
+                    .param("lead", lead)
+                    .param("key", "message.received:" + UUID.randomUUID())
+                    .query(UUID.class)
+                    .single();
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        job.run(new ProcessEngineEvent(tenant, message));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        inboundOrder(contact, conversation, lead);
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        TenantScope.call(asOwner, () -> transactions.execute(status -> control.takeOver(conversation)));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    // As the inbound job's opt-out does: the contact first, then its actions.
+                                    appJdbc.sql(
+                                                    "select id from northstar.contacts where tenant_id = :t and id = :c for update")
+                                            .param("t", tenant)
+                                            .param("c", contact)
+                                            .query(UUID.class)
+                                            .single();
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isIn("moved", "automation_paused");
+        }
+    }
+
+    /** As the inbound job locks: the contact, then the conversation, then the lead, holding each a moment. */
+    private void inboundOrder(UUID contact, UUID conversation, UUID lead) throws Exception {
+        try (Connection connection = postgres.dataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            run(connection, "select 1 from northstar.contacts where id = ? for no key update", contact);
+            run(connection, "update northstar.conversations set last_message_at = now() where id = ?", conversation);
+            try (var sleep = connection.createStatement()) {
+                sleep.execute("select pg_sleep(0.02)");
+            }
+            run(connection, "update northstar.leads set updated_at = now() where id = ?", lead);
+            connection.commit();
+        }
+    }
+
+    private static void run(Connection connection, String sql, UUID id) throws Exception {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setObject(1, id);
+            statement.execute();
+        }
+    }
+}

@@ -87,6 +87,8 @@ record RlsReleaseGate(
                     Map.entry("northstar.conversations", Set.of(staffSeeAssigned("conversations"))),
                     Map.entry("northstar.messages", Set.of(staffSeeMessagesOfAssignedConversations())),
                     Map.entry("northstar.events", Set.of(staffSeeEventsOfAssignedLeads())),
+                    // Step 3.5a: a lead's step runs follow their lead, as its events do.
+                    Map.entry("northstar.step_runs", Set.of(staffSeeStepRunsOfAssignedLeads())),
                     // Step 3.3: a lead's timeline follows its lead, and a member writes rows only in their own name.
                     Map.entry("northstar.timeline_events", timelinePolicies()),
                     Map.entry("northstar.contacts", staffContactPolicies()),
@@ -132,6 +134,9 @@ record RlsReleaseGate(
                     // everything else is written once (step 2.4a).
                     "northstar.events",
                     Set.of("processed_at", "outcome", "attempts", "error_code", "next_attempt_at"),
+                    // A step's run is started or skipped once, and a started one ends once (step 3.5a).
+                    "northstar.step_runs",
+                    Set.of("status", "reason"),
                     // provider_message_id, media_path, delivered_at and read_at are set once (messages_set_once,
                     // NSM01); status only moves forward (messages_status_forward, NSM02, step 2.7).
                     "northstar.messages",
@@ -289,6 +294,14 @@ record RlsReleaseGate(
                 + " WHERE ((l.tenant_id = events.tenant_id) AND (l.id = events.lead_id) AND"
                 + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
         return restrictivePolicy("events_staff_assigned", "ALL", assigned, assigned);
+    }
+
+    /** The restrictive policy on step_runs (step 3.5a): staff see only the runs of leads assigned to them. */
+    private static String staffSeeStepRunsOfAssignedLeads() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+                + " WHERE ((l.tenant_id = step_runs.tenant_id) AND (l.id = step_runs.lead_id) AND"
+                + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
+        return restrictivePolicy("step_runs_staff_assigned", "ALL", assigned, assigned);
     }
 
     /**

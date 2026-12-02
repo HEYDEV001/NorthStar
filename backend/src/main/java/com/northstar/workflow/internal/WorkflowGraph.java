@@ -22,8 +22,15 @@ import tools.jackson.databind.node.ObjectNode;
  */
 final class WorkflowGraph {
 
-    /** An exit of a stage: where it leads, the event it waits for, and its condition ({@code if}; null: none). */
-    record Exit(String to, String on, Condition condition) {
+    /**
+     * An exit of a stage: where it leads, the event it waits for, its condition ({@code if}; null: none), and the action
+     * it waits for on {@code action.succeeded} (step 3.5a; null: none).
+     */
+    record Exit(String to, String on, Condition condition, String action) {
+
+        Exit(String to, String on, Condition condition) {
+            this(to, on, condition, null);
+        }
 
         /** Whether the exit has an {@code if}. */
         boolean conditional() {
@@ -31,8 +38,20 @@ final class WorkflowGraph {
         }
     }
 
-    /** A stage: its name, its step types in run order (format v1: its step, if any), and its exits. */
-    private record Stage(String name, List<String> steps, List<Exit> exits) {}
+    /**
+     * A step of a stage (step 3.5a): its type, its parameters as JSON text ({@code {}} when it has none), and a payment
+     * step's kind (null for any other step, or one with no kind).
+     */
+    record Step(String type, String paramsJson, String paymentKind) {}
+
+    /**
+     * A step condition (workflow-spec.md section 7): the step it applies to (a type, or {@code payment.<kind>}), its
+     * condition, and whether it is a {@code skip_if} (else an {@code enabled_if}).
+     */
+    record StepCondition(String step, Condition condition, boolean skip) {}
+
+    /** A stage: its name, its steps in run order (format v1: its step, if any), its approval, and its exits. */
+    private record Stage(String name, List<Step> steps, boolean approval, List<Exit> exits) {}
 
     /** A step as stored: its type and its parameters (null: none). */
     private record StoredStep(String type, JsonNode params) {}
@@ -51,10 +70,18 @@ final class WorkflowGraph {
 
     private final Map<String, Stage> stages;
     private final Set<String> junkRules;
+    private final boolean approvalMode;
+    private final List<StepCondition> stepConditions;
 
-    private WorkflowGraph(Map<String, Stage> stages, Set<String> junkRules) {
+    private WorkflowGraph(
+            Map<String, Stage> stages,
+            Set<String> junkRules,
+            boolean approvalMode,
+            List<StepCondition> stepConditions) {
         this.stages = stages;
         this.junkRules = junkRules;
+        this.approvalMode = approvalMode;
+        this.stepConditions = stepConditions;
     }
 
     /** Reads a config as the database stores it (jsonb text). */
@@ -91,6 +118,8 @@ final class WorkflowGraph {
                     String to = text(exit, "to");
                     String on = text(exit, "on");
                     if (to == null || on == null) return unsupported(CONFIG_UNREADABLE);
+                    JsonNode actionNode = exit.get("action");
+                    if (actionNode != null && !actionNode.isString()) return unsupported(CONFIG_UNREADABLE);
                     JsonNode ifNode = exit.get("if");
                     Condition condition = null;
                     if (ifNode != null) {
@@ -98,11 +127,13 @@ final class WorkflowGraph {
                         if (read.isEmpty()) return unsupported(CONFIG_UNREADABLE);
                         condition = read.get();
                     }
-                    exits.add(new Exit(to, on, condition));
+                    exits.add(new Exit(to, on, condition, actionNode == null ? null : actionNode.stringValue()));
                 }
             }
-            List<String> types = steps.stream().map(StoredStep::type).toList();
-            stages.put(key, new Stage(name, types, List.copyOf(exits)));
+            JsonNode approval = stage.get("approval");
+            if (approval != null && !approval.isBoolean()) return unsupported(CONFIG_UNREADABLE);
+            List<Step> runnable = steps.stream().map(WorkflowGraph::step).toList();
+            stages.put(key, new Stage(name, runnable, approval != null && approval.booleanValue(), List.copyOf(exits)));
         }
         Set<String> junkRules = new TreeSet<>();
         JsonNode rules = config.get("filter_rules");
@@ -114,7 +145,64 @@ final class WorkflowGraph {
                 if (ConfigFormatV1.JUNK.equals(text(rule, "then"))) junkRules.add(id);
             }
         }
-        return new Parsed(new WorkflowGraph(stages, Set.copyOf(junkRules)), null);
+        JsonNode approvalMode = config.get("approval_mode");
+        if (approvalMode != null && !approvalMode.isBoolean()) return unsupported(CONFIG_UNREADABLE);
+        List<StepCondition> stepConditions = stepConditions(config.get("step_conditions"), format);
+        if (stepConditions == null) return unsupported(CONFIG_UNREADABLE);
+        return new Parsed(
+                new WorkflowGraph(
+                        stages,
+                        Set.copyOf(junkRules),
+                        approvalMode != null && approvalMode.booleanValue(),
+                        stepConditions),
+                null);
+    }
+
+    /** A stage's steps in run order (step 3.5a); none for an undeclared stage. */
+    List<Step> steps(String stage) {
+        Stage found = stages.get(stage);
+        return found == null ? List.of() : found.steps();
+    }
+
+    /** Whether a declared stage's steps' actions wait for review (its {@code approval}, until step 3.7). */
+    boolean approval(String stage) {
+        Stage found = stages.get(stage);
+        return found != null && found.approval();
+    }
+
+    /** The config's {@code approval_mode}: the mode its actions run under (workflow-spec.md section 9). */
+    boolean approvalMode() {
+        return approvalMode;
+    }
+
+    /** The config's step conditions, in list order. */
+    List<StepCondition> stepConditions() {
+        return stepConditions;
+    }
+
+    private static Step step(StoredStep stored) {
+        JsonNode params = stored.params();
+        boolean object = params != null && params.isObject();
+        String kind = null;
+        if (object && ConfigFormatV1.PAYMENT.equals(stored.type())) kind = text(params, "kind");
+        return new Step(stored.type(), object ? params.toString() : "{}", kind);
+    }
+
+    /** The step conditions as stored, or null when they cannot be read. None without any. */
+    private static List<StepCondition> stepConditions(JsonNode list, ConfigFormat format) {
+        if (list == null) return List.of();
+        if (!list.isArray()) return null;
+        List<StepCondition> conditions = new ArrayList<>();
+        for (JsonNode item : list) {
+            String step = text(item, "step");
+            JsonNode enabled = item.get("enabled_if");
+            JsonNode skip = item.get("skip_if");
+            if (step == null || (enabled == null) == (skip == null)) return null;
+            Optional<Condition> read = Condition.read(enabled != null ? enabled : skip, List.of(), format, null);
+            if (read.isEmpty()) return null;
+            conditions.add(new StepCondition(step, read.get(), skip != null));
+        }
+        return List.copyOf(conditions);
     }
 
     /**
@@ -147,7 +235,7 @@ final class WorkflowGraph {
     /** Whether this declared stage has a {@code score} step, the stage filter rules send to Junk from. */
     boolean isScoreStage(String stage) {
         Stage found = stages.get(stage);
-        return found != null && found.steps().contains(ConfigFormatV1.SCORE);
+        return found != null && found.steps().stream().anyMatch(step -> ConfigFormatV1.SCORE.equals(step.type()));
     }
 
     /** Whether the version has a filter rule with this ID whose {@code then} is Junk. */

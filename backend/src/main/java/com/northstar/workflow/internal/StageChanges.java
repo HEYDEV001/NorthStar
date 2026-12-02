@@ -37,7 +37,7 @@ class StageChanges {
 
     private static final String LEAD = """
             select id, contact_id, workflow_version_id, stage, previous_stage, stage_entered_at, closed_at, version,
-                   service, budget_paise, event_date, event_time, location, origin, score, band,
+                   stage_entry_id, previous_stage_entry_id, service, budget_paise, event_date, event_time, location, origin, score, band,
                    requirements::text as requirements
             from northstar.leads
             where tenant_id = ? and id = ? and deleted_at is null""";
@@ -51,12 +51,12 @@ class StageChanges {
 
     // closed_at is kept between two closing stages, set on entering one, and cleared on leaving one
     // (leads_closed_in_closing_stage). previous_stage is set exactly in Needs Human
-    // (leads_previous_stage_in_needs_human).
+    // (leads_previous_stage_in_needs_human), and with it the stage entry left for it (step 3.5a).
     private static final String MOVE = """
             update northstar.leads
             set stage = ?, previous_stage = ?, stage_entered_at = clock_timestamp(), version = version + 1,
                 closed_at = case when cast(? as boolean) then coalesce(closed_at, clock_timestamp()) end,
-                lost_reason = ?, junk_rule_id = ?
+                lost_reason = ?, junk_rule_id = ?, stage_entry_id = ?, previous_stage_entry_id = ?
             where tenant_id = ? and id = ? and version = ? and stage = ? and deleted_at is null
             returning stage_entered_at, closed_at, version""";
 
@@ -76,7 +76,8 @@ class StageChanges {
 
     /**
      * A lead as a move reads it. previousStage is set only in Needs Human, closedAt only in a closing stage; fields are
-     * what its exits' conditions read, as of the same version.
+     * what its exits' conditions read, as of the same version. stageEntryId is its current stage entry (step 3.5a; null
+     * for one entered before it), and previousStageEntryId the entry it left for Needs Human, set only there.
      */
     record LeadRow(
             UUID id,
@@ -87,6 +88,8 @@ class StageChanges {
             Instant stageEnteredAt,
             Instant closedAt,
             int version,
+            UUID stageEntryId,
+            UUID previousStageEntryId,
             Fields fields) {
 
         LeadRow {
@@ -170,16 +173,27 @@ class StageChanges {
      * Moves the lead from the stage and version it was read at to {@code to}. Empty when it changed meanwhile (another
      * version or stage, or deleted): nothing is written. A re-opened lead whose contact has another open lead fails the
      * update and the caller's transaction (the one-open-lead index, a {@code DuplicateKeyException}).
+     *
+     * <p>rowId is the ID of the change's timeline row, which the caller writes with {@link #recordChange}: it is the new
+     * stage entry (step 3.5a, workflow-spec.md section 2), except that a hand back restores the entry the lead left for
+     * Needs Human, so the stage's steps do not run again.
      */
-    Optional<Applied> move(UUID tenant, LeadRow lead, String to, MoveKind kind, String reason, String ruleId) {
+    Optional<Applied> move(
+            UUID tenant, LeadRow lead, String to, MoveKind kind, String reason, String ruleId, UUID rowId) {
         Objects.requireNonNull(to, "to");
+        Objects.requireNonNull(rowId, "rowId");
         if (to.equals(lead.stage())) throw new IllegalArgumentException("A move changes the stage");
+        UUID entry =
+                kind == MoveKind.HAND_BACK && lead.previousStageEntryId() != null ? lead.previousStageEntryId() : rowId;
+        UUID previousEntry = NEEDS_HUMAN.equals(to) ? lead.stageEntryId() : null;
         return jdbc.sql(MOVE)
                 .param(to)
                 .param(NEEDS_HUMAN.equals(to) ? lead.stage() : null)
                 .param(WorkflowGraph.isClosing(to))
                 .param(LOST.equals(to) ? reason : null)
                 .param(JUNK.equals(to) && kind == MoveKind.FILTER_RULE ? ruleId : null)
+                .param(entry)
+                .param(previousEntry)
                 .param(tenant)
                 .param(lead.id())
                 .param(lead.version())
@@ -195,6 +209,8 @@ class StageChanges {
                                 instant(row.getObject("stage_entered_at", OffsetDateTime.class)),
                                 instant(row.getObject("closed_at", OffsetDateTime.class)),
                                 row.getInt("version"),
+                                entry,
+                                previousEntry,
                                 lead.fields())))
                 .optional();
     }
@@ -232,10 +248,18 @@ class StageChanges {
 
     /**
      * A new lead's first row (— → New, kind {@code created}), in the transaction that creates it, at the lead's own
-     * creation time. Returns its ID.
+     * creation time, with this ID: the lead's first stage entry (step 3.5a), which the caller inserted it with. Returns
+     * it.
      */
     UUID recordCreated(
-            UUID tenant, UUID leadId, UUID contactId, UUID workflowVersionId, String stage, Actor actor, Cause cause) {
+            UUID id,
+            UUID tenant,
+            UUID leadId,
+            UUID contactId,
+            UUID workflowVersionId,
+            String stage,
+            Actor actor,
+            Cause cause) {
         ObjectNode data = json.createObjectNode();
         data.putNull("from");
         data.put("to", stage);
@@ -244,7 +268,7 @@ class StageChanges {
         data.put("forced", false);
         data.put("workflow_version_id", workflowVersionId.toString());
         data.put("lead_version", 0);
-        return insert(UUID.randomUUID(), tenant, leadId, contactId, actor, cause, MoveKind.CREATED, data, null);
+        return insert(id, tenant, leadId, contactId, actor, cause, MoveKind.CREATED, data, null);
     }
 
     private UUID insert(
@@ -284,6 +308,8 @@ class StageChanges {
             instant(row.getObject("stage_entered_at", OffsetDateTime.class)),
             instant(row.getObject("closed_at", OffsetDateTime.class)),
             row.getInt("version"),
+            row.getObject("stage_entry_id", UUID.class),
+            row.getObject("previous_stage_entry_id", UUID.class),
             new Fields(
                     row.getString("service"),
                     row.getObject("budget_paise", Long.class),

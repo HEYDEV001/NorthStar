@@ -678,6 +678,10 @@ Staging and production never share credentials, and staging uses only provider t
   became runnable (created, or approved), so a send that waited longer than that, paused for auth (step 2.6a) or for a
   paused template (step 2.8c), fails for good at its first retryable error after it resumes. Fix before launch, which
   needs a column for when the action last became runnable and a section 10 change (noted 22 Nov 2026).
+- [ ] **Before any live tenant traffic:** tell staff when a lead enters Needs Human. From step 3.5a a lead entering
+  Needs Human pauses automation for its conversation and sets the inbox flag (`conversations.needs_human`), but nobody
+  is notified: the notification (`workflow-spec.md` section 4, Needs Human's entry actions) waits for Phase 8, as its
+  wording needs approving. An escalated lead nobody is told about is a lost customer (noted 2 Dec 2026).
 - [ ] **Launch blocker to check:** inbound messages without a phone number in `from`. We understand Meta has announced
   WhatsApp usernames, which may mean a message whose sender is not identified by a phone number. Step 2.4b fails such a
   message permanently as `contact_phone_invalid` (P4 assumes every WhatsApp lead has a phone); confirm against Meta's

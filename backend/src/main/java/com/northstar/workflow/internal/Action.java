@@ -75,6 +75,13 @@ public class Action {
     @Column(updatable = false)
     private UUID stageEntryId;
 
+    // Which step of the stage entry created it (step 3.5a); both null for an action no step created.
+    @Column(updatable = false)
+    private Short stepIndex;
+
+    @Column(updatable = false)
+    private String stepAction;
+
     /** The contact the action sends something to (step 2.5); null for an action that messages nobody outside. */
     @Column(updatable = false)
     private UUID recipientContactId;
@@ -234,5 +241,22 @@ public class Action {
 
     Instant getLeaseExpiresAt() {
         return leaseExpiresAt;
+    }
+
+    UUID getLeadId() {
+        return leadId;
+    }
+
+    UUID getStageEntryId() {
+        return stageEntryId;
+    }
+
+    /** The index of the step that created it, or null for an action no step created. */
+    Short getStepIndex() {
+        return stepIndex;
+    }
+
+    String getStepAction() {
+        return stepAction;
     }
 }

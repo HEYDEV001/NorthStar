@@ -67,4 +67,25 @@ public interface ConversationControl {
      * @throws com.northstar.api.NotFoundException if the caller cannot see the conversation
      */
     boolean automationPaused(UUID conversationId);
+
+    /**
+     * Takes the contact's shared lock, then the conversation's, for the engine before it locks the lead (step 3.5a): the
+     * order every path that touches a contact's conversation, lead, actions and messages follows. conversationId may be
+     * null (a lead entered by hand before the client writes), when only the contact is locked. System actor only.
+     */
+    void lockForEngine(UUID contactId, UUID conversationId);
+
+    /**
+     * The conversation's lead entered Needs Human (step 3.5a, workflow-spec.md section 3): sets the inbox flag
+     * ({@code needs_human}) and pauses automation. False if both were set already. System actor only, after
+     * {@link #lockForEngine}.
+     */
+    boolean markNeedsHuman(UUID conversationId);
+
+    /**
+     * The conversation's lead left Needs Human: clears the inbox flag and resumes automation, unless a member has the
+     * conversation taken over, whose take over keeps it paused. False if the flag was not set. System actor only, after
+     * {@link #lockForEngine}.
+     */
+    boolean clearNeedsHuman(UUID conversationId);
 }

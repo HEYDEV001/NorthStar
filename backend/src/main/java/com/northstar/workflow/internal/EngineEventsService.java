@@ -34,6 +34,8 @@ class EngineEventsService implements EngineEvents {
     static final String STAFF_ACTION = "staff.action";
     static final String MOVE_STAGE = "move_stage";
     static final String LEAD_CREATED = "lead.created";
+    static final String ACTION_SUCCEEDED = ConfigFormatV2.ACTION_SUCCEEDED;
+    static final String ACTION_FAILED = ConfigFormatV2.ACTION_FAILED;
 
     /** The events check allows 1 to 300 characters. */
     static final int MAX_DEDUPE_KEY_LENGTH = 300;
@@ -203,6 +205,36 @@ class EngineEventsService implements EngineEvents {
         payload.put("at", event.at().toString());
 
         return insert(context.tenantId(), event.leadId(), LEAD_CREATED, dedupeKey, payload);
+    }
+
+    /**
+     * Records {@code action.succeeded} or {@code action.failed} for a step's action (step 3.5a, workflow-spec.md section
+     * 6) on its lead, under the dedupe key {@code <type>:<action>}, in the transaction that closes the action, in the
+     * current tenant, whoever closes it: the worker, or a template's status change. errorCode is the failure's fixed
+     * code, only on action.failed. Returns false if it was already recorded.
+     */
+    boolean recordStepActionClosed(
+            String type,
+            UUID leadId,
+            UUID actionId,
+            String action,
+            int stepIndex,
+            UUID stageEntryId,
+            String errorCode) {
+        if (!ACTION_SUCCEEDED.equals(type) && !ACTION_FAILED.equals(type)) {
+            throw new IllegalArgumentException("A step action closes as succeeded or failed");
+        }
+        if (ACTION_FAILED.equals(type) != (errorCode != null)) {
+            throw new IllegalArgumentException("A failed step action, and only one, carries its code");
+        }
+        // IDs, fixed codes and a number only.
+        ObjectNode payload = json.createObjectNode();
+        payload.put("action_id", actionId.toString());
+        payload.put("action", action);
+        payload.put("step_index", stepIndex);
+        payload.put("stage_entry_id", stageEntryId.toString());
+        if (errorCode != null) payload.put("error_code", errorCode);
+        return insert(TenantScope.require().tenantId(), leadId, type, type + ":" + actionId, payload);
     }
 
     private boolean insert(UUID leadId, String type, String dedupeKey, ObjectNode payload) {

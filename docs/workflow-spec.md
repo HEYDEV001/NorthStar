@@ -37,6 +37,8 @@ A business's workflow is a versioned set of stages; events move leads between st
 
 **Runtime loop:** event arrives → engine loads lead + its workflow version → evaluates triggers for the current stage → if a transition is allowed, moves the stage and records it → runs entry actions of the new stage → schedules timers. Every step of the loop is written to the lead's timeline. How the engine processes events (once, in order per lead, with an outcome on each) is section 6's, from step 3.4.
 
+**Stage entries** (step 3.5a, decided 2 Dec 2026). Each time a lead enters a stage it gets a new stage entry, `leads.stage_entry_id`: the ID of the `stage_changed` timeline row of the move (or the creation) that started it. Everything the stage does for that entry hangs off it: its steps' runs and actions (section 5) and their idempotency keys (section 10). A hand back is the one move that starts no entry: it restores the entry the lead left for Needs Human (`leads.previous_stage_entry_id`), so the stage's steps do not run again and its run goes on where it stopped. A lead that entered its stage before step 3.5a has no stage entry, and nothing runs for that entry.
+
 ## 3. Lead states and allowed transitions
 
 The Reelrr default has ten main stages and five side stages; any transition not listed here is rejected by the engine unless an admin forces it manually, which is logged with a reason.
@@ -93,6 +95,8 @@ How step 3.3 builds the state machine (decided 28 Nov 2026, the 3.3 plan). A lea
 - **The engine's exit** (step 3.4): on an event, the first exit of the lead's stage, in list order, whose `on` is the event and whose `if` is true (section 6); it stops at the first whose `if` is unknown.
 - **Exit conditions** (`if`, section 7) are evaluated since step 3.4b, for the engine and for members' moves alike, on the lead as the move read it, so P7's check of its version covers the fields the condition read. A member follows an exit only when its `if` is true: of several exits to the same stage, one whose `if` is true or that has none is enough, and an unknown `if` counts as not met. Otherwise the move is refused (409 `exit_condition_not_met`), unless an admin forces it (audited). An exit only a verified event moves stays `transition_engine_only` whatever its `if`.
 - **Needs Human** remembers the stage it was entered from (`leads.previous_stage`, set exactly while the lead is in it), so a hand back returns to exactly that stage. From Needs Human a member hands back, moves to Lost or follows an exit the version gives Needs Human itself; anything else is two moves (hand back, then an exit) or an admin's forced move.
+- **Entering and leaving Needs Human** (step 3.5a, decided 2 Dec 2026). Entering it, however the lead gets there, sets its conversation's inbox flag (`conversations.needs_human`) and pauses automation for the conversation (`automation_paused`). Leaving it, however the lead leaves, clears the flag and resumes automation, unless a member has taken the conversation over (section 13), whose take over keeps it paused until the conversation is handed back. A lead with no conversation (entered by hand, before the client writes) has nothing to flag or pause, and nothing fails. Notifying the assigned member or an admin waits for Phase 8 (`integration-specs.md` section 8: a launch blocker). These run when the engine processes the move: at once for its own moves, and from the `staff.action` event for a member's.
+- **Entering Junk, Lost or Cancelled** (step 3.5a) cancels the lead's actions that would still message the client (pending, waiting for review, or paused, with the client as recipient) with the fixed reason `lead_closed`; a cancelled send fails its message as every cancelled send does (section 13). Actions that message nobody (internal work) are left to finish.
 - **Every stage must be declared** in the lead's version, the target of a forced move included (else 422 `stage_unknown`); a lead whose own stage is not declared moves only by force.
 - **Every change** moves `stage`, `stage_entered_at` and the lead's `version` (P7) in one update that checks the version, and writes one `stage_changed` timeline row (actor, from, to, trigger, reason; `data-model.md` section 10). A lead's creation writes the first one (— → New). A member's move also records a `staff.action` event (section 6, action `move_stage`); a forced move also writes an audit entry.
 - **Reasons** are fixed codes, never free text (the timeline and the audit log are insert-only, so text in them could not be cleared): `client_request`, `client_declined`, `client_unresponsive`, `price_too_high`, `chose_competitor`, `date_unavailable`, `not_interested`, `handled_offline`, `data_correction`, `duplicate_lead`, `restored`, `handed_back` and `other`. A member's move always has one. An explanation in words belongs in a lead note (step 3.9), which can be cleared. Moving to Lost records the reason as `leads.lost_reason`; Junk from a filter rule records the rule as `leads.junk_rule_id` (section 7). Each is cleared when the lead leaves that stage.
@@ -116,12 +120,14 @@ The leads API for the state machine (step 3.3b, decided 28 Nov 2026), under `/ap
 
 Each stage lists what must be true on entry, the fields it needs, the actions it runs, its timers and whether staff must approve in approval mode.
 
+A move that happens when an action is done (Scored → Quoted when the quote is sent, section 3) is an exit waiting for that action (`action.succeeded`, section 6), so the action runs in the stage the move leaves: the quote is built and sent from Scored, and Quoted waits for the client (decided 2 Dec 2026, step 3.5a). Approval is a stage's until step 3.7 sets it per action type (section 9), so Scored's approval covers its quote send.
+
 | Stage | Required fields | Entry actions | Timers | Approval (approval mode) |
 | --- | --- | --- | --- | --- |
 | 1. New | phone, source | Create contact + lead; attach source, campaign, ad, click ID or chat-link code; send greeting (session message) | — | No |
 | 2. Qualifying | — (collecting) | AI asks configured questions one or two at a time; extracts fields with confidence | Follow-up if no reply (section 8) | No |
-| 3. Scored | service, date, time, location, budget | Run filter rules; AI score 0–100 + reasons; set band; send Meta Lead event if Warm/Hot | — | No |
-| 4. Quoted | service lines, slot | Check availability; build quote version from catalogue; render PDF; send with Accept / Request Changes | Quote follow-up | **Yes**: quote send |
+| 3. Scored | service, date, time, location, budget | Run filter rules; AI score 0–100 + reasons; set band; send Meta Lead event if Warm/Hot; then check availability; build quote version from catalogue; render PDF; send with Accept / Request Changes | — | **Yes**: quote send |
+| 4. Quoted | service lines, slot | — (the quote went out from Scored: the lead moves to Quoted when it is sent, section 3) | Quote follow-up | No |
 | 5. Payment pending | accepted quote version, payment type | Create Razorpay link (advance % or full); hold slot until link expiry; send link; **send Meta pre-final event** | Payment reminder; link expiry; slot-hold release | **Yes**: payment link send |
 | 6. Booked | captured payment | Record ledger entry; generate + send GST invoice; auto-assign free staff | — | **Yes**: booking confirmation |
 | 7. Scheduled | assigned staff | Create events in platform + business + staff Google Calendars; send confirmation to client and staff | Job reminders (client + staff) | No |
@@ -167,6 +173,33 @@ Step types are the building blocks a business switches on, orders and configures
 - `payment` with kind `advance` automatically implies a later `balance` payment step if the advance is below 100%.
 - `schedule` and `assign` require Google Calendar connected for at least the business calendar; staff calendars are optional but recommended.
 
+**How steps run** (step 3.5a, decided 2 Dec 2026, the 3.5 plan). Each stage entry (section 2) runs its stage's steps once, in list order (format v1's one `step` is a list of one), each after the previous one finishes or is skipped. Each step's run is a `step_runs` row, and each start, skip, finish and stop is a `step` row on the lead's timeline.
+
+- **When.** The engine runs them inside its transaction for the lead (section 6), after every event it processes for the lead: so a move's new stage starts at once, a member's move from its `staff.action` event, and a waiting step goes on after the event that ends its wait. While automation is paused for the lead's conversation (a take over, or Needs Human, section 3) nothing starts; the steps not started yet run once it resumes, which runs the current stage's remaining steps and replays no event. A lead with no conversation is never paused.
+- **Step conditions** (section 7) for the step's type, or `payment.<kind>` for a payment step of that kind, decide first: the step runs when every `enabled_if` is true and every `skip_if` false, is skipped (`condition_false`) when one says otherwise, and waits when one is unknown, checked again each time the steps run.
+- **Not built yet.** Each step type does its work through its executor, built in the phase that builds what it needs (`backend-roadmap.md`: step 3.5c lists them). A type whose executor does not exist yet is skipped (`not_built`), so a lead goes on as it did before steps ran.
+- **Started, finished, stopped.** A started step's executor creates its actions, each with one of the type's action names below, its lead and its stage entry. The step finishes when all of them have succeeded (at once if it created none), and stops when one fails for good or is cancelled (an opt-out, a take over, the lead closing): the run waits there and no later step starts. Retrying or skipping it is step 3.8's (Failed Actions).
+- **Approval** until step 3.7: a stage with `approval` true creates its steps' actions waiting for review, and the config's `approval_mode` is each action's mode (section 9).
+
+**Action names.** The actions each step type creates, by name; an exit waits for one with `action` (section 15). The names are fixed; each executor uses its own.
+
+| Step type | Actions |
+| --- | --- |
+| `qualify` | — (the AI's messages, Phase 4) |
+| `score` | `send_lead_event` |
+| `call` | `book_call` |
+| `site_visit` | `book_visit` |
+| `quote` | `send_quote` |
+| `payment` | `send_payment_link` |
+| `invoice` | `send_invoice` |
+| `schedule` | `hold_slot`, `create_events` |
+| `assign` | `assign_staff` |
+| `job` | `open_tasks` |
+| `batch_assign` | — (named when its step is designed: batches have no table yet) |
+| `delivery` | `send_delivery` |
+| `review_request` | `send_review_request` |
+| `close` | `send_thank_you`, `send_purchase_event` |
+
 ## 6. Events and triggers
 
 Every input to the engine is a normalised event with a unique ID; the same event processed twice must have no extra effect.
@@ -189,6 +222,8 @@ Every input to the engine is a normalised event with a unique ID; the same event
 | `sheet.edited` (opted-in fields only) | Sheets poll | row ID + version |
 | `integration.disconnected` | Any connector | provider + tenant + time |
 | `lead.created` (step 3.4a: a lead a member enters by hand, step 2.10) | Dashboard | `lead.created:<lead ID>` |
+| `action.succeeded` (step 3.5a: a step's action succeeded) | Action executor | `action.succeeded:<action ID>` |
+| `action.failed` (step 3.5a: a step's action failed for good) | Action executor | `action.failed:<action ID>` |
 
 **Trigger format:** `on: <event>` + optional `if: <condition>` + `do: transition | action[]`. Triggers are evaluated only for the lead's current stage plus global triggers (opt-out, takeover, cancellation).
 
@@ -209,7 +244,9 @@ How the engine processes events (decided 29 Nov 2026, the 3.4 plan; step 3.4a bu
 - **Once, in order per lead.** Every event recorded queues the engine's job for its lead once the recording transaction commits. The job takes a transaction advisory lock for the lead, which nothing else takes, so a lead's events are processed one at a time, oldest first (`received_at`, then ID), each in its own transaction. "Received order" is the order among events already stored: an event committed after one stamped later is processed when the engine sees it, never skipped. An event is processed once (P1): its `outcome` (a fixed code, below) and `processed_at` are set in the transaction that does its work, and the engine never processes it again. An event with no lead is closed as `no_lead`.
 - **Global triggers come first,** whatever the lead's stage. A take over (`staff.action` with action `take_over`, step 2.9c) moves the lead to Needs Human, and a hand back (`hand_back`) back to the stage it came from (section 3), each with the member who did it as the timeline row's actor; a lead already in Needs Human is left as it is, so its hand back returns it to the stage it was in before. A member's stage move (`move_stage`, step 3.3) is a move already made and is never made again (`member_move`). An opt-out (`optout.received`) never changes stage (section 3; `opted_out`). Cancellation joins with its staff action (step 3.5).
 - **Automation paused.** While the lead's conversation is taken over (`conversations.automation_paused`, section 13), every other event is recorded as `automation_paused`: the engine moves nothing and starts nothing for it, and nothing is replayed when the conversation is handed back. Members' own moves still work (section 3).
-- **Exits.** Otherwise the engine reads the current stage's exits in list order, and the first whose `on` is the event and whose `if` is true wins (decided in step 3.1); it moves through the state machine (section 3), which checks the move against the lead's own version (W36). Its `if` is evaluated on the lead as the engine read it and on the event's fields (section 7, since step 3.4b; event fields and `amount_due` since step 3.4c): an exit whose `if` is false is passed over, and the engine stops at the first exit whose `if` is unknown (`condition_unknown`, no move), so a later exit never wins past a value the engine cannot know. Entry actions of the new stage are step 3.5's.
+- **Exits.** Otherwise the engine reads the current stage's exits in list order, and the first whose `on` is the event and whose `if` is true wins (decided in step 3.1); it moves through the state machine (section 3), which checks the move against the lead's own version (W36). Its `if` is evaluated on the lead as the engine read it and on the event's fields (section 7, since step 3.4b; event fields and `amount_due` since step 3.4c): an exit whose `if` is false is passed over, and the engine stops at the first exit whose `if` is unknown (`condition_unknown`, no move), so a later exit never wins past a value the engine cannot know. Then come the side stages' effects (section 3) and the stage's steps (section 5, since step 3.5a).
+- **Step actions** (step 3.5a). When a step's action succeeds, or fails for good, `action.succeeded` or `action.failed` is recorded on its lead in the same transaction, with the action, its name, its step's index and its stage entry. One for an earlier stage entry than the lead's current one moves and starts nothing (`stale_entry`): a late result never moves a lead that has moved on. Otherwise an exit of the stage may wait for `action.succeeded` naming the action (format v2, section 15), as Scored → Quoted waits for `send_quote`. Such an exit follows a fact of the stage entry, that the action succeeded, so it is not lost when the event could not move the lead: after every event the engine processes for a lead with automation running, it follows an exit of the lead's stage that waits for an action already succeeded in the lead's current stage entry, with that action's `action.succeeded` as the trigger. So a quote approved and sent while the lead was in Needs Human, or while its conversation was taken over, still moves the lead to Quoted once it is handed back; no exit waits for `action.failed`, which ends the step's run (section 5) and which step 3.5b uses to send a template when a text could not go out (W33).
+- **Locks** (step 3.5a). Before it can move a lead, the engine takes the lead's contact (shared) and its conversation, then the lead: the order every path that touches a contact's conversation, lead, actions and messages follows, as the side stages' effects write to the conversation and steps create actions.
 - **Failures** follow section 10's engine-event row. A failed attempt records `attempts`, a fixed `error_code` and `next_attempt_at`, and the lead's later events wait behind it, so their order holds. After the last attempt the event is closed as `failed` with its last code and the final-failure alert; the lead stays where it is (decided 29 Nov 2026) and its later events go on. A missing tenant context is never recorded: the job fails loudly (P10).
 - **The sweep.** Every minute the engine looks for leads whose oldest unprocessed event is still waiting 2 minutes after it was stored, or 2 minutes after its retry was due, and queues their jobs again, so a job lost between a commit and its creation, or a worker that died, never leaves an event behind.
 - **Before the engine.** Events still unprocessed when step 3.4a was deployed were closed as `recorded_before_engine` and are never replayed (decided in step 3.3); they exist only in development and staging data.
@@ -230,6 +267,7 @@ How the engine processes events (decided 29 Nov 2026, the 3.4 plan; step 3.4a bu
 | `no_exit` | No exit of the lead's stage is `on` this event |
 | `condition_false` | Exits on this event exist, and no `if` is true |
 | `condition_unknown` | The first exit whose `if` is not false read a value the engine cannot know yet (format v2's `amount_due` until Phase 5, step 3.4c) |
+| `stale_entry` | `action.succeeded` or `action.failed` for an earlier stage entry than the lead's current one (step 3.5a) |
 | `failed` | Every attempt failed (section 10) |
 
 ## 7. Conditions and rules format
@@ -267,7 +305,7 @@ Conditions are small JSON expressions over lead fields, evaluated by the engine;
 - **`{"all_required_fields": true}`** (section 15's exit to Scored) is true once every field in the stage step's `required_fields` is captured (section 3, Qualifying → Scored). It is allowed only in an exit of a stage whose step has `required_fields`, and its value is always `true`.
 - **Fields.** Lead fields `service`, `budget`, `date`, `time`, `location`, `source`, `score` and `band`; contact fields `is_repeat_customer` and `opt_out`; and `requirements.<key>`, with the key in stage-key form (section 15). No workspace setting exists yet, so `within_zone` (and the zone rule in the example above) is refused; it stays refused until the service zone is defined with filter rules (step 4.6, decided 29 Nov 2026).
 
-**Evaluation** (step 3.4b, decided 29 Nov 2026, the 3.4 plan). The engine evaluates an exit's `if` on the lead as it read it (section 6), and a member's move along an exit needs its `if` to be true (section 3). Filter rules and step conditions are evaluated the same way by the steps that run them (Phase 4 and step 3.5).
+**Evaluation** (step 3.4b, decided 29 Nov 2026, the 3.4 plan). The engine evaluates an exit's `if` on the lead as it read it (section 6), and a member's move along an exit needs its `if` to be true (section 3). Filter rules and step conditions are evaluated the same way by what runs them (the score step, Phase 4; step conditions by the step runner, section 5, since step 3.5a).
 
 - **Three values.** A condition is true, false or unknown. `all` is false when one part is false, else unknown when one is unknown, else true; `any` is true when one part is true, else unknown when one is unknown, else false; `not` swaps true and false and leaves unknown as it is, so an unknown never turns into a true. Nothing in format v1 is unknown; format v2's `amount_due` is, until Phase 5 (below).
 - **Missing.** A field with no value is missing, and every operator but `exists` is false on it, `neq` and `not_in` included; `not` of such a comparison is then true. A text that is empty once its leading and trailing white space is ignored counts as missing. `exists` is true when the field has a value.
@@ -341,7 +379,7 @@ Every side effect runs as an action through the job queue with a status, an idem
 
 **Failure classes** (`integration-specs.md` section 1): **retryable** (timeouts, 429, 5xx) waits for the next retry, and the action fails once its attempts are used up; **permanent** (invalid input, a request the provider will never accept) fails at once; **auth** (a business's credentials expired, invalid or revoked, or a permission removed) pauses the action without using an attempt, and it resumes when the integration reconnects; **blocked** (step 2.8c, W34: something the action depends on is unavailable for now, such as a WhatsApp template Meta paused) pauses it the same way, and it resumes when that dependency is back, at the later of the time it was due and now. A pending action can be blocked before it runs, keeping its time and its attempts; one waiting for review keeps waiting. A reconnect resumes auth pauses only, and a dependency coming back resumes only the actions blocked on it, so neither resumes the other's. A provider's `Retry-After` longer than the scheduled wait moves the next attempt later, but never past the type's overall window, counted from when the action first became runnable (created, or approved); a type with no window listed has the sum of its waits as its window.
 
-**Idempotency key** = `tenant_id + lead_id + action_type + stage_entry_id (+ version or amount where relevant)`. Before calling a provider, the worker checks whether an action with that key already succeeded; providers that support idempotency headers get the same key.
+**Idempotency key** = `tenant_id + lead_id + action_type + stage_entry_id (+ version or amount where relevant)`. A step's action (step 3.5a) has the key `step:<stage entry>:<step index>:<action name>` in its tenant, so running a step twice creates nothing new (P1). Before calling a provider, the worker checks whether an action with that key already succeeded; providers that support idempotency headers get the same key.
 
 | Action type | Retry policy | On final failure |
 | --- | --- | --- |
@@ -513,8 +551,8 @@ Left out, as no value is stated: the qualifying questions' wording (this section
 
 | Stage | Values (source) | Joins when |
 | --- | --- | --- |
-| `quoted` Quoted | `quote`: `validity_days` 7, `discount_limit_pct` 10 (`commercial-rules.md` section 3); `follow_up` after 24 h and 72 h, 2 attempts (section 8); approval yes | Scored → Quoted on the quote's send (`action.succeeded`, step 3.5); Accept is told apart from Request Changes by `event.button` (format v2, step 3.4c) |
-| `negotiating` Negotiating | — | → Quoted on a revised quote's send (step 3.5) |
+| `quoted` Quoted | `follow_up` after 24 h and 72 h, 2 attempts (section 8). The quote itself goes out from Scored (section 4): Scored gains the steps `schedule` (the availability check) and `quote` (`validity_days` 7, `discount_limit_pct` 10, `commercial-rules.md` section 3), and approval yes | Scored → Quoted on `action.succeeded` `send_quote` (format v2, step 3.5a), once the quote step exists (Phase 5); Accept is told apart from Request Changes by `event.button` (format v2, step 3.4c) |
+| `negotiating` Negotiating | `quote` (the revised version, staff-edited) | → Quoted on its `action.succeeded` `send_quote`, once quotes exist (Phase 5) |
 | `payment_pending` Payment pending | `payment`: advance, `advance_pct` 50, `link_expiry_hours` 24 (sections 8 and 14); approval yes; `meta_conversion_stage` (section 4); → `booked` on `payment.captured`, → `quoted` on `payment.link_expired` (section 3) | With Quoted; its reminder, expiry and slot-hold timers in step 3.6 |
 | `booked` Booked | `invoice` on `payment_captured` (section 4); approval yes | → Scheduled once staff are assigned and calendar events created (step 3.5) |
 | `cancelled` Cancelled | — | With Booked |
@@ -524,7 +562,7 @@ Left out, as no value is stated: the qualifying questions' wording (this section
 | `completed` Completed | `close`: `send_purchase_event` on (section 4); no approval | With In progress |
 | `junk` Junk | — | With the business's first filter rule (onboarding) |
 
-Format v1 gives a stage one step, but section 4 runs several on some stages: the availability check and the quote on Quoted, the invoice and assignment on Booked, the final invoice, review request (24 h after completion, section 8) and close on Completed; and delivery (after the job, before the balance) has no stage of its own. Format v2 (step 3.4c, section 15) gives a stage an ordered list of steps, which step 3.5 runs, so the revisions that add those stages are written in format v2.
+Format v1 gives a stage one step, but section 4 runs several on some stages: the score, the availability check and the quote on Scored (the quote is sent from the stage its send moves the lead out of, section 4), the invoice and assignment on Booked, the final invoice, review request (24 h after completion, section 8) and close on Completed; and delivery (after the job, before the balance) has no stage of its own. Format v2 (step 3.4c, section 15) gives a stage an ordered list of steps, which step 3.5a runs, so the revisions that add those stages are written in format v2. None is added yet: Quoted is entered only once the quote is sent, which waits for Phase 5's quote step, so every stage after Scored is either unreachable or would wait there (step 3.5a; `backend-roadmap.md` lists what each waits for).
 
 ## 15. Workflow configuration
 
@@ -587,7 +625,7 @@ The whole workflow is one validated JSON document per version; this abbreviated 
 }
 ```
 
-The example is abbreviated and its triggers are illustrative. How New moves to Qualifying is step 3.4's. Scored moves on a staff action only because v1 has no way yet to say "when the quote is sent": step 3.5 restores `{"to": "quoted", "on": "action.succeeded", "action": "send_quote"}` properly, adding `action.succeeded` to section 6 and naming each step's actions. Until then v1 refuses both (`event_unknown`, `action_unknown`). Its values are illustrative: Northstar's default `shoot_production` template is section 14's (step 3.2).
+The example is abbreviated and its triggers are illustrative. How New moves to Qualifying is step 3.4's. Scored moves on a staff action only because v1 has no way to say "when the quote is sent": format v2 does since step 3.5a, with `{"to": "quoted", "on": "action.succeeded", "action": "send_quote"}` from a Scored whose steps include `quote` (section 4; the format v2 example below), and v1 refuses both (`event_unknown`, `action_unknown`). Its values are illustrative: Northstar's default `shoot_production` template is section 14's (step 3.2).
 
 Published as version 3 of a workflow, the stored document also carries `"workflow_id"` (the workflow's UUID) and `"version": 3`, which publishing writes (section 16); a draft never contains them.
 
@@ -597,7 +635,7 @@ Published as version 3 of a workflow, the stored document also carries `"workflo
 | --- | --- |
 | Document | `schema_version`✱: the integer 1. `template`: the industry template (section 14), one of `shoot_production`, `agency`, `ac_home_service`, `coaching` and `blank`, and the workflow's own. `approval_mode`: a boolean. `meta_conversion_stage`: a stage key. `quiet_hours`: `{"start"✱, "end"✱}`, 24-hour `HH:MM`, start and end different. `stages`✱: a non-empty list. `filter_rules`, `step_conditions`: lists (section 7). `workflow_id`, `version`: written by publishing only |
 | Stage | `key`✱: 1–50 lowercase letters, digits and `_`, starting with a letter; unique. `name`: 1–60 characters, not blank; required except on the reserved stages. `step`: a step type (section 5). `params`: that step's parameters (below), only with a `step`. `timers`, `exits`: lists. `approval`: a boolean (section 9; how it combines with `approval_mode` and the business's own setting is step 3.7's) |
-| Exit | `to`✱: a declared stage, not the exit's own. `on`✱: an event of section 6 except `optout.received` (an opt-out never changes stage, section 3) and `lead.created` (added in step 3.4a; format v2 accepts it, step 3.4c). `if`: a condition (section 7). `action`: no action names exist in v1, so any value is refused (step 3.5) |
+| Exit | `to`✱: a declared stage, not the exit's own. `on`✱: an event of section 6 except `optout.received` (an opt-out never changes stage, section 3) and `lead.created`, `action.succeeded` and `action.failed` (added in steps 3.4a and 3.5a; format v2 accepts `lead.created` and `action.succeeded`). `if`: a condition (section 7). `action`: no action names exist in v1, so any value is refused (step 3.5) |
 | Timer | `type`✱: `follow_up` (section 8's other timers arrive with their steps, step 3.6); at most one of a type per stage. `after_hours`✱: a non-empty, strictly increasing list of positive integers. `max_attempts`✱: an integer from 1 to the number of `after_hours` |
 | Filter rule | `id`✱: in stage-key form; unique. `if`✱: a condition. `then`✱: `junk`, which must be a declared stage. `reason`✱: 1–200 characters, not blank. Filter rules need a stage whose step is `score`; there is no `rules` parameter |
 | Step condition | `step`✱: a step type some stage uses, or `payment.<kind>` for a payment stage of that kind. Exactly one of `enabled_if` and `skip_if`: a condition |
@@ -634,11 +672,12 @@ Not in v1, until the step that builds each executor defines its shape: `catalogu
 | Document | `schema_version`✱: the integer 2 |
 | Stage | `steps`: an ordered list of at most 10 steps (section 5), replacing `step` and `params`, which v2 does not have. A stage may have none |
 | Step | `type`✱: a step type (section 5), at most once in a stage (`step_duplicate`). `params`: that type's parameters, exactly as v1's table, a payment's `kind` and an advance's `advance_pct` required as there |
-| Exit | `on`✱: also `lead.created` (section 6). `if`: a condition of format v2 (section 7): it may also read `amount_due` and its own event's fields |
+| Exit | `on`✱: also `lead.created` and `action.succeeded` (section 6); `action.failed` is `event_not_allowed`. `if`: a condition of format v2 (section 7): it may also read `amount_due` and its own event's fields. `action` (step 3.5a): required with `on` `action.succeeded` and allowed only with it (`value_invalid`), naming an action of a step in the exit's own stage (section 5's action names; any other is `action_unknown`), as the action runs in the stage it moves the lead out of (section 4) |
 
 - **Steps.** Steps run in list order (section 5; step 3.5). A list of more than 10 is `value_invalid` at the list, and its steps are still checked one by one.
 - **What reads a stage's step reads its steps.** Filter rules need a stage with a `score` step, and lead to Junk from every such stage (reachability as v1); `all_required_fields` is allowed in an exit of a stage whose `qualify` step has `required_fields`; a step condition's `step` names a type some stage's steps use, or `payment.<kind>` for a payment step of that kind.
 - **Conditions** outside exits (filter rules, step conditions) may read `amount_due` but no event field.
+- **Exits on a step's action.** `{"to": "quoted", "on": "action.succeeded", "action": "send_quote"}` in Scored, whose steps include `quote`: the quote exit section 15's format v1 example could not write.
 
 **Which format applies.** Each document is checked against the format its own `schema_version` names, at every draft save and publish, and is run by it: a version in format v1 stays valid and runnable after the business publishes one in format v2, and its leads keep its rules (W36). A document whose `schema_version` is missing or not 1 or 2 is reported as such and the rest is checked as format v1. Northstar's default templates are checked the same way (section 14). The engine runs versions in format v1 and v2; any other is unsupported (section 3).
 
@@ -654,11 +693,16 @@ Not in v1, until the step that builds each executor defines its shape: `catalogu
       "steps": [{"type": "qualify", "params": {"required_fields": ["service", "date", "time", "location", "budget"]}}],
       "exits": [{"to": "scored", "on": "ai.fields_extracted", "if": {"all_required_fields": true}}]
     },
-    {"key": "scored", "name": "Scored", "steps": [{"type": "score"}], "exits": [{"to": "quoted", "on": "staff.action"}]},
+    {
+      "key": "scored",
+      "name": "Scored",
+      "steps": [{"type": "score"}, {"type": "schedule"}, {"type": "quote", "params": {"validity_days": 7}}],
+      "approval": true,
+      "exits": [{"to": "quoted", "on": "action.succeeded", "action": "send_quote"}]
+    },
     {
       "key": "quoted",
       "name": "Quoted",
-      "steps": [{"type": "schedule"}, {"type": "quote", "params": {"validity_days": 7}}],
       "exits": [
         {"to": "payment_pending", "on": "button.clicked", "if": {"eq": ["event.button", "accept"]}},
         {"to": "negotiating", "on": "button.clicked", "if": {"eq": ["event.button", "request_changes"]}}
@@ -677,7 +721,7 @@ Not in v1, until the step that builds each executor defines its shape: `catalogu
 }
 ```
 
-Like the format v1 example, it is abbreviated and its triggers are illustrative (Scored still moves on a staff action until step 3.5's `action.succeeded`), and it passes format v2. Its values are section 14's and `commercial-rules.md`'s defaults.
+Like the format v1 example, it is abbreviated and its triggers are illustrative, and it passes format v2. Scored runs the score, the availability check and the quote, and moves to Quoted when the quote is sent (section 4). Its values are section 14's and `commercial-rules.md`'s defaults.
 
 **Problems.** Validation reports every problem at once, each as `{"path", "code"}`, in document order: at most 500, then one `too_many_problems` at `$`. The path starts at `$`, the document, with `.name` for a member whose name is letters, digits and `_` not starting with a digit, `['name']` for any other (with `\` and `'` escaped), and `[n]` for a list item, counted from 0; a missing member's path names it. At publish the document is the stored draft, whose members the database keeps in its own order.
 
@@ -700,9 +744,9 @@ Like the format v1 example, it is abbreviated and its triggers are illustrative 
 | `stage_unreachable` | A stage `new` cannot reach (not checked when `new` is missing) |
 | `step_unknown` | Not a step type, or a step condition naming a step no stage uses |
 | `step_duplicate` | A step type the stage already has (v2) |
-| `event_unknown` | Not an event of section 6 (in v1, `lead.created` too) |
-| `event_not_allowed` | `optout.received` as an exit's trigger |
-| `action_unknown` | An exit's `action` (none exist in v1) |
+| `event_unknown` | Not an event of section 6 (in v1, `lead.created`, `action.succeeded` and `action.failed` too) |
+| `event_not_allowed` | `optout.received` as an exit's trigger, and in v2 `action.failed` |
+| `action_unknown` | An exit's `action`: any in v1; in v2 one that no step of the exit's own stage creates |
 | `template_unknown` | Not one of the five industry templates |
 | `timer_type_unknown` | Not `follow_up` |
 | `timer_duplicate` | A second timer of one type in a stage |

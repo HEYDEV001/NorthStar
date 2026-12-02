@@ -51,6 +51,24 @@ class ConversationControlService implements ConversationControl {
     private static final String AUTOMATION_PAUSED = """
             select automation_paused from northstar.conversations where tenant_id = ? and id = ?""";
 
+    private static final String LOCK_ENGINE_CONTACT = """
+            select id from northstar.contacts where tenant_id = ? and id = ? for share""";
+
+    private static final String LOCK_ENGINE_CONVERSATION = """
+            select id from northstar.conversations where tenant_id = ? and id = ? and contact_id = ? for no key update""";
+
+    // A take over (taken_over_at set) keeps automation paused when the lead leaves Needs Human
+    // (conversations_taken_over_is_paused).
+    private static final String MARK_NEEDS_HUMAN = """
+            update northstar.conversations
+            set needs_human = true, automation_paused = true
+            where tenant_id = ? and id = ? and not (needs_human and automation_paused)""";
+
+    private static final String CLEAR_NEEDS_HUMAN = """
+            update northstar.conversations
+            set needs_human = false, automation_paused = (taken_over_at is not null)
+            where tenant_id = ? and id = ? and needs_human""";
+
     private static final String HAND_BACK = """
             update northstar.conversations
             set automation_paused = false, taken_over_by_membership_id = null, taken_over_at = null
@@ -144,6 +162,52 @@ class ConversationControlService implements ConversationControl {
                 .query(Boolean.class)
                 .optional()
                 .orElseThrow(() -> new NotFoundException("conversation", conversationId));
+    }
+
+    @Override
+    public void lockForEngine(UUID contactId, UUID conversationId) {
+        Objects.requireNonNull(contactId, "contactId");
+        UUID tenant = systemTenant();
+        jdbc.sql(LOCK_ENGINE_CONTACT)
+                .param(tenant)
+                .param(contactId)
+                .query(UUID.class)
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("A lead's contact is in its tenant (foreign key)"));
+        if (conversationId == null) return;
+        jdbc.sql(LOCK_ENGINE_CONVERSATION)
+                .param(tenant)
+                .param(conversationId)
+                .param(contactId)
+                .query(UUID.class)
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("A lead's conversation is its contact's (foreign key)"));
+    }
+
+    @Override
+    public boolean markNeedsHuman(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        return jdbc.sql(MARK_NEEDS_HUMAN)
+                        .param(systemTenant())
+                        .param(conversationId)
+                        .update()
+                == 1;
+    }
+
+    @Override
+    public boolean clearNeedsHuman(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        return jdbc.sql(CLEAR_NEEDS_HUMAN)
+                        .param(systemTenant())
+                        .param(conversationId)
+                        .update()
+                == 1;
+    }
+
+    private static UUID systemTenant() {
+        TenantContext context = TenantScope.require();
+        if (!context.isSystem()) throw new IllegalStateException("The engine locks and flags as the system actor");
+        return context.tenantId();
     }
 
     private static UUID memberTenant() {

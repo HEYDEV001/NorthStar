@@ -33,8 +33,8 @@ class LeadEntryService implements LeadEntry {
     // row against the select policy, which a staff member's own lead passes (leads_staff_assigned).
     private static final String INSERT_LEAD = """
             insert into northstar.leads
-              (id, tenant_id, contact_id, workflow_version_id, stage, origin, assigned_membership_id)
-            values (?, ?, ?, ?, ?, ?, ?)
+              (id, tenant_id, contact_id, workflow_version_id, stage, origin, assigned_membership_id, stage_entry_id)
+            values (?, ?, ?, ?, ?, ?, ?, ?)
             on conflict (tenant_id, contact_id) where closed_at is null and deleted_at is null do nothing
             returning created_at""";
 
@@ -82,6 +82,8 @@ class LeadEntryService implements LeadEntry {
         Objects.requireNonNull(workflowVersionId, "workflowVersionId");
         Objects.requireNonNull(assignedMembershipId, "assignedMembershipId");
         UUID tenant = memberTenant();
+        // Its first timeline row's ID is its first stage entry (step 3.5a).
+        UUID entry = UUID.randomUUID();
         Optional<OffsetDateTime> created = jdbc.sql(INSERT_LEAD)
                 .param(leadId)
                 .param(tenant)
@@ -90,6 +92,7 @@ class LeadEntryService implements LeadEntry {
                 .param(LeadIntake.FIRST_STAGE)
                 .param(LeadOrigin.MANUAL.code())
                 .param(assignedMembershipId)
+                .param(entry)
                 .query((row, n) -> row.getObject(1, OffsetDateTime.class))
                 .optional();
         boolean opened = created.isPresent();
@@ -98,6 +101,7 @@ class LeadEntryService implements LeadEntry {
             UUID me = tenants.currentMembershipId()
                     .orElseThrow(() -> new IllegalStateException("A lead is entered by a member with a membership"));
             changes.recordCreated(
+                    entry,
                     tenant,
                     leadId,
                     contactId,
