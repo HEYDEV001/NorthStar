@@ -33,7 +33,7 @@ class EngineEventRows {
 
     // The lead's oldest unprocessed event, the one the engine processes next (events_unprocessed).
     private static final String HEAD = """
-            select id, type, payload::text as payload, attempts, next_attempt_at
+            select id, type, payload::text as payload, attempts, next_attempt_at, received_at
             from northstar.events
             where tenant_id = ? and lead_id = ? and processed_at is null
             order by received_at, id
@@ -89,7 +89,7 @@ class EngineEventRows {
      * A lead's next event: its ID, type, payload (IDs and codes only, data-model.md section 6), how many attempts have
      * failed, and when its retry is due (null if none failed).
      */
-    record Head(UUID id, String type, String payloadJson, int attempts, Instant nextAttemptAt) {
+    record Head(UUID id, String type, String payloadJson, int attempts, Instant nextAttemptAt, Instant receivedAt) {
 
         /** The payload holds IDs and codes only, but it is left out so a log line never carries it. */
         @Override
@@ -137,7 +137,8 @@ class EngineEventRows {
                         row.getString("type"),
                         row.getString("payload"),
                         row.getInt("attempts"),
-                        instant(row.getObject("next_attempt_at", OffsetDateTime.class))))
+                        instant(row.getObject("next_attempt_at", OffsetDateTime.class)),
+                        instant(row.getObject("received_at", OffsetDateTime.class))))
                 .optional();
     }
 

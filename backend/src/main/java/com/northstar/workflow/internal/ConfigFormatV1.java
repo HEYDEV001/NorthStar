@@ -76,7 +76,9 @@ final class ConfigFormatV1 {
 
     static final String OPT_OUT_EVENT = "optout.received";
 
-    static final Set<String> TIMER_TYPES = Set.of("follow_up");
+    static final String FOLLOW_UP = "follow_up";
+
+    static final Set<String> TIMER_TYPES = Set.of(FOLLOW_UP);
 
     static final String QUALIFY = "qualify";
     static final String SCORE = "score";

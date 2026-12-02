@@ -1,5 +1,6 @@
 package com.northstar.tenancy;
 
+import java.time.ZoneId;
 import java.util.List;
 
 /**
@@ -13,4 +14,14 @@ public interface TenantSettings {
      * are not included. Keywords are message text a business chose, so they are never logged.
      */
     List<String> optOutKeywords();
+
+    /**
+     * The business's timezone (step 3.6a, P22), in which its quiet hours and reminders are computed. A stored name Java
+     * does not know is never replaced by a default: it throws {@link java.time.DateTimeException}, so the work that
+     * needed it fails loudly.
+     */
+    ZoneId timezone();
+
+    /** The business's quiet hours (step 3.6a, workflow-spec.md section 8): its own, or {@link QuietHours#DEFAULT}. */
+    QuietHours quietHours();
 }

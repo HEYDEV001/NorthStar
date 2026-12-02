@@ -1,0 +1,291 @@
+package com.northstar.workflow.internal;
+
+import com.northstar.tenancy.TenantScope;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * The {@code timers} table (step 3.6a, data-model.md section 6) and the timeline's {@code timer} rows. Native SQL with
+ * bind parameters and an explicit tenant filter on top of RLS (D7), inside the caller's transaction and tenant scope.
+ * The engine reads and changes a lead's timers after locking the lead; a timer's job locks only its own row.
+ */
+@Component
+class TimerRows {
+
+    static final String SCHEDULED = "scheduled";
+    static final String FIRED = "fired";
+    static final String DONE = "done";
+    static final String CANCELLED = "cancelled";
+
+    private static final String COLUMNS = """
+            id, lead_id, stage_entry_id, type, timer_key, attempt, started_at, due_at, fire_at, job_id, status""";
+
+    private static final String INSERT = """
+            insert into northstar.timers
+              (id, tenant_id, lead_id, stage_entry_id, type, timer_key, attempt, started_at, due_at, fire_at, job_id)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            on conflict on constraint timers_key do nothing""";
+
+    private static final String BY_KEY =
+            "select " + COLUMNS + " from northstar.timers where tenant_id = ? and timer_key = ?";
+
+    private static final String FIND = "select " + COLUMNS + " from northstar.timers where tenant_id = ? and id = ?";
+
+    private static final String LOCK =
+            "select " + COLUMNS + " from northstar.timers where tenant_id = ? and id = ? for update";
+
+    private static final String HAS_TYPE_IN_ENTRY = """
+            select exists (
+              select from northstar.timers where tenant_id = ? and stage_entry_id = ? and type = ?)""";
+
+    private static final String MARK_FIRED = """
+            update northstar.timers set status = 'fired', fired_at = now()
+            where tenant_id = ? and id = ? and status = 'scheduled'""";
+
+    private static final String RESCHEDULE = """
+            update northstar.timers set fire_at = ?, job_id = ?
+            where tenant_id = ? and id = ? and status = 'scheduled'""";
+
+    private static final String FINISH = """
+            update northstar.timers set status = 'done', reason = ?
+            where tenant_id = ? and id = ? and status = 'fired'""";
+
+    private static final String CANCEL_ONE = """
+            update northstar.timers set status = 'cancelled', reason = ?
+            where tenant_id = ? and id = ? and status in ('scheduled', 'fired')""";
+
+    // The lead's open timers outside its current stage entry (timers_open_by_lead).
+    private static final String CANCEL_OUTSIDE_ENTRY = """
+            update northstar.timers set status = 'cancelled', reason = ?
+            where tenant_id = ? and lead_id = ? and status in ('scheduled', 'fired')
+              and stage_entry_id is distinct from ?""";
+
+    // The lead's open timers of these types (timers_open_by_lead).
+    private static final String CANCEL_OF_TYPES = """
+            update northstar.timers set status = 'cancelled', reason = ?
+            where tenant_id = ? and lead_id = ? and status in ('scheduled', 'fired') and type = any (?)""";
+
+    // The sweep's: scheduled timers whose job seems lost, oldest first (timers_scheduled_due).
+    private static final String DUE = """
+            select id from northstar.timers
+            where tenant_id = ? and status = 'scheduled' and fire_at < now() - cast(? as interval)
+            order by fire_at, id
+            limit ?""";
+
+    private static final String INSERT_TIMELINE_ROW = """
+            insert into northstar.timeline_events
+              (tenant_id, lead_id, contact_id, type, actor_type, summary, data, ref_table, ref_id, occurred_at)
+            values (?, ?, ?, 'timer', 'system', 'fired', cast(? as jsonb), 'events', ?, clock_timestamp())""";
+
+    /** A timer as stored. */
+    record Timer(
+            UUID id,
+            UUID leadId,
+            UUID stageEntryId,
+            String type,
+            String key,
+            int attempt,
+            Instant startedAt,
+            Instant dueAt,
+            Instant fireAt,
+            UUID jobId,
+            String status) {}
+
+    /** A timer to schedule: everything but its status, which starts as scheduled. */
+    record NewTimer(
+            UUID id,
+            UUID leadId,
+            UUID stageEntryId,
+            String type,
+            String key,
+            int attempt,
+            Instant startedAt,
+            Instant dueAt,
+            Instant fireAt,
+            UUID jobId) {
+
+        NewTimer {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(leadId, "leadId");
+            Objects.requireNonNull(stageEntryId, "stageEntryId");
+            Objects.requireNonNull(type, "type");
+            Objects.requireNonNull(key, "key");
+            Objects.requireNonNull(startedAt, "startedAt");
+            Objects.requireNonNull(dueAt, "dueAt");
+            Objects.requireNonNull(fireAt, "fireAt");
+            Objects.requireNonNull(jobId, "jobId");
+        }
+    }
+
+    private final JdbcClient jdbc;
+    private final JsonMapper json;
+
+    TimerRows(JdbcClient jdbc, JsonMapper json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    /** Inserts the timer unless one with its key exists (P1); true when this call inserted it. */
+    boolean insert(NewTimer timer) {
+        return jdbc.sql(INSERT)
+                        .param(timer.id())
+                        .param(tenant())
+                        .param(timer.leadId())
+                        .param(timer.stageEntryId())
+                        .param(timer.type())
+                        .param(timer.key())
+                        .param(timer.attempt())
+                        .param(utc(timer.startedAt()))
+                        .param(utc(timer.dueAt()))
+                        .param(utc(timer.fireAt()))
+                        .param(timer.jobId())
+                        .update()
+                == 1;
+    }
+
+    Optional<Timer> byKey(String key) {
+        return jdbc.sql(BY_KEY)
+                .param(tenant())
+                .param(key)
+                .query(TimerRows::timer)
+                .optional();
+    }
+
+    /** The timer as it is, unlocked. */
+    Optional<Timer> find(UUID timerId) {
+        return jdbc.sql(FIND)
+                .param(tenant())
+                .param(timerId)
+                .query(TimerRows::timer)
+                .optional();
+    }
+
+    /** The timer, locked for this transaction. */
+    Optional<Timer> lock(UUID timerId) {
+        return jdbc.sql(LOCK)
+                .param(tenant())
+                .param(timerId)
+                .query(TimerRows::timer)
+                .optional();
+    }
+
+    /** Whether the stage entry ever had a timer of this type, whatever became of it. */
+    boolean hasTypeInEntry(UUID stageEntryId, String type) {
+        return Boolean.TRUE.equals(jdbc.sql(HAS_TYPE_IN_ENTRY)
+                .param(tenant())
+                .param(stageEntryId)
+                .param(type)
+                .query(Boolean.class)
+                .single());
+    }
+
+    boolean markFired(UUID timerId) {
+        return jdbc.sql(MARK_FIRED).param(tenant()).param(timerId).update() == 1;
+    }
+
+    boolean reschedule(UUID timerId, Instant fireAt, UUID jobId) {
+        return jdbc.sql(RESCHEDULE)
+                        .param(utc(fireAt))
+                        .param(jobId)
+                        .param(tenant())
+                        .param(timerId)
+                        .update()
+                == 1;
+    }
+
+    /** A fired timer the engine acted on; reason says why nothing was sent, or null. */
+    boolean finish(UUID timerId, String reason) {
+        return jdbc.sql(FINISH).param(reason).param(tenant()).param(timerId).update() == 1;
+    }
+
+    boolean cancel(UUID timerId, String reason) {
+        return jdbc.sql(CANCEL_ONE)
+                        .param(Objects.requireNonNull(reason, "reason"))
+                        .param(tenant())
+                        .param(timerId)
+                        .update()
+                == 1;
+    }
+
+    /** Cancels the lead's open timers of every stage entry but this one (null: all of them); returns how many. */
+    int cancelOutsideEntry(UUID leadId, UUID stageEntryId, String reason) {
+        return jdbc.sql(CANCEL_OUTSIDE_ENTRY)
+                .param(Objects.requireNonNull(reason, "reason"))
+                .param(tenant())
+                .param(Objects.requireNonNull(leadId, "leadId"))
+                .param(stageEntryId)
+                .update();
+    }
+
+    /** Cancels the lead's open timers of these types; returns how many. */
+    int cancelOfTypes(UUID leadId, List<String> types, String reason) {
+        return jdbc.sql(CANCEL_OF_TYPES)
+                .param(Objects.requireNonNull(reason, "reason"))
+                .param(tenant())
+                .param(Objects.requireNonNull(leadId, "leadId"))
+                .param(types.toArray(String[]::new))
+                .update();
+    }
+
+    /** Scheduled timers more than {@code grace} past their fire time, oldest first. */
+    List<UUID> due(Duration grace, int limit) {
+        return jdbc.sql(DUE)
+                .param(tenant())
+                .param(grace.toString())
+                .param(limit)
+                .query(UUID.class)
+                .list();
+    }
+
+    /** The timeline's row for a timer the engine acted on: IDs, codes and numbers only. */
+    void timeline(UUID contactId, Timer timer, String stage, String reason, UUID eventId) {
+        ObjectNode data = json.createObjectNode();
+        data.put("timer", timer.type());
+        data.put("attempt", timer.attempt());
+        data.put("stage", stage);
+        data.put("stage_entry_id", timer.stageEntryId().toString());
+        if (reason != null) data.put("reason", reason);
+        jdbc.sql(INSERT_TIMELINE_ROW)
+                .param(tenant())
+                .param(timer.leadId())
+                .param(contactId)
+                .param(json.writeValueAsString(data))
+                .param(eventId)
+                .update();
+    }
+
+    private static Timer timer(ResultSet row, int n) throws SQLException {
+        return new Timer(
+                row.getObject("id", UUID.class),
+                row.getObject("lead_id", UUID.class),
+                row.getObject("stage_entry_id", UUID.class),
+                row.getString("type"),
+                row.getString("timer_key"),
+                row.getInt("attempt"),
+                row.getObject("started_at", OffsetDateTime.class).toInstant(),
+                row.getObject("due_at", OffsetDateTime.class).toInstant(),
+                row.getObject("fire_at", OffsetDateTime.class).toInstant(),
+                row.getObject("job_id", UUID.class),
+                row.getString("status"));
+    }
+
+    private static OffsetDateTime utc(Instant instant) {
+        return OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
+    }
+
+    private static UUID tenant() {
+        return TenantScope.require().tenantId();
+    }
+}

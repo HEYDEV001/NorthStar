@@ -51,6 +51,8 @@ class EventDispatcher {
     private final StageEffects effects;
     private final StepRunner runner;
     private final StepRunRows stepRows;
+    private final StageTimers timers;
+    private final TimerRows timerRows;
     private final JsonMapper json;
 
     EventDispatcher(
@@ -62,6 +64,8 @@ class EventDispatcher {
             StageEffects effects,
             StepRunner runner,
             StepRunRows stepRows,
+            StageTimers timers,
+            TimerRows timerRows,
             JsonMapper json) {
         this.moves = moves;
         this.rows = rows;
@@ -71,6 +75,8 @@ class EventDispatcher {
         this.effects = effects;
         this.runner = runner;
         this.stepRows = stepRows;
+        this.timers = timers;
+        this.timerRows = timerRows;
         this.json = json;
     }
 
@@ -116,6 +122,14 @@ class EventDispatcher {
                     return EventOutcome.STALE_ENTRY;
                 }
             }
+            case EngineEventsService.TIMER_FIRED -> {
+                // Read, not locked: the timer is locked after the lead, when the engine acts on it (section 8).
+                TimerRows.Timer timer = timerRows
+                        .find(timerId(payload))
+                        .orElseThrow(() -> new IllegalStateException("A fired timer is gone"));
+                if (!timer.stageEntryId().equals(before.stageEntryId())) return EventOutcome.STALE_ENTRY;
+                if (TimerRows.CANCELLED.equals(timer.status())) return EventOutcome.TIMER_CANCELLED;
+            }
             default -> {}
         }
         if (paused(before)) return EventOutcome.AUTOMATION_PAUSED;
@@ -131,11 +145,14 @@ class EventDispatcher {
         if (outcome == EventOutcome.NOT_FOUND || outcome == EventOutcome.VERSION_UNSUPPORTED) return;
         EngineEventRows.LeadRef now = rows.lead(leadId).orElse(null);
         if (now == null) return;
+        cancelTimers(leadId, event, payload, outcome);
         if (outcome == EventOutcome.MOVED) {
             effects.afterMove(leadId, before.stage(), now.stage(), now);
+            timers.cancelOutsideEntry(leadId, now.stageEntryId());
         } else if (outcome == EventOutcome.MEMBER_MOVE) {
             String to = text(payload, "to");
             if (to != null) effects.afterMove(leadId, text(payload, "from"), to, now);
+            timers.cancelOutsideEntry(leadId, now.stageEntryId());
         }
         Optional<WorkflowGraph> graph =
                 graphs.forLead(TenantScope.require().tenantId(), now.workflowVersionId(), leadId);
@@ -150,10 +167,73 @@ class EventDispatcher {
             EngineEventRows.LeadRef next = rows.lead(leadId).orElse(null);
             if (next == null) return;
             effects.afterMove(leadId, now.stage(), next.stage(), next);
+            timers.cancelOutsideEntry(leadId, next.stageEntryId());
             now = next;
         }
         if (paused(now)) return;
+        if (EngineEventsService.TIMER_FIRED.equals(event.type()) && actsOnTimer(outcome)) {
+            timers.fired(leadId, timerId(payload), now, graph.get(), event.id());
+        }
         runner.drive(leadId, now, graph.get());
+        startTimers(leadId, event, before, now, graph.get());
+    }
+
+    /**
+     * The timers an event cancels (section 8): an opt-out's and a take over's lead's timers to the client, a client's
+     * message the lead's follow-ups, and a fired timer the engine will not act on. A stage change's are cancelled with
+     * the move.
+     */
+    private void cancelTimers(UUID leadId, EngineEventRows.Head event, JsonNode payload, EventOutcome outcome) {
+        switch (event.type()) {
+            case EngineEventsService.OPTOUT_RECEIVED ->
+                timers.cancelClientFacing(leadId, StageTimers.CONTACT_OPTED_OUT);
+            case EngineEventsService.STAFF_ACTION -> {
+                if (TAKE_OVER.equals(text(payload, "action"))) {
+                    timers.cancelClientFacing(leadId, StageTimers.TAKEN_OVER);
+                }
+            }
+            case EngineEventsService.MESSAGE_RECEIVED -> timers.cancelFollowUps(leadId);
+            case EngineEventsService.TIMER_FIRED -> {
+                if (outcome == EventOutcome.STALE_ENTRY) {
+                    timers.cancel(leadId, timerId(payload), StageTimers.STALE_ENTRY);
+                } else if (outcome == EventOutcome.AUTOMATION_PAUSED) {
+                    timers.cancel(leadId, timerId(payload), StageTimers.AUTOMATION_PAUSED);
+                }
+            }
+            default -> {}
+        }
+    }
+
+    private static boolean actsOnTimer(EventOutcome outcome) {
+        return outcome != EventOutcome.STALE_ENTRY
+                && outcome != EventOutcome.TIMER_CANCELLED
+                && outcome != EventOutcome.AUTOMATION_PAUSED;
+    }
+
+    /**
+     * Starts the lead's stage entry's timers, from the event's received time: a client's message in the same stage
+     * entry starts its follow-up again; any other event starts the entry's follow-up if it never had one. An opt-out
+     * starts nothing.
+     */
+    private void startTimers(
+            UUID leadId,
+            EngineEventRows.Head event,
+            EngineEventRows.LeadRef before,
+            EngineEventRows.LeadRef now,
+            WorkflowGraph graph) {
+        if (EngineEventsService.OPTOUT_RECEIVED.equals(event.type())) return;
+        boolean sameEntry = now.stageEntryId() != null && now.stageEntryId().equals(before.stageEntryId());
+        if (EngineEventsService.MESSAGE_RECEIVED.equals(event.type()) && sameEntry) {
+            timers.restartAfterReply(leadId, now, graph, event.id(), event.receivedAt());
+        } else {
+            timers.startForEntry(leadId, now, graph, event.receivedAt());
+        }
+    }
+
+    private static UUID timerId(JsonNode payload) {
+        String id = text(payload, "timer_id");
+        if (id == null) throw new IllegalStateException("A timer.fired event names its timer");
+        return UUID.fromString(id);
     }
 
     /**

@@ -22,6 +22,8 @@ enum EventOutcome {
     CONDITION_UNKNOWN,
     /** A step action's result for an earlier stage entry than the lead's current one (step 3.5a). */
     STALE_ENTRY,
+    /** timer.fired for a timer cancelled before the engine processed it (step 3.6a). */
+    TIMER_CANCELLED,
     FAILED;
 
     String code() {

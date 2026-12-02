@@ -140,6 +140,26 @@ final class TenantFixtures {
                                                             side.tenantId(),
                                                             seed.data().workflowVersion(side.tenantId()),
                                                             side.staffMembership())))),
+            // Step 3.6a: a timer of the staff member's lead, which is how staff see one, scheduled by the engine.
+            Map.entry(
+                    "northstar.timers",
+                    (side, seed) -> seed.returningId(
+                            """
+                    insert into northstar.timers
+                      (tenant_id, lead_id, stage_entry_id, type, timer_key, attempt, started_at, due_at, fire_at,
+                       job_id)
+                    values (:t, :lead, gen_random_uuid(), 'follow_up', :key, 1, now(), now(), now(),
+                            gen_random_uuid())
+                    returning id""",
+                            Map.of(
+                                    "t", side.tenantId(),
+                                    "lead",
+                                            seed.data()
+                                                    .lead(
+                                                            side.tenantId(),
+                                                            seed.data().workflowVersion(side.tenantId()),
+                                                            side.staffMembership()),
+                                    "key", "fixture:" + UUID.randomUUID()))),
             // Step 3.3: a row on the staff member's lead, which is how staff see one, recorded by the system.
             Map.entry(
                     "northstar.timeline_events",

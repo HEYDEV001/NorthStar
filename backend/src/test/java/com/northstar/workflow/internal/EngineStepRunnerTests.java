@@ -361,6 +361,42 @@ class EngineStepRunnerTests {
     }
 
     @Test
+    void enteringCompletedLeavesTheLeadsSendsToTheClient() {
+        Shop shop = shop("""
+                {"schema_version": 2, "template": "shoot_production",
+                 "stages": [
+                   {"key": "new", "name": "New", "exits": [{"to": "completed", "on": "message.received"}]},
+                   {"key": "completed"},
+                   {"key": "needs_human"}
+                 ]}""");
+        UUID lead = lead(shop, "new", true);
+        UUID contact = admin.sql("select contact_id from northstar.leads where id = :id")
+                .param("id", lead)
+                .query(UUID.class)
+                .single();
+        UUID send = asSystem(
+                shop,
+                () -> actions.create(new NewAction(
+                                FakeActionHandlers.CONTACT_TYPE,
+                                "test:" + UUID.randomUUID(),
+                                ActionMode.AUTOMATIC,
+                                false,
+                                "{}",
+                                lead,
+                                null,
+                                contact))
+                        .action()
+                        .id());
+
+        process(shop, event(shop, lead, "message.received", "{}"));
+
+        assertThat(stage(lead)).isEqualTo("completed");
+        assertThat(status(send))
+                .as("only Junk, Lost and Cancelled cancel the lead's sends (section 3, step 3.6a)")
+                .isEqualTo("pending|");
+    }
+
+    @Test
     void whileAutomationIsPausedNoStepStartsAndTheRestRunOnceItResumes() {
         Shop shop = shop(CONFIG);
         UUID lead = lead(shop, "new", true);

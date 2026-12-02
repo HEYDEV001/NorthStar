@@ -46,6 +46,12 @@ interface TenantGuardedConnection extends Connection {
     void beginUnprocessedEventScan() throws SQLException;
 
     /**
+     * Starts a transaction for the timer sweep's scan (step 3.6a): no context at all, and only
+     * {@link TenantGuardDataSource#DUE_TIMER_TENANTS} may run.
+     */
+    void beginDueTimerScan() throws SQLException;
+
+    /**
      * Sets no context and allows exactly one statement, the WhatsApp routing lookup (step 2.2). Used for an inbound
      * webhook before its tenant is known; it returns phone number IDs and tenant IDs only.
      */
