@@ -10,6 +10,7 @@ import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ConfigProblem;
+import com.northstar.workflow.MessageTemplateNames;
 import com.northstar.workflow.WorkflowConfigInvalidException;
 import com.northstar.workflow.Workflows;
 import java.time.Instant;
@@ -17,11 +18,14 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -117,12 +121,19 @@ class WorkflowsService implements Workflows {
     private final AuditTrail audit;
     private final TenantDirectory tenants;
     private final DefaultTemplates templates;
+    private final MessageTemplateNames messageTemplates;
 
-    WorkflowsService(JdbcClient jdbc, AuditTrail audit, TenantDirectory tenants, DefaultTemplates templates) {
+    WorkflowsService(
+            JdbcClient jdbc,
+            AuditTrail audit,
+            TenantDirectory tenants,
+            DefaultTemplates templates,
+            MessageTemplateNames messageTemplates) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.tenants = tenants;
         this.templates = templates;
+        this.messageTemplates = messageTemplates;
     }
 
     @Override
@@ -193,13 +204,13 @@ class WorkflowsService implements Workflows {
                 .query((row, n) -> new Saved(row.getString("template"), row.getString("draft")))
                 .optional()
                 .orElseThrow(() -> new NotFoundException("workflow", workflowId));
-        return new DraftSaved(
-                ConfigJson.hash(saved.draft()), ConfigValidator.validate(parsed.document(), saved.template()));
+        return new DraftSaved(ConfigJson.hash(saved.draft()), validate(parsed.document(), saved.template()));
     }
 
     /**
      * What {@link #saveDraft} answered for this draft, without saving it again: a repeat of a request whose key was
-     * claimed (step 3.1b). The draft was storable then, and its stored form, hash and problems depend on it alone.
+     * claimed (step 3.1b). The draft was storable then, and its stored form and hash depend on it alone; its problems
+     * also on the business's templates now (step 3.5b), as a repeat reports what is true when it is answered.
      */
     DraftSaved replayDraft(UUID workflowId, String draft) {
         Objects.requireNonNull(workflowId, "workflowId");
@@ -207,7 +218,7 @@ class WorkflowsService implements Workflows {
         ConfigJson.Parsed parsed = ConfigJson.parse(draft);
         if (!parsed.isStorable()) throw new WorkflowConfigInvalidException(parsed.refused());
         String stored = jdbc.sql(STORED_FORM).param(draft).query(String.class).single();
-        return new DraftSaved(ConfigJson.hash(stored), ConfigValidator.validate(parsed.document(), template));
+        return new DraftSaved(ConfigJson.hash(stored), validate(parsed.document(), template));
     }
 
     @Override
@@ -216,7 +227,19 @@ class WorkflowsService implements Workflows {
         String template = template(editor().tenantId(), workflowId).orElse(null);
         ConfigJson.Parsed parsed = ConfigJson.parse(draft);
         if (!parsed.isStorable()) return parsed.refused();
-        return ConfigValidator.validate(parsed.document(), template);
+        return validate(parsed.document(), template);
+    }
+
+    /**
+     * The config's problems, its steps' message templates looked up among the business's own (step 3.5b), read once
+     * and only if a step names one.
+     */
+    private List<ConfigProblem> validate(JsonNode document, String template) {
+        AtomicReference<Set<MessageTemplateNames.Name>> available = new AtomicReference<>();
+        return ConfigValidator.validate(document, template, (name, language) -> {
+            if (available.get() == null) available.set(messageTemplates.available());
+            return available.get().contains(new MessageTemplateNames.Name(name, language));
+        });
     }
 
     @Override
@@ -252,7 +275,7 @@ class WorkflowsService implements Workflows {
             throw new ConflictException("draft_changed", "The draft changed since it was reviewed");
         }
         ObjectNode document = ConfigJson.stored(workflow.draft());
-        List<ConfigProblem> problems = ConfigValidator.validate(document, workflow.template());
+        List<ConfigProblem> problems = validate(document, workflow.template());
         if (!problems.isEmpty()) throw new WorkflowConfigInvalidException(problems);
 
         int version = jdbc.sql(NEXT_VERSION)

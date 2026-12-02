@@ -13,8 +13,9 @@ import org.springframework.context.annotation.Bean;
  * Test-only step executors (step 3.5a) for the runner's tests, imported by the classes that use them (so the other test
  * contexts keep every step type unbuilt): score creates nothing of its own, schedule an internal action
  * ({@value FakeActionHandlers#TYPE}, {@code hold_slot}), quote one to the lead's contact
- * ({@value FakeActionHandlers#CONTACT_TYPE}, {@code send_quote}). Every run is recorded, and a test may change what a
- * type creates.
+ * ({@value FakeActionHandlers#CONTACT_TYPE}, {@code send_quote}), and close sends the step's own message
+ * ({@code send_thank_you}, step 3.5b), a real WhatsApp send queued through the ClientMessages port. Every run is
+ * recorded, and a test may change what a type creates.
  */
 @TestConfiguration(proxyBeanMethods = false)
 class FakeStepExecutors {
@@ -47,6 +48,7 @@ class FakeStepExecutors {
             for (Planned action : plans.getOrDefault(stepType, List.of())) {
                 run.actions().create(action.name(), action.type(), "{}", action.toContact());
             }
+            if ("close".equals(stepType)) run.actions().send("send_thank_you");
         }
     }
 
@@ -68,6 +70,11 @@ class FakeStepExecutors {
     @Bean
     StepExecutor fakeQuoteStep(FakeSteps steps) {
         return executor("quote", steps);
+    }
+
+    @Bean
+    StepExecutor fakeCloseStep(FakeSteps steps) {
+        return executor("close", steps);
     }
 
     static StepExecutor executor(String stepType, FakeSteps steps) {

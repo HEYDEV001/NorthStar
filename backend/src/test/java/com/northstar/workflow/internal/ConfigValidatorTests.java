@@ -208,6 +208,13 @@ class ConfigValidatorTests {
                         "$.stages[0].exits[0].action action_unknown"),
                 refusal(ProblemCode.TEMPLATE_UNKNOWN, top("'template': 'bakery'"), "$.template template_unknown"),
                 refusal(
+                        ProblemCode.MESSAGE_TEMPLATE_UNKNOWN,
+                        json(
+                                "{'schema_version': 2, 'stages': [{'key': 'new', 'name': 'New', 'steps': [{'type': 'close',"
+                                        + " 'params': {'message': {'template': {'name': 'thank_you', 'language': 'hi'}}}}]},"
+                                        + " {'key': 'needs_human'}]}"),
+                        "$.stages[0].steps[0].params.message.template message_template_unknown"),
+                refusal(
                         ProblemCode.TIMER_TYPE_UNKNOWN,
                         newStage("'timers': [{'type': 'reminder', 'after_hours': [1], 'max_attempts': 1}]"),
                         "$.stages[0].timers[0].type timer_type_unknown"),
@@ -606,10 +613,15 @@ class ConfigValidatorTests {
         return problems(text, "shoot_production");
     }
 
+    /** The business's one WhatsApp template here (step 3.5b): thank_you in English. */
+    static final ConfigValidator.TemplateLookup THANK_YOU_IN_ENGLISH =
+            (name, language) -> "thank_you".equals(name) && "en".equals(language);
+
     private static List<String> problems(String text, String workflowTemplate) {
         ConfigJson.Parsed parsed = ConfigJson.parse(text);
-        List<ConfigProblem> found =
-                parsed.isStorable() ? ConfigValidator.validate(parsed.document(), workflowTemplate) : parsed.refused();
+        List<ConfigProblem> found = parsed.isStorable()
+                ? ConfigValidator.validate(parsed.document(), workflowTemplate, THANK_YOU_IN_ENGLISH)
+                : parsed.refused();
         return found.stream()
                 .map(problem -> problem.path() + " " + problem.code())
                 .toList();

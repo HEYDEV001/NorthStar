@@ -48,6 +48,25 @@ final class ConfigFormatV2 {
             Map.entry("review_request", Set.of("send_review_request")),
             Map.entry("close", Set.of("send_thank_you", "send_purchase_event")));
 
+    /**
+     * A step's message to the client (step 3.5b, workflow-spec.md sections 5 and 15): a parameter of the step types
+     * whose whole message is the business's own words, the thank-you and the review request.
+     */
+    static final String MESSAGE = "message";
+
+    static final Set<String> MESSAGE_STEPS = Set.of("close", "review_request");
+
+    /** A text message's longest text, Meta's limit (integration-specs.md section 2). */
+    static final int MAX_MESSAGE_TEXT = 4096;
+
+    /** message_templates.name and .language: 1–512 and 1–16 characters. */
+    static final int MAX_TEMPLATE_NAME = 512;
+
+    static final int MAX_TEMPLATE_LANGUAGE = 16;
+
+    /** The most values a step's template takes: a staff reply's limit (step 2.9b). */
+    static final int MAX_TEMPLATE_VALUES = 100;
+
     /** The lead's amount due in paise (section 7): read through the AmountDue port, never from the lead row. */
     static final String AMOUNT_DUE = "amount_due";
 

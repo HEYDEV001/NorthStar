@@ -39,8 +39,10 @@ class StepRunRows {
             update northstar.step_runs set status = ?, reason = ?
             where tenant_id = ? and stage_entry_id = ? and step_index = ? and status = 'started'""";
 
-    private static final String STEP_ACTION_STATUSES = """
-            select status from northstar.actions where tenant_id = ? and stage_entry_id = ? and step_index = ?""";
+    private static final String STEP_ACTIONS = """
+            select id, status, idempotency_key, step_action, last_error_code, replaces_action_id
+            from northstar.actions where tenant_id = ? and stage_entry_id = ? and step_index = ?
+            order by created_at, id""";
 
     private static final String SUCCEEDED_STEP_ACTIONS = """
             select id, step_action from northstar.actions
@@ -57,6 +59,12 @@ class StepRunRows {
 
     /** A step action that has succeeded: its ID and its name. */
     record SucceededAction(UUID actionId, String action) {}
+
+    /**
+     * One of a step's actions as the runner reads it (step 3.5b): its status, key, name, last error code, and the
+     * failed action it replaces (null for most).
+     */
+    record StepAction(UUID id, String status, String key, String action, String errorCode, UUID replaces) {}
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
@@ -103,13 +111,19 @@ class StepRunRows {
                 == 1;
     }
 
-    /** The statuses of the actions this step of the entry created. */
-    List<String> actionStatuses(UUID stageEntryId, int index) {
-        return jdbc.sql(STEP_ACTION_STATUSES)
+    /** The actions this step of the entry created, oldest first. */
+    List<StepAction> stepActions(UUID stageEntryId, int index) {
+        return jdbc.sql(STEP_ACTIONS)
                 .param(tenant())
                 .param(stageEntryId)
                 .param(index)
-                .query(String.class)
+                .query((row, n) -> new StepAction(
+                        row.getObject("id", UUID.class),
+                        row.getString("status"),
+                        row.getString("idempotency_key"),
+                        row.getString("step_action"),
+                        row.getString("last_error_code"),
+                        row.getObject("replaces_action_id", UUID.class)))
                 .list();
     }
 

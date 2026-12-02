@@ -33,8 +33,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * The engine's lock order (step 3.5a, workflow-spec.md section 6) against everything else that locks one contact's
  * rows: the engine moving a lead whose new stage starts a step (contact shared, conversation, lead, action), a writer in
  * the inbound job's order (contact, conversation, then the lead), a take over (contact shared, conversation) and an
- * opt-out's cancellation (contact, then actions), all at once, five rounds. Each path takes its locks in the same order,
- * so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
+ * opt-out's cancellation (contact, then actions), all at once, five rounds. Since step 3.5b also a step that sends the
+ * client its message (the message and its send, after the lead), against the same paths and a delivery status of the
+ * lead's earlier message (that message, then the lead's key for its event). Each path takes its locks in the same
+ * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
 @Import({TestcontainersConfiguration.class, FakeStepExecutors.class})
@@ -146,6 +148,134 @@ class EngineLockOrderTests {
                             .single())
                     .as("round %d: processed once", round)
                     .isIn("moved", "automation_paused");
+        }
+    }
+
+    /** Completed's close step sends its text: inside the window, as the conversations here have one. */
+    static final String SEND_CONFIG = """
+            {"schema_version": 2, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "completed", "on": "message.received"}]},
+               {"key": "completed", "steps": [{"type": "close", "params": {"message": {"text": "Test text"}}}]},
+               {"key": "needs_human"}
+             ]}""";
+
+    @Test
+    void aStepsSendTheInboundOrderATakeOverAnOptOutAndAStatusOnOneContactNeverDeadlock() throws Exception {
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, SEND_CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            UUID lead = admin.sql("""
+                            insert into northstar.leads
+                              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin,
+                               stage_entry_id)
+                            values (:t, :c, :v, :version, 'new', 'direct', gen_random_uuid()) returning id""")
+                    .param("t", tenant)
+                    .param("c", contact)
+                    .param("v", conversation)
+                    .param("version", version)
+                    .query(UUID.class)
+                    .single();
+            UUID earlier = admin.sql("""
+                            insert into northstar.messages
+                              (tenant_id, conversation_id, lead_id, direction, sender_type, provider_message_id, type,
+                               body, status)
+                            values (:t, :c, :lead, 'out', 'system', :wamid, 'text', 'Test text', 'sent')
+                            returning id""")
+                    .param("t", tenant)
+                    .param("c", conversation)
+                    .param("lead", lead)
+                    .param("wamid", "wamid.TEST" + UUID.randomUUID())
+                    .query(UUID.class)
+                    .single();
+            UUID message = admin.sql("""
+                            insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload, received_at)
+                            values (:t, :lead, 'message.received', :key, '{}', now() - interval '1 second')
+                            returning id""")
+                    .param("t", tenant)
+                    .param("lead", lead)
+                    .param("key", "message.received:" + UUID.randomUUID())
+                    .query(UUID.class)
+                    .single();
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        job.run(new ProcessEngineEvent(tenant, message));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        inboundOrder(contact, conversation, lead);
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        TenantScope.call(asOwner, () -> transactions.execute(status -> control.takeOver(conversation)));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    appJdbc.sql(
+                                                    "select id from northstar.contacts where tenant_id = :t and id = :c for update")
+                                            .param("t", tenant)
+                                            .param("c", contact)
+                                            .query(UUID.class)
+                                            .single();
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        statusOrder(tenant, earlier, lead);
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isIn("moved", "automation_paused");
+            assertThat(admin.sql("""
+                                    select count(*) from northstar.actions
+                                    where lead_id = :lead and type = 'whatsapp.send'""").param("lead", lead).query(Integer.class).single())
+                    .as("round %d: at most one send", round)
+                    .isLessThanOrEqualTo(1);
+        }
+    }
+
+    /**
+     * As a delivery status locks (step 2.7, on the lead since step 3.5b): the message it names, held a moment, then the
+     * lead's key share for its event's foreign key.
+     */
+    private void statusOrder(UUID tenant, UUID message, UUID lead) throws Exception {
+        try (Connection connection = postgres.dataSource().getConnection()) {
+            connection.setAutoCommit(false);
+            run(connection, "select 1 from northstar.messages where id = ? for update", message);
+            try (var sleep = connection.createStatement()) {
+                sleep.execute("select pg_sleep(0.02)");
+            }
+            try (PreparedStatement insert = connection.prepareStatement("""
+                    insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload)
+                    values (?, ?, 'message.status', ?, '{}')""")) {
+                insert.setObject(1, tenant);
+                insert.setObject(2, lead);
+                insert.setString(3, "message.status:" + UUID.randomUUID() + ":delivered");
+                insert.execute();
+            }
+            connection.commit();
         }
     }
 

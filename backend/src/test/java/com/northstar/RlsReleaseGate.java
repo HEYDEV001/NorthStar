@@ -205,6 +205,9 @@ record RlsReleaseGate(
                                     "body",
                                     "variables",
                                     "category",
+                                    // Step 3.5b: a category Meta changed, flagged for the admin.
+                                    "previous_category",
+                                    "category_changed_at",
                                     "provider_template_id",
                                     "status",
                                     "approved_at",

@@ -670,6 +670,8 @@ class ConversationSchemaTests {
                         "body",
                         "variables",
                         "category",
+                        "previous_category",
+                        "category_changed_at",
                         "provider_template_id",
                         "status",
                         "approved_at",
@@ -682,9 +684,10 @@ class ConversationSchemaTests {
                 .contains("contact_id", "whatsapp_phone_number_id", "last_inbound_at");
         assertThat(appUserColumns("northstar.messages", "INSERT"))
                 .doesNotContain("created_at", "updated_at")
-                .contains("body", "provider_message_id", "sent_at");
+                .contains("body", "provider_message_id", "sent_at", "lead_id");
         assertThat(appUserColumns("northstar.message_templates", "INSERT"))
-                .doesNotContain("created_at", "updated_at")
+                .as("a template's first category is never a change (step 3.5b)")
+                .doesNotContain("created_at", "updated_at", "previous_category", "category_changed_at")
                 .contains("name", "language", "status", "meta_updated_at");
         assertThat(appUserColumns("northstar.contact_sources", "INSERT"))
                 .contains("contact_id", "source", "first_seen_at");

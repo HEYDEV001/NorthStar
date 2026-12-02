@@ -12,7 +12,8 @@ import org.springframework.stereotype.Component;
  * applies statuses), inside the inbound job's one transaction, which has already locked the webhook row and found it
  * unprocessed. Then, in order: the slice; the message, locked alone (never its conversation, contact or action, so
  * this path takes the webhook row and then the message, and nothing else); the status, forward only; the engine event
- * {@code message.status}; and processed_at.
+ * {@code message.status}, on the message's lead (step 3.5b; its foreign key takes only the lead's key share lock, which
+ * the engine's update of the lead never waits for); and processed_at.
  *
  * <ul>
  *   <li>Forward, or a failure of a sent message: applied and recorded. A failure's code comes from Meta's code through
@@ -100,6 +101,7 @@ class WhatsAppStatusProcessor {
                         applied.contactId(),
                         applied.conversationId(),
                         applied.messageId(),
+                        applied.leadId(),
                         errorCode);
                 yield new Applied(applied.messageId(), applied.from(), applied.to(), errorCode);
             }
@@ -110,11 +112,19 @@ class WhatsAppStatusProcessor {
                         unchanged.contactId(),
                         unchanged.conversationId(),
                         unchanged.messageId(),
+                        unchanged.leadId(),
                         errorCode);
                 yield new Unchanged(unchanged.messageId(), unchanged.status());
             }
             case OutboundMessages.LateDelivered late -> {
-                record(webhookEventId, update, late.contactId(), late.conversationId(), late.messageId(), null);
+                record(
+                        webhookEventId,
+                        update,
+                        late.contactId(),
+                        late.conversationId(),
+                        late.messageId(),
+                        late.leadId(),
+                        null);
                 yield new LateDelivered(late.messageId(), late.filled());
             }
             case OutboundMessages.Ignored ignored -> new Ignored(ignored.messageId(), ignored.from(), ignored.to());
@@ -129,6 +139,7 @@ class WhatsAppStatusProcessor {
             UUID contactId,
             UUID conversationId,
             UUID messageId,
+            UUID leadId,
             String errorCode) {
         events.recordMessageStatus(new EngineEvents.MessageStatus(
                 update.wamid(),
@@ -136,6 +147,7 @@ class WhatsAppStatusProcessor {
                 contactId,
                 conversationId,
                 messageId,
+                leadId,
                 update.status(),
                 errorCode,
                 update.at()));

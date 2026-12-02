@@ -53,14 +53,23 @@ public record NewAction(
         this(type, idempotencyKey, mode, needsReview, payloadJson, leadId, stageEntryId, recipientContactId, null);
     }
 
-    /** Which step of a stage entry created an action: its index in the stage's steps, and the action's name. */
-    public record Step(int index, String action) {
+    /**
+     * Which step of a stage entry created an action: its index in the stage's steps, and the action's name. replaces
+     * (step 3.5b) is the failed action of the same step it takes the place of, so the step waits for it instead (W33's
+     * template send after a text send the window refused); null for most.
+     */
+    public record Step(int index, String action, UUID replaces) {
 
         public Step {
             if (index < 0 || index > 9) throw new IllegalArgumentException("A stage has at most 10 steps");
             if (action == null || !ACTION_NAME.matcher(action).matches()) {
                 throw new IllegalArgumentException("An action's name is a fixed code");
             }
+        }
+
+        /** A step's action that replaces none. */
+        public Step(int index, String action) {
+            this(index, action, null);
         }
     }
 }

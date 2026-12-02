@@ -81,9 +81,15 @@ class OutboundMessagesService implements OutboundMessages {
 
     private static final String INSERT = """
             insert into northstar.messages
-              (id, tenant_id, conversation_id, direction, sender_type, type, body, template_id, template_params, status)
-            values (?, ?, ?, 'out', ?, ?, ?, ?, cast(? as jsonb), 'queued')
+              (id, tenant_id, conversation_id, lead_id, direction, sender_type, type, body, template_id,
+               template_params, status)
+            values (?, ?, ?, ?, 'out', ?, ?, ?, ?, cast(? as jsonb), 'queued')
             on conflict (id) do nothing""";
+
+    // The window as the send reads it (TO_SEND), for choosing what to queue (step 3.5b).
+    private static final String WINDOW_OPEN = """
+            select coalesce(window_expires_at > now() + cast(? as integer) * interval '1 second', false)
+            from northstar.conversations where tenant_id = ? and id = ?""";
 
     // The conversation's latest activity (step 2.9a), moved forward only. The conversation is locked here, after the
     // contact's shared lock and before the action: the order every path that touches a message takes.
@@ -196,7 +202,8 @@ class OutboundMessagesService implements OutboundMessages {
     // with
     // what deciding the status needs.
     private static final String LOCK_BY_PROVIDER_ID = """
-            select m.id, m.status, m.conversation_id, c.contact_id, m.delivered_at is null as delivered_at_empty
+            select m.id, m.status, m.conversation_id, c.contact_id, m.lead_id,
+                   m.delivered_at is null as delivered_at_empty
             from northstar.messages m
             join northstar.conversations c on c.tenant_id = m.tenant_id and c.id = m.conversation_id
             where m.tenant_id = ? and m.provider_message_id = ? and m.direction = 'out'
@@ -238,7 +245,7 @@ class OutboundMessagesService implements OutboundMessages {
     }
 
     @Override
-    public Queued queue(UUID messageId, UUID conversationId, Sender sender, OutboundContent content) {
+    public Queued queue(UUID messageId, UUID conversationId, Sender sender, OutboundContent content, UUID leadId) {
         Objects.requireNonNull(messageId, "messageId");
         Objects.requireNonNull(conversationId, "conversationId");
         Objects.requireNonNull(sender, "sender");
@@ -283,7 +290,7 @@ class OutboundMessagesService implements OutboundMessages {
                         .query((row, n) -> new TemplateSource(row.getString("body"), row.getString("variables")))
                         .optional()
                         .orElseThrow(() -> new NotFoundException("message_template", template.templateId()));
-                parameters = parametersJson(template.parameters());
+                parameters = parametersJson(template.parameters(), json);
                 body = TemplateText.render(source.body(), source.variables(), template.parameters(), json);
             }
         }
@@ -291,6 +298,7 @@ class OutboundMessagesService implements OutboundMessages {
                 .param(messageId)
                 .param(tenant)
                 .param(conversationId)
+                .param(leadId)
                 .param(sender.code())
                 .param(type)
                 .param(body)
@@ -399,7 +407,7 @@ class OutboundMessagesService implements OutboundMessages {
                 type = "template";
                 templateId = template.templateId();
                 try {
-                    parameters = parametersJson(template.parameters());
+                    parameters = parametersJson(template.parameters(), json);
                 } catch (IllegalArgumentException tooLarge) {
                     throw new BadRequestException("template_values_too_large", "Template values are at most 8 KB");
                 }
@@ -433,6 +441,19 @@ class OutboundMessagesService implements OutboundMessages {
                         == 1;
         jdbc.sql(TOUCH_CONVERSATION).param(tenant).param(conversationId).update();
         return new StaffReplyQueued(messageId, recipient, true, state.optedOut(), reopened);
+    }
+
+    @Override
+    public boolean windowOpen(UUID conversationId, Duration windowMargin) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        if (windowMargin == null || windowMargin.isNegative()) throw new IllegalArgumentException("windowMargin < 0");
+        return jdbc.sql(WINDOW_OPEN)
+                .param(Math.toIntExact(windowMargin.toSeconds()))
+                .param(systemTenant())
+                .param(conversationId)
+                .query(Boolean.class)
+                .optional()
+                .orElseThrow(() -> new NotFoundException("conversation", conversationId));
     }
 
     @Override
@@ -514,6 +535,7 @@ class OutboundMessagesService implements OutboundMessages {
                         row.getString("status"),
                         row.getObject("conversation_id", UUID.class),
                         row.getObject("contact_id", UUID.class),
+                        row.getObject("lead_id", UUID.class),
                         row.getBoolean("delivered_at_empty")))
                 .optional();
         if (found.isEmpty()) return new NotFound();
@@ -521,12 +543,14 @@ class OutboundMessagesService implements OutboundMessages {
         String from = message.status();
         String to = status.code();
 
-        if (from.equals(to)) return new Unchanged(message.id(), message.conversationId(), message.contactId(), from);
+        if (from.equals(to)) {
+            return new Unchanged(message.id(), message.conversationId(), message.contactId(), message.leadId(), from);
+        }
         if (from.equals("failed")) return new Ignored(message.id(), from, to);
         if (status == DeliveryStatus.FAILED) {
             if (!from.equals("queued") && !from.equals("sent")) return new Ignored(message.id(), from, to);
             move(jdbc.sql(TO_FAILED).param(errorCode), tenant, message.id());
-            return new Applied(message.id(), message.conversationId(), message.contactId(), from, to);
+            return new Applied(message.id(), message.conversationId(), message.contactId(), message.leadId(), from, to);
         }
         if (FORWARD.indexOf(to) > FORWARD.indexOf(from)) {
             switch (status) {
@@ -535,7 +559,7 @@ class OutboundMessagesService implements OutboundMessages {
                 case READ -> move(jdbc.sql(TO_READ).param(utc(at)), tenant, message.id());
                 case FAILED -> throw new IllegalStateException("unreachable");
             }
-            return new Applied(message.id(), message.conversationId(), message.contactId(), from, to);
+            return new Applied(message.id(), message.conversationId(), message.contactId(), message.leadId(), from, to);
         }
         if (status == DeliveryStatus.DELIVERED && from.equals("read")) {
             boolean filled = message.deliveredAtEmpty()
@@ -545,7 +569,8 @@ class OutboundMessagesService implements OutboundMessages {
                                     .param(message.id())
                                     .update()
                             == 1;
-            return new LateDelivered(message.id(), message.conversationId(), message.contactId(), filled);
+            return new LateDelivered(
+                    message.id(), message.conversationId(), message.contactId(), message.leadId(), filled);
         }
         return new Ignored(message.id(), from, to);
     }
@@ -553,8 +578,9 @@ class OutboundMessagesService implements OutboundMessages {
     /** A template's Meta body and variables, as stored (either may be null: a template Meta has not given yet). */
     private record TemplateSource(String body, String variables) {}
 
-    /** A message as a delivery status finds it, locked. */
-    private record Current(UUID id, String status, UUID conversationId, UUID contactId, boolean deliveredAtEmpty) {}
+    /** A message as a delivery status finds it, locked, with the lead it was queued for (null for none). */
+    private record Current(
+            UUID id, String status, UUID conversationId, UUID contactId, UUID leadId, boolean deliveredAtEmpty) {}
 
     /** Runs one guarded move; under the row lock it must change exactly that row. */
     private static void move(JdbcClient.StatementSpec statement, UUID tenant, UUID messageId) {
@@ -593,9 +619,12 @@ class OutboundMessagesService implements OutboundMessages {
 
     /**
      * The values as stored: a JSON array (positional) or object (named) of strings. The size check allows for jsonb
-     * printing a space after each comma and colon, which the database's check counts.
+     * printing a space after each comma and colon, which the database's check counts. Also the template lookup's check
+     * of a step's values (step 3.5b, {@link TemplateNamesService}).
+     *
+     * @throws IllegalArgumentException if they are larger than 8 KB, or hold U+0000
      */
-    private String parametersJson(TemplateParameters parameters) {
+    static String parametersJson(TemplateParameters parameters, JsonMapper json) {
         Object values;
         int separators;
         switch (parameters) {

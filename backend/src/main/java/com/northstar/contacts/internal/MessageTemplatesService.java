@@ -52,10 +52,18 @@ class MessageTemplatesService implements MessageTemplates {
                     :approvedAt, :asOf)
             on conflict do nothing""";
 
-    // A value Meta did not send (null) keeps what is stored; the first approval sets approved_at, which then stays.
+    // A value Meta did not send (null) keeps what is stored; the first approval sets approved_at, which then stays. A
+    // stored category replaced by another is flagged for the admin (step 3.5b): the one it had, and Meta's time. Every
+    // expression reads the row as it was before this update.
     private static final String UPDATE_LISTED = """
             update northstar.message_templates
             set provider_template_id = :providerId,
+                previous_category = case when category is not null and cast(:category as text) is not null
+                                              and category <> cast(:category as text)
+                                         then category else previous_category end,
+                category_changed_at = case when category is not null and cast(:category as text) is not null
+                                                and category <> cast(:category as text)
+                                           then :asOf else category_changed_at end,
                 category = coalesce(cast(:category as text), category),
                 body = coalesce(cast(:body as text), body),
                 variables = coalesce(cast(:variables as jsonb), variables),
@@ -82,8 +90,13 @@ class MessageTemplatesService implements MessageTemplates {
               and (status is distinct from cast(:status as text)
                    or (cast(:status as text) = 'approved' and approved_at is null))""";
 
+    // A category replacing a stored one is flagged (step 3.5b); a template's first category is not a change.
     private static final String UPDATE_CATEGORY = """
-            update northstar.message_templates set category = :category, meta_updated_at = :asOf
+            update northstar.message_templates
+            set previous_category = case when category is not null then category else previous_category end,
+                category_changed_at = case when category is not null then :asOf else category_changed_at end,
+                category = :category,
+                meta_updated_at = :asOf
             where tenant_id = :tenant and id = :id and category is distinct from cast(:category as text)""";
 
     private static final String TOUCH = """

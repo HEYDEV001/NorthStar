@@ -23,9 +23,10 @@ interface ActionRepository extends JpaRepository<Action, UUID> {
     @Query(nativeQuery = true, value = """
             insert into northstar.actions
               (id, tenant_id, lead_id, type, status, idempotency_key, mode, payload, next_attempt_at, stage_entry_id,
-               step_index, step_action, recipient_contact_id, cancel_reason)
+               step_index, step_action, replaces_action_id, recipient_contact_id, cancel_reason)
             values (:id, :tenantId, :leadId, :type, :status, :idempotencyKey, :mode, cast(:payload as jsonb),
-                    :nextAttemptAt, :stageEntryId, :stepIndex, :stepAction, :recipientContactId, :cancelReason)
+                    :nextAttemptAt, :stageEntryId, :stepIndex, :stepAction, :replacesActionId, :recipientContactId,
+                    :cancelReason)
             on conflict (tenant_id, idempotency_key) do nothing""")
     int insertIfAbsent(
             @Param("id") UUID id,
@@ -40,6 +41,7 @@ interface ActionRepository extends JpaRepository<Action, UUID> {
             @Param("stageEntryId") UUID stageEntryId,
             @Param("stepIndex") Short stepIndex,
             @Param("stepAction") String stepAction,
+            @Param("replacesActionId") UUID replacesActionId,
             @Param("recipientContactId") UUID recipientContactId,
             @Param("cancelReason") String cancelReason);
 

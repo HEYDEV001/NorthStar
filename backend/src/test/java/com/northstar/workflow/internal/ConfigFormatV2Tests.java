@@ -3,10 +3,12 @@ package com.northstar.workflow.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.northstar.contacts.InboundMessageType;
+import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.ConfigProblem;
 import com.northstar.workflow.EngineEvents;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -15,7 +17,8 @@ import org.junit.jupiter.api.Test;
  * Format v2 of a workflow config (workflow-spec.md sections 5, 6, 7 and 15; step 3.4c): a stage's ordered steps (at most
  * 10, each type once), exits on lead.created, and conditions that read the amount due and, in an exit, its own event's
  * fields with their declared values; and each document checked by its own schema_version, so format v1 stays as it was.
- * Pure: no database. The configs here are neutral test values, never a business's.
+ * Since step 3.5b a thank-you's and a review request's message: its shape, and its template looked up among the
+ * business's (a stand-in lookup here). Pure: no database. The configs here are neutral test values, never a business's.
  */
 class ConfigFormatV2Tests {
 
@@ -83,7 +86,11 @@ class ConfigFormatV2Tests {
                   'exits': [{'to': 'completed', 'on': 'payment.captured', 'if': {'lte': ['amount_due', 0]}}]
                 },
                 {'key': 'completed', 'name': 'Done',
-                 'steps': [{'type': 'invoice'}, {'type': 'review_request'}, {'type': 'close'}]},
+                 'steps': [{'type': 'invoice'},
+                           {'type': 'review_request', 'params': {'message': {'text': 'Test text', 'template': {
+                              'name': 'test_review', 'language': 'en_US', 'named_values': {'first_name': 'Test'}}}}},
+                           {'type': 'close', 'params': {'send_purchase_event': true, 'message': {'template': {
+                              'name': 'test_thanks', 'language': 'en', 'values': ['Test']}}}}]},
                 {'key': 'negotiating', 'exits': [{'to': 'quoting', 'on': 'staff.action'}]},
                 {'key': 'junk', 'steps': []},
                 {'key': 'lost'},
@@ -306,6 +313,107 @@ class ConfigFormatV2Tests {
         assertThat(problems(v1Exit("'on': 'action.failed'"))).containsExactly("$.stages[0].exits[0].on event_unknown");
     }
 
+    // A step's message (step 3.5b)
+
+    @Test
+    void aStepsMessageIsItsTextItsTemplateOrBoth() {
+        String text = closing("{'text': 'Test text'}");
+        String template = closing("{'template': {'name': 'test_thanks', 'language': 'en'}}");
+        String both = closing("{'text': 'Test text', 'template': {'name': 'test_thanks', 'language': 'en',"
+                + " 'values': ['One', 'Two']}}");
+        String named = closing("{'template': {'name': 'test_thanks', 'language': 'en', 'named_values':"
+                + " {'first_name': 'Test', 'shoot_date': 'Test'}}}");
+
+        assertThat(problems(text)).isEmpty();
+        assertThat(problems(template)).isEmpty();
+        assertThat(problems(both)).isEmpty();
+        assertThat(problems(named)).isEmpty();
+
+        assertThat(message(text)).isEqualTo(new ClientMessages.Message("Test text", null));
+        assertThat(message(both).template().values()).containsExactly("One", "Two");
+        assertThat(message(both).template().namedValues()).isNull();
+        assertThat(message(named).template().namedValues())
+                .containsExactly(Map.entry("first_name", "Test"), Map.entry("shoot_date", "Test"));
+        assertThat(message(template).template())
+                .isEqualTo(new ClientMessages.Template("test_thanks", "en", null, null));
+        assertThat(WorkflowGraph.parse(v2Steps("{'type': 'close'}"))
+                        .graph()
+                        .steps("new")
+                        .getFirst()
+                        .message())
+                .as("no message")
+                .isNull();
+    }
+
+    @Test
+    void aMessagesShapeIsChecked() {
+        String at = "$.stages[0].steps[0].params.message";
+        assertThat(problems(closing("{}"))).as("text or a template").containsExactly(at + ".text field_required");
+        assertThat(problems(closing("'Test text'"))).containsExactly(at + " type_invalid");
+        assertThat(problems(closing("{'text': '  '}"))).containsExactly(at + ".text value_invalid");
+        assertThat(problems(closing("{'text': '" + "a".repeat(4097) + "'}")))
+                .as("Meta's limit for a text message")
+                .containsExactly(at + ".text value_invalid");
+        assertThat(problems(closing("{'text': '" + "a".repeat(4096) + "'}"))).isEmpty();
+        assertThat(problems(closing("{'text': 'Test', 'buttons': []}"))).containsExactly(at + ".buttons field_unknown");
+        assertThat(problems(closing("{'template': {}}")))
+                .containsExactly(at + ".template.name field_required", at + ".template.language field_required");
+        assertThat(problems(closing(
+                        "{'template': {'name': 'test_thanks', 'language': '" + "x".repeat(17) + "', 'header': 'x'}}")))
+                .as("a language as message_templates stores one, and nothing else")
+                .containsExactly(at + ".template.language value_invalid", at + ".template.header field_unknown");
+        assertThat(problems(closing("{'template': {'name': '" + "x".repeat(513) + "', 'language': 'en'}}")))
+                .containsExactly(at + ".template.name value_invalid");
+        assertThat(problems(closing("{'template': {'name': 'test_thanks', 'language': 'en', 'values': ['One'],"
+                        + " 'named_values': {'one': 'One'}}}")))
+                .as("positional or named values, not both")
+                .containsExactly(at + ".template value_invalid");
+        assertThat(problems(closing(
+                        "{'template': {'name': 'test_thanks', 'language': 'en'," + " 'values': ['One', '', 2]}}")))
+                .containsExactly(at + ".template.values[1] value_invalid", at + ".template.values[2] type_invalid");
+        assertThat(problems(closing("{'template': {'name': 'test_thanks', 'language': 'en',"
+                        + " 'named_values': {'first_name': 'Test', 'Name2': 'Test', 'last_name': 3}}}")))
+                .as("named parameters are lowercase letters and underscores, Meta's rule")
+                .containsExactly(
+                        at + ".template.named_values.Name2 value_invalid",
+                        at + ".template.named_values.last_name type_invalid");
+        String hundredAndOne = IntStream.range(0, 101).mapToObj(i -> "'v'").collect(Collectors.joining(", "));
+        assertThat(problems(closing(
+                        "{'template': {'name': 'test_thanks', 'language': 'en', 'values': [" + hundredAndOne + "]}}")))
+                .containsExactly(at + ".template.values value_invalid");
+    }
+
+    @Test
+    void onlyTheThankYouAndTheReviewRequestTakeAMessageAndOnlyInFormatV2() {
+        String message = "'message': {'text': 'Test text'}";
+        assertThat(problems(v2Steps("{'type': 'review_request', 'params': {" + message + "}}")))
+                .isEmpty();
+        assertThat(problems(v2Steps("{'type': 'quote', 'params': {" + message + "}}")))
+                .as("a quote's message waits for Phase 5's quote")
+                .containsExactly("$.stages[0].steps[0].params.message field_unknown");
+        assertThat(problems(v1("{'key': 'new', 'name': 'New', 'step': 'close', 'params': {" + message + "}},"
+                        + " {'key': 'needs_human'}")))
+                .as("format v1 stays as it was")
+                .containsExactly("$.stages[0].params.message field_unknown");
+    }
+
+    @Test
+    void aTemplateTheBusinessDoesNotHaveIsReportedAtItsTemplate() {
+        String at = "$.stages[0].steps[0].params.message.template";
+        assertThat(problems(closing("{'template': {'name': 'test_thanks', 'language': 'hi'}}")))
+                .as("another language is another template")
+                .containsExactly(at + " message_template_unknown");
+        assertThat(problems(closing("{'text': 'Test', 'template': {'name': 'other', 'language': 'en'}}")))
+                .containsExactly(at + " message_template_unknown");
+        assertThat(problems(closing("{'template': {'name': '', 'language': 'en'}}")))
+                .as("looked up only once its name and language are valid")
+                .containsExactly(at + ".name value_invalid");
+        ConfigJson.Parsed parsed = ConfigJson.parse(closing("{'template': {'name': 'other', 'language': 'en'}}"));
+        assertThat(ConfigValidator.validate(parsed.document(), "shoot_production"))
+                .as("not looked up without a lookup (Northstar's own templates)")
+                .isEmpty();
+    }
+
     @Test
     void everyStepTypeHasItsActionNames() {
         assertThat(ConfigFormatV2.STEP_ACTIONS).containsOnlyKeys(ConfigFormatV1.STEPS.keySet());
@@ -377,16 +485,30 @@ class ConfigFormatV2Tests {
                 + " {'key': 'needs_human'}");
     }
 
+    /** The smallest v2 config, with a close step in new whose message is this. */
+    private static String closing(String message) {
+        return v2Steps("{'type': 'close', 'params': {'message': " + message + "}}");
+    }
+
+    private static ClientMessages.Message message(String config) {
+        return WorkflowGraph.parse(config).graph().steps("new").getFirst().message();
+    }
+
     /** The same exit in the smallest v1 config. */
     private static String v1Exit(String members) {
         return v1("{'key': 'new', 'name': 'New', 'exits': [{'to': 'needs_human', " + members + "}]},"
                 + " {'key': 'needs_human'}");
     }
 
+    /** The business's templates here: test_thanks in English and test_review in US English. */
+    private static final ConfigValidator.TemplateLookup TEMPLATES =
+            (name, language) -> ("test_thanks".equals(name) && "en".equals(language))
+                    || ("test_review".equals(name) && "en_US".equals(language));
+
     private static List<String> problems(String text) {
         ConfigJson.Parsed parsed = ConfigJson.parse(text);
         List<ConfigProblem> found = parsed.isStorable()
-                ? ConfigValidator.validate(parsed.document(), "shoot_production")
+                ? ConfigValidator.validate(parsed.document(), "shoot_production", TEMPLATES)
                 : parsed.refused();
         return found.stream()
                 .map(problem -> problem.path() + " " + problem.code())

@@ -164,7 +164,22 @@ How step 2.6a sends (decided 21 Nov 2026):
   it, a text message fails permanently as `window_closed_no_template` and its message is `failed` with that code (W33).
   A template message is sent inside or outside the window.
 - **No automatic switch to a template.** A text send never turns into a template send. The switch in `workflow-spec.md`
-  section 12 is a new template send from the Phase 3 engine, so every message row records exactly what was sent.
+  section 12 is a new template send from the Phase 3 engine, so every message row records exactly what was sent
+  (step 3.5b, below).
+- **Sends for a lead** (step 3.5b, decided 2 Dec 2026, the 3.5 plan; `workflow-spec.md` section 5). The engine queues a
+  step's message through workflow's `ClientMessages` port, which this module implements over `WhatsAppMessages`
+  (`queueForLead`), inside the engine's transaction for the lead and under its locks (the contact shared, then the
+  conversation, as every send). The message names its lead (`messages.lead_id`); the send action carries the step's
+  key, lead, stage entry, step and action name, and the stage's approval (`workflow-spec.md` section 9). The choice
+  between the step's text and its template is made then, with the sender's 2-minute margin on the database's clock:
+  inside the window the text (the template only if there is no text), outside it the template (the text only if there
+  is no template, which fails as above). The template is the business's template of that name and language that Meta
+  has not deleted, with the step's values, checked against its variables then; its status is read when the send runs.
+  Nothing is queued for a paused conversation, a lead with no conversation, a template the business does not have, or
+  values that do not match, and the step stops with that code. Sends with no lead stay as they were: `queueText` and
+  `queueTemplate` (the Phase 2 gate's tool) and staff replies name none.
+- **Delivery statuses of a lead's send** (step 3.5b). `message.status` is recorded on the message's lead, so the engine
+  processes it with the lead's other events; one for a message with no lead has none and closes as `no_lead`.
 - **Template status,** read when the send runs (W34; step 2.6a, by status since step 2.8c). Approved sends. Paused
   blocks the send as `template_paused` without calling Meta (its message stays `queued`) until the template is
   approved again. Rejected, disabled, deleted and archived fail it permanently as `template_rejected`,
@@ -468,8 +483,11 @@ if this table and the code differ.
   webhook (it has no body): the row closes as `template_unknown` and a sync is requested, which inserts it. Locks: the
   webhook row, then the template's row. `approved_at` is set at the first approval, from Meta's time, and kept.
 - **Category webhooks.** `template_category_update` with `previous_category` is a change Meta made: the template's
-  `category` becomes `new_category` (INFO `whatsapp.template.category_changed`; pricing and the engine use it: Phase 3,
-  8.4). With `correct_category` and `category_update_timestamp` it is a notice that Meta will move the template from
+  `category` becomes `new_category`, and the change is flagged for the admin (step 3.5b, decided 2 Dec 2026): the
+  category it had and Meta's time for the change (`previous_category`, `category_changed_at`), with a WARN
+  `whatsapp.template.category_changed`. Its sends go on as before; step 3.8 shows the flag with Failed Actions, and
+  pricing by category is 8.4. A sync that reads another category than the one stored flags it the same way; a first
+  category (a template that had none) is not a change. With `correct_category` and `category_update_timestamp` it is a notice that Meta will move the template from
   `new_category` (its current one, despite the name) to `correct_category` in 24 hours: logged only. A category not of
   Meta's shape (uppercase letters and underscores) closes the row as `template_category_unrecognised`. The category in
   a status webhook is not read.
@@ -477,7 +495,7 @@ if this table and the code differ.
   of unknown templates syncs once.
 - **Alerts and logs.** A template newly unable to send (rejected, paused, disabled, deleted or archived) is a WARN
   `whatsapp.template.status_changed ... from=<status> to=<status> source=webhook|sync reason=<code>`, the admin's
-  alert until Phase 8; other changes are INFO. Logs carry Northstar's template, action and webhook event IDs,
+  alert until Phase 8, and so is a category change (step 3.5b); other changes are INFO. Logs carry Northstar's template, action and webhook event IDs,
   statuses, Meta's categories, counts and fixed codes; never a template's name or text, Meta's template IDs, WABA IDs
   or cursors.
 - **Dependent sends** (step 2.8c, W34, decided 22 Nov 2026). After every template the sync or a status webhook writes

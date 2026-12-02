@@ -35,7 +35,9 @@ public interface EngineEvents {
     /**
      * Records {@code message.status} for a delivery status Meta reported for an outbound message (step 2.7), under the
      * dedupe key {@code message.status:<wamid>:<status>}: every status that matched a message and was not ignored
-     * (sent, delivered, read, failed; a late delivered after read included). Returns false if it was already recorded.
+     * (sent, delivered, read, failed; a late delivered after read included). Since step 3.5b it is recorded on the lead
+     * the message was queued for, so the engine processes it with the lead's other events; a message with no lead
+     * records it with none. Returns false if it was already recorded.
      */
     boolean recordMessageStatus(MessageStatus event);
 
@@ -156,8 +158,8 @@ public interface EngineEvents {
 
     /**
      * A delivery status of an outbound message (step 2.7). status is sent, delivered, read or failed; errorCode is the
-     * fixed code of a failed one, and only of one. statusAt is Meta's timestamp. There is no lead yet: sends name their
-     * lead from Phase 3.
+     * fixed code of a failed one, and only of one. statusAt is Meta's timestamp. leadId is the lead the message was
+     * queued for (step 3.5b), null for a message that names none (a staff reply, a send from before step 3.5b).
      */
     record MessageStatus(
             String providerMessageId,
@@ -165,6 +167,7 @@ public interface EngineEvents {
             UUID contactId,
             UUID conversationId,
             UUID messageId,
+            UUID leadId,
             String status,
             String errorCode,
             Instant statusAt) {

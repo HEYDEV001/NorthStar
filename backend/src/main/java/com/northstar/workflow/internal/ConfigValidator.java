@@ -15,6 +15,7 @@ import static com.northstar.workflow.internal.ProblemCode.FIELD_REQUIRED;
 import static com.northstar.workflow.internal.ProblemCode.FIELD_SERVER_SET;
 import static com.northstar.workflow.internal.ProblemCode.FIELD_UNKNOWN;
 import static com.northstar.workflow.internal.ProblemCode.FILTER_RULE_ID_DUPLICATE;
+import static com.northstar.workflow.internal.ProblemCode.MESSAGE_TEMPLATE_UNKNOWN;
 import static com.northstar.workflow.internal.ProblemCode.SCHEMA_VERSION_UNSUPPORTED;
 import static com.northstar.workflow.internal.ProblemCode.STAGE_KEY_DUPLICATE;
 import static com.northstar.workflow.internal.ProblemCode.STAGE_NEEDS_HUMAN_MISSING;
@@ -39,13 +40,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 
 /**
  * Checks a workflow config against the format its own {@code schema_version} names (workflow-spec.md section 15:
  * {@link ConfigFormatV1}, and {@link ConfigFormatV2} since step 3.4c; format v1 when it names none Northstar knows) and
  * reports every problem at once, in document order, each with its path and fixed code. Pure: no database, no clock, no
- * logging. The same rules run on a draft save (as warnings) and on publish (any problem refuses it).
+ * logging; the business's WhatsApp templates, which a step's message names (step 3.5b), come in as a
+ * {@link TemplateLookup}. The same rules run on a draft save (as warnings) and on publish (any problem refuses it).
  *
  * <p>A first pass collects the stages (the first with each valid key counts; a later one is a duplicate), their step
  * types, whether a stage scores and whether filter rules lead to Junk, and which stages {@code new} can reach. The
@@ -65,10 +68,23 @@ final class ConfigValidator {
             boolean requiredFields,
             JsonNode exits) {}
 
+    /**
+     * Whether the business has a WhatsApp template of this name and language that Meta has not deleted (step 3.5b,
+     * {@code message_template_unknown}).
+     */
+    @FunctionalInterface
+    interface TemplateLookup {
+        boolean has(String name, String language);
+    }
+
+    /** Meta's rule for a named template parameter (integration-specs.md section 2): lowercase letters and underscores. */
+    private static final Pattern NAMED_VALUE = Pattern.compile("[a-z_]{1,64}");
+
     private final Problems problems = new Problems();
     private final ConfigFormat format;
     private final ConditionRules conditions;
     private final String workflowTemplate;
+    private final TemplateLookup templates;
     private final List<Stage> stageList = new ArrayList<>();
     private final Map<String, Stage> stages = new LinkedHashMap<>();
     private boolean scoreStage;
@@ -76,22 +92,32 @@ final class ConfigValidator {
     /** The stages new can reach; null when there is no stage new (then reachability is not checked). */
     private Set<String> reachable;
 
-    private ConfigValidator(ConfigFormat format, String workflowTemplate) {
+    private ConfigValidator(ConfigFormat format, String workflowTemplate, TemplateLookup templates) {
         this.format = format;
         this.conditions = new ConditionRules(problems, format);
         this.workflowTemplate = workflowTemplate;
+        this.templates = templates;
+    }
+
+    /**
+     * {@link #validate(JsonNode, String, TemplateLookup)} without looking templates up: for Northstar's default
+     * templates (section 14), which name no business's template; a business's copy is checked when it is saved.
+     */
+    static List<ConfigProblem> validate(JsonNode document, String workflowTemplate) {
+        return validate(document, workflowTemplate, null);
     }
 
     /**
      * Every problem the document has, by the format its {@code schema_version} names (format v1 when that is missing or
      * names none Northstar knows, which is itself reported). {@code workflowTemplate} is the workflow's own template
-     * (null if none), which a config's {@code template} must equal.
+     * (null if none), which a config's {@code template} must equal; {@code templates} answers whether the business has
+     * a step message's template (null: not checked).
      */
-    static List<ConfigProblem> validate(JsonNode document, String workflowTemplate) {
+    static List<ConfigProblem> validate(JsonNode document, String workflowTemplate, TemplateLookup templates) {
         ConfigFormat format = document != null && document.isObject()
                 ? ConfigFormat.of(document.get("schema_version")).orElse(ConfigFormat.V1)
                 : ConfigFormat.V1;
-        ConfigValidator validator = new ConfigValidator(format, workflowTemplate);
+        ConfigValidator validator = new ConfigValidator(format, workflowTemplate, templates);
         validator.document(document);
         return validator.problems.list();
     }
@@ -405,7 +431,12 @@ final class ConfigValidator {
         for (Map.Entry<String, JsonNode> member : value.properties()) {
             JsonPath memberAt = at.member(member.getKey());
             Param param = spec.get(member.getKey());
-            if (param == null) {
+            if (param == null
+                    && format.stepLists()
+                    && ConfigFormatV2.MESSAGE.equals(member.getKey())
+                    && ConfigFormatV2.MESSAGE_STEPS.contains(step)) {
+                message(memberAt, member.getValue());
+            } else if (param == null) {
                 problems.add(memberAt, FIELD_UNKNOWN);
             } else if (otherKind && "advance_pct".equals(member.getKey())) {
                 problems.add(memberAt, VALUE_INVALID); // an advance percentage belongs to an advance payment only
@@ -413,6 +444,89 @@ final class ConfigValidator {
                 param(memberAt, member.getValue(), param);
             }
         }
+    }
+
+    /**
+     * A step's message (format v2, step 3.5b): text, a template, or both. Its template must be one of the business's,
+     * looked up by name and language when both are valid.
+     */
+    private void message(JsonPath at, JsonNode value) {
+        if (!value.isObject()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        for (Map.Entry<String, JsonNode> member : value.properties()) {
+            JsonPath memberAt = at.member(member.getKey());
+            switch (member.getKey()) {
+                case "text" -> text(memberAt, member.getValue(), 1, ConfigFormatV2.MAX_MESSAGE_TEXT);
+                case "template" -> messageTemplate(memberAt, member.getValue());
+                default -> problems.add(memberAt, FIELD_UNKNOWN);
+            }
+        }
+        if (value.get("text") == null && value.get("template") == null) {
+            problems.add(at.member("text"), FIELD_REQUIRED);
+        }
+    }
+
+    private void messageTemplate(JsonPath at, JsonNode value) {
+        if (!value.isObject()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        for (Map.Entry<String, JsonNode> member : value.properties()) {
+            JsonPath memberAt = at.member(member.getKey());
+            JsonNode item = member.getValue();
+            switch (member.getKey()) {
+                case "name" -> text(memberAt, item, 1, ConfigFormatV2.MAX_TEMPLATE_NAME);
+                case "language" -> text(memberAt, item, 1, ConfigFormatV2.MAX_TEMPLATE_LANGUAGE);
+                case "values" -> templateValues(memberAt, item);
+                case "named_values" -> namedValues(memberAt, item);
+                default -> problems.add(memberAt, FIELD_UNKNOWN);
+            }
+        }
+        required(at, value, "name", "language");
+        if (value.get("values") != null && value.get("named_values") != null) problems.add(at, VALUE_INVALID);
+        String name = string(value.get("name"));
+        String language = string(value.get("language"));
+        if (templates != null
+                && isText(name, ConfigFormatV2.MAX_TEMPLATE_NAME)
+                && isText(language, ConfigFormatV2.MAX_TEMPLATE_LANGUAGE)
+                && !templates.has(name, language)) {
+            problems.add(at, MESSAGE_TEMPLATE_UNKNOWN);
+        }
+    }
+
+    /** Positional values: at most 100 texts. */
+    private void templateValues(JsonPath at, JsonNode value) {
+        if (!value.isArray()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        if (value.size() > ConfigFormatV2.MAX_TEMPLATE_VALUES) problems.add(at, VALUE_INVALID);
+        for (int i = 0; i < value.size(); i++) {
+            text(at.index(i), value.get(i), 1, ConfigFormatV2.MAX_MESSAGE_TEXT);
+        }
+    }
+
+    /** Named values: at most 100, each under a name Meta allows. */
+    private void namedValues(JsonPath at, JsonNode value) {
+        if (!value.isObject()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        if (value.size() > ConfigFormatV2.MAX_TEMPLATE_VALUES) problems.add(at, VALUE_INVALID);
+        for (Map.Entry<String, JsonNode> member : value.properties()) {
+            JsonPath memberAt = at.member(member.getKey());
+            if (!NAMED_VALUE.matcher(member.getKey()).matches()) {
+                problems.add(memberAt, VALUE_INVALID);
+            } else {
+                text(memberAt, member.getValue(), 1, ConfigFormatV2.MAX_MESSAGE_TEXT);
+            }
+        }
+    }
+
+    private static boolean isText(String text, int max) {
+        return text != null && !text.isBlank() && text.codePointCount(0, text.length()) <= max;
     }
 
     /** A payment step's kind, and an advance payment's percentage; {@code at} holds the step's params. */
