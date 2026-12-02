@@ -32,7 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * The engine's processing racing everything else that touches one lead (step 3.4a): two jobs for its events, a member's
  * move, and a take over of its conversation, all at once, five rounds. The processor takes the lead's advisory lock
- * before any row lock and reads the conversation and contact without locking them, so nothing deadlocks; every event
+ * before any row lock, then the contact (shared) and the conversation before the lead (step 3.5a), so nothing
+ * deadlocks (EngineLockOrderTests races it against the inbound job's order and an opt-out too); every event
  * ends with exactly one outcome and no failed attempt, and the lead's changes stay in version order (P7).
  */
 @SpringBootTest

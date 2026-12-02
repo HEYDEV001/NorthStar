@@ -20,6 +20,8 @@ enum EventOutcome {
     NO_EXIT,
     CONDITION_FALSE,
     CONDITION_UNKNOWN,
+    /** A step action's result for an earlier stage entry than the lead's current one (step 3.5a). */
+    STALE_ENTRY,
     FAILED;
 
     String code() {

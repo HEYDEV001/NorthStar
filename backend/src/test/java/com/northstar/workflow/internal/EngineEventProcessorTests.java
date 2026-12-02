@@ -615,7 +615,7 @@ class EngineEventProcessorTests {
                                || coalesce(data->>'from', '') || '>' || (data->>'to') || '|'
                                || coalesce(data->>'trigger', '') || '|' || coalesce(data->>'reason', '') || '|'
                                || (data->>'forced') || '|' || (data->>'lead_version')
-                        from northstar.timeline_events where lead_id = :lead
+                        from northstar.timeline_events where lead_id = :lead and type = 'stage_changed'
                         order by occurred_at, id""").param("lead", lead).query(String.class).list();
     }
 }

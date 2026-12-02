@@ -20,9 +20,14 @@ class ActionHandlers {
 
     private final Map<String, ActionHandler> byType = new HashMap<>();
     private final Duration lease;
+    private final StepOutcomes stepOutcomes;
 
-    ActionHandlers(List<ActionHandler> handlers, @Value("${northstar.actions.lease}") Duration lease) {
+    ActionHandlers(
+            List<ActionHandler> handlers,
+            @Value("${northstar.actions.lease}") Duration lease,
+            StepOutcomes stepOutcomes) {
         this.lease = lease;
+        this.stepOutcomes = stepOutcomes;
         for (ActionHandler handler : handlers) {
             Duration timeout = handler.timeout();
             if (timeout == null || timeout.isNegative() || timeout.isZero() || timeout.compareTo(lease) >= 0) {
@@ -46,6 +51,8 @@ class ActionHandlers {
     void reportClosed(UUID actionId, String type, String payloadJson, ClosedAction.Closing closing, String code) {
         ActionHandler handler = byType.get(type);
         if (handler != null) handler.closed(new ClosedAction(actionId, type, payloadJson, closing, code));
+        // A step's action that failed for good: the engine hears of it in order with the lead's events (step 3.5a).
+        if (closing == ClosedAction.Closing.FAILED) stepOutcomes.failed(actionId, code);
     }
 
     Duration lease() {

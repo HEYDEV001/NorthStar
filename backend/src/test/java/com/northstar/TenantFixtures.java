@@ -124,6 +124,22 @@ final class TenantFixtures {
                                                             seed.data().workflowVersion(side.tenantId()),
                                                             side.staffMembership()),
                                     "key", "fixture:" + UUID.randomUUID()))),
+            // Step 3.5a: a step run of the staff member's lead, which is how staff see one, recorded by the engine.
+            Map.entry(
+                    "northstar.step_runs",
+                    (side, seed) -> seed.returningId(
+                            """
+                    insert into northstar.step_runs
+                      (tenant_id, lead_id, stage_entry_id, stage, step_index, step_type, status)
+                    values (:t, :lead, gen_random_uuid(), 'quoted', 0, 'quote', 'started') returning id""",
+                            Map.of(
+                                    "t", side.tenantId(),
+                                    "lead",
+                                            seed.data()
+                                                    .lead(
+                                                            side.tenantId(),
+                                                            seed.data().workflowVersion(side.tenantId()),
+                                                            side.staffMembership())))),
             // Step 3.3: a row on the staff member's lead, which is how staff see one, recorded by the system.
             Map.entry(
                     "northstar.timeline_events",

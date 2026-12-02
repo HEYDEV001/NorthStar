@@ -42,6 +42,9 @@ class EngineMovesService implements EngineMoves {
     static final String FILTER_RULE_UNKNOWN = "filter_rule_unknown";
     static final String CONTACT_HAS_OPEN_LEAD = "contact_has_open_lead";
 
+    /** The trigger's event field naming a step's action, on action.succeeded (step 3.5a). */
+    static final String ACTION = "action";
+
     private final StageChanges changes;
     private final WorkflowGraphs graphs;
     private final LeadFacts facts;
@@ -73,8 +76,11 @@ class EngineMovesService implements EngineMoves {
     public Result followExit(UUID leadId, Trigger trigger) {
         return run(leadId, trigger, null, null, (graph, lead) -> {
             if (!graph.declares(lead.stage())) return new NotAllowed(LEAD_STAGE_NOT_IN_VERSION);
+            // An exit on a step's action (step 3.5a) waits for the action it names, which the trigger carries.
+            String action = trigger.eventFields().get(ACTION);
             List<WorkflowGraph.Exit> onEvent = graph.exits(lead.stage()).stream()
                     .filter(exit -> exit.on().equals(trigger.eventType()))
+                    .filter(exit -> exit.action() == null || exit.action().equals(action))
                     .toList();
             if (onEvent.isEmpty()) return new NotTaken(Result.NO_EXIT);
             // The first in list order whose if is true wins (decided in step 3.1), evaluated on the lead as read (step
@@ -180,7 +186,8 @@ class EngineMovesService implements EngineMoves {
                     && changes.otherOpenLead(tenant, lead.contactId(), leadId)) {
                 return notAllowed(leadId, CONTACT_HAS_OPEN_LEAD);
             }
-            Optional<Applied> moved = changes.move(tenant, lead, change.to(), change.kind(), reason, ruleId);
+            UUID rowId = UUID.randomUUID();
+            Optional<Applied> moved = changes.move(tenant, lead, change.to(), change.kind(), reason, ruleId, rowId);
             if (moved.isEmpty()) {
                 log.info("lead.move_retried lead_id={} attempt={}", leadId, attempt);
                 continue;
@@ -189,7 +196,7 @@ class EngineMovesService implements EngineMoves {
                     ? new Cause(trigger.eventType(), null, null)
                     : new Cause(trigger.eventType(), "events", trigger.eventId());
             changes.recordChange(
-                    UUID.randomUUID(),
+                    rowId,
                     tenant,
                     moved.get(),
                     change.kind(),

@@ -20,9 +20,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Each transaction first takes the lead's processing lock ({@link EngineEventRows#lockLead}), which only the engine
  * takes, then reads the lead's oldest unprocessed event. A second job for the same lead waits for the lock and then
  * reads the next one, so two jobs never process a lead's events at the same time or out of order. Row locks come after
- * it: the lead's row (the move's no-key update, {@link StageChanges}) and the event's own row (its close). The engine
- * reads the lead's conversation and contact without locking them, so it adds no lock across the contact, conversation
- * and lead order.
+ * it, in the order every path that touches a contact's conversation, lead, actions and messages follows (step 3.5a): the
+ * lead's contact (shared) and its conversation ({@link EventDispatcher}), then the lead's row (the move's no-key
+ * update, {@link StageChanges}), then actions and messages (a step's actions, a closing lead's cancelled sends), and the
+ * event's own row (its close).
  *
  * <p>A failed attempt rolls back everything it did; a second transaction records it ({@link EventFailures}) and
  * schedules the retry on {@link #RETRIES}, and the lead's later events wait behind it. After the last attempt the event

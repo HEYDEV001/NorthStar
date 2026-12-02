@@ -281,6 +281,42 @@ class ConfigFormatV2Tests {
     }
 
     @Test
+    void anExitWaitsForAnActionOfAStepInItsOwnStage() {
+        String quoting = "{'key': 'new', 'name': 'New', 'steps': [{'type': 'score'}, {'type': 'quote'}],"
+                + " 'exits': [{'to': 'needs_human', 'on': 'action.succeeded', 'action': %s}]}, {'key': 'needs_human'}";
+
+        assertThat(problems(v2(quoting.formatted("'send_quote'")))).isEmpty();
+        assertThat(problems(v2(quoting.formatted("'send_lead_event'")))).isEmpty();
+        assertThat(problems(v2(quoting.formatted("'send_payment_link'"))))
+                .as("an action no step of the stage creates")
+                .containsExactly("$.stages[0].exits[0].action action_unknown");
+        assertThat(problems(v2(quoting.formatted("7")))).containsExactly("$.stages[0].exits[0].action type_invalid");
+        assertThat(problems(v2Exit("'on': 'action.succeeded'")))
+                .as("action.succeeded names the action it waits for")
+                .containsExactly("$.stages[0].exits[0].action field_required");
+        assertThat(problems(v2Exit("'on': 'staff.action', 'action': 'send_quote'")))
+                .as("only with action.succeeded")
+                .containsExactly("$.stages[0].exits[0].action value_invalid");
+        assertThat(problems(v2Exit("'on': 'action.failed'")))
+                .as("no exit waits for a failure")
+                .containsExactly("$.stages[0].exits[0].on event_not_allowed");
+        assertThat(problems(v1Exit("'on': 'action.succeeded', 'action': 'send_quote'")))
+                .as("format v1 has neither")
+                .containsExactly("$.stages[0].exits[0].on event_unknown", "$.stages[0].exits[0].action action_unknown");
+        assertThat(problems(v1Exit("'on': 'action.failed'"))).containsExactly("$.stages[0].exits[0].on event_unknown");
+    }
+
+    @Test
+    void everyStepTypeHasItsActionNames() {
+        assertThat(ConfigFormatV2.STEP_ACTIONS).containsOnlyKeys(ConfigFormatV1.STEPS.keySet());
+        assertThat(ConfigFormatV2.STEP_ACTIONS.get("quote")).containsExactly("send_quote");
+        assertThat(ConfigFormatV2.STEP_ACTIONS.get("schedule")).containsExactlyInAnyOrder("hold_slot", "create_events");
+        assertThat(ConfigFormatV2.STEP_ACTIONS.get("close"))
+                .containsExactlyInAnyOrder("send_thank_you", "send_purchase_event");
+        assertThat(ConfigFormatV2.STEP_ACTIONS.get("qualify")).isEmpty();
+    }
+
+    @Test
     void theDeclaredValuesAreTheCodesTheirEventsCarry() {
         assertThat(ConfigFormatV2.EVENT_FIELDS.get("message.received").get("message_type"))
                 .as("2.4b's stored message types")

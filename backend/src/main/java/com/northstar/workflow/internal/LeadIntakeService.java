@@ -46,8 +46,9 @@ class LeadIntakeService implements LeadIntake {
     // The one-open-lead-per-contact index (data-model.md section 13) is the conflict target.
     private static final String INSERT_LEAD = """
             insert into northstar.leads
-              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin, assigned_membership_id)
-            values (?, ?, ?, ?, ?, ?, ?)
+              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin, assigned_membership_id,
+               stage_entry_id)
+            values (?, ?, ?, ?, ?, ?, ?, ?)
             on conflict (tenant_id, contact_id) where closed_at is null and deleted_at is null do nothing
             returning id""";
 
@@ -103,6 +104,8 @@ class LeadIntakeService implements LeadIntake {
     public OpenLead open(NewLead lead) {
         Objects.requireNonNull(lead, "lead");
         UUID tenant = systemTenant();
+        // Its first timeline row's ID is its first stage entry (step 3.5a).
+        UUID entry = UUID.randomUUID();
         Optional<UUID> created = jdbc.sql(INSERT_LEAD)
                 .param(tenant)
                 .param(lead.contactId())
@@ -111,11 +114,13 @@ class LeadIntakeService implements LeadIntake {
                 .param(FIRST_STAGE)
                 .param(lead.origin().code())
                 .param(lead.assignedMembershipId())
+                .param(entry)
                 .query(UUID.class)
                 .optional();
         if (created.isPresent()) {
             // Its first timeline row (step 3.3): the client's message opened it.
             changes.recordCreated(
+                    entry,
                     tenant,
                     created.get(),
                     lead.contactId(),

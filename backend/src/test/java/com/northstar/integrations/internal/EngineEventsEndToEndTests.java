@@ -330,7 +330,7 @@ class EngineEventsEndToEndTests {
                                || case when ref_table = 'events' then ref_id::text || '|' else '' end
                                || coalesce(data->>'from', '') || '>' || (data->>'to') || '|'
                                || coalesce(data->>'trigger', '')
-                        from northstar.timeline_events where lead_id = :lead
+                        from northstar.timeline_events where lead_id = :lead and type = 'stage_changed'
                         order by occurred_at, id""").param("lead", lead).query(String.class).list();
     }
 }

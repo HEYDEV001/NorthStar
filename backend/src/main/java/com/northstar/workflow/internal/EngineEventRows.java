@@ -59,10 +59,12 @@ class EngineEventRows {
             set attempts = attempts + 1, error_code = ?, next_attempt_at = null, processed_at = now(), outcome = 'failed'
             where tenant_id = ? and id = ? and processed_at is null and attempts = ?""";
 
-    // The lead's conversation, null while it has none (a manual lead before the client writes); no row for a deleted
-    // lead or one the caller cannot see.
-    private static final String LEAD_CONVERSATION = """
-            select conversation_id from northstar.leads where tenant_id = ? and id = ? and deleted_at is null""";
+    // The lead's contact, conversation (null while it has none: a manual lead before the client writes), stage and
+    // stage
+    // entry; no row for a deleted lead or one the caller cannot see.
+    private static final String LEAD_REF = """
+            select contact_id, conversation_id, workflow_version_id, stage, stage_entry_id
+            from northstar.leads where tenant_id = ? and id = ? and deleted_at is null""";
 
     // Each lead's oldest unprocessed event (the lead-less ones share a queue) that is due: never attempted and stored
     // longer ago than the grace period, or waiting for a retry due longer ago than that. The database's clock, as the
@@ -96,8 +98,11 @@ class EngineEventRows {
         }
     }
 
-    /** A lead's conversation: null while it has none. */
-    record LeadConversation(UUID conversationId) {}
+    /**
+     * What the engine reads of a lead around an event (step 3.5a): its contact, its conversation (null while it has
+     * none), its version, its stage and its stage entry (null for one entered before step 3.5a).
+     */
+    record LeadRef(UUID contactId, UUID conversationId, UUID workflowVersionId, String stage, UUID stageEntryId) {}
 
     private final JdbcClient jdbc;
 
@@ -175,12 +180,17 @@ class EngineEventRows {
                 == 1;
     }
 
-    /** The lead's conversation; empty for a deleted lead. */
-    Optional<LeadConversation> conversation(UUID leadId) {
-        return jdbc.sql(LEAD_CONVERSATION)
+    /** The lead as the engine reads it around an event; empty for a deleted lead. A plain read, with no lock. */
+    Optional<LeadRef> lead(UUID leadId) {
+        return jdbc.sql(LEAD_REF)
                 .param(tenant())
                 .param(leadId)
-                .query((row, n) -> new LeadConversation(row.getObject("conversation_id", UUID.class)))
+                .query((row, n) -> new LeadRef(
+                        row.getObject("contact_id", UUID.class),
+                        row.getObject("conversation_id", UUID.class),
+                        row.getObject("workflow_version_id", UUID.class),
+                        row.getString("stage"),
+                        row.getObject("stage_entry_id", UUID.class)))
                 .optional();
     }
 
