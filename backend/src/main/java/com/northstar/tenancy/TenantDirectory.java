@@ -47,6 +47,13 @@ public interface TenantDirectory {
     List<UUID> tenantsWithUnprocessedEvents(Duration olderThan);
 
     /**
+     * Tenants with a timer still scheduled more than {@code olderThan} after its fire time, on the database's clock
+     * (step 3.6a): its job seems lost. Runs without a tenant scope through the allowlisted
+     * northstar.tenants_with_due_timers(), which returns IDs only.
+     */
+    List<UUID> tenantsWithDueTimers(Duration olderThan);
+
+    /**
      * Tenants whose WhatsApp integration is connected with a credential and who have at least one WhatsApp number: the
      * ones the scheduled WhatsApp sync syncs (step 2.8a). Runs without a tenant scope through the allowlisted
      * northstar.tenants_with_whatsapp(), which returns IDs only.

@@ -89,6 +89,8 @@ record RlsReleaseGate(
                     Map.entry("northstar.events", Set.of(staffSeeEventsOfAssignedLeads())),
                     // Step 3.5a: a lead's step runs follow their lead, as its events do.
                     Map.entry("northstar.step_runs", Set.of(staffSeeStepRunsOfAssignedLeads())),
+                    // Step 3.6a: a lead's timers follow their lead, as its step runs do.
+                    Map.entry("northstar.timers", Set.of(staffSeeTimersOfAssignedLeads())),
                     // Step 3.3: a lead's timeline follows its lead, and a member writes rows only in their own name.
                     Map.entry("northstar.timeline_events", timelinePolicies()),
                     Map.entry("northstar.contacts", staffContactPolicies()),
@@ -137,6 +139,9 @@ record RlsReleaseGate(
                     // A step's run is started or skipped once, and a started one ends once (step 3.5a).
                     "northstar.step_runs",
                     Set.of("status", "reason"),
+                    // A timer moves on once in status, with its reason; quiet hours move its time and job (step 3.6a).
+                    "northstar.timers",
+                    Set.of("status", "reason", "fire_at", "job_id", "fired_at"),
                     // provider_message_id, media_path, delivered_at and read_at are set once (messages_set_once,
                     // NSM01); status only moves forward (messages_status_forward, NSM02, step 2.7).
                     "northstar.messages",
@@ -221,6 +226,7 @@ record RlsReleaseGate(
                     "northstar.tenants_with_due_actions()",
                     "northstar.tenants_with_unprocessed_webhooks(p_older_than interval)",
                     "northstar.tenants_with_unprocessed_events(p_older_than interval)",
+                    "northstar.tenants_with_due_timers(p_older_than interval)",
                     "northstar.set_invite_token(p_invite_id uuid, p_token_hash text)",
                     "northstar.whatsapp_tenants(p_phone_number_ids text[])",
                     "northstar.whatsapp_waba_tenants(p_waba_ids text[])",
@@ -305,6 +311,14 @@ record RlsReleaseGate(
                 + " WHERE ((l.tenant_id = step_runs.tenant_id) AND (l.id = step_runs.lead_id) AND"
                 + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
         return restrictivePolicy("step_runs_staff_assigned", "ALL", assigned, assigned);
+    }
+
+    /** The restrictive policy on timers (step 3.6a): staff see only the timers of leads assigned to them. */
+    private static String staffSeeTimersOfAssignedLeads() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+                + " WHERE ((l.tenant_id = timers.tenant_id) AND (l.id = timers.lead_id) AND"
+                + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
+        return restrictivePolicy("timers_staff_assigned", "ALL", assigned, assigned);
     }
 
     /**

@@ -28,6 +28,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.context.request.RequestContextHolder;
 
 /**
  * The engine's lock order (step 3.5a, workflow-spec.md section 6) against everything else that locks one contact's
@@ -45,6 +46,7 @@ class EngineLockOrderTests {
     private static final int ROUNDS = 5;
 
     private final ProcessEngineEventHandler job;
+    private final FireTimerHandler fireJob;
     private final ConversationControl control;
     private final OutboundCancellation cancellation;
     private final TransactionTemplate transactions;
@@ -56,12 +58,14 @@ class EngineLockOrderTests {
 
     EngineLockOrderTests(
             @Autowired ProcessEngineEventHandler job,
+            @Autowired FireTimerHandler fireJob,
             @Autowired ConversationControl control,
             @Autowired OutboundCancellation cancellation,
             @Autowired PlatformTransactionManager transactionManager,
             @Autowired JdbcClient appJdbc,
             @Autowired PostgresAdmin postgres) {
         this.job = job;
+        this.fireJob = fireJob;
         this.control = control;
         this.cancellation = cancellation;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -254,6 +258,105 @@ class EngineLockOrderTests {
                     .as("round %d: at most one send", round)
                     .isLessThanOrEqualTo(1);
         }
+    }
+
+    /**
+     * Step 3.6a: a timer's job locks only its timer, and the engine takes the lead's timers after the lead. A lead in
+     * Qualifying with its follow-up scheduled: the timer firing, the engine processing the client's next message (which
+     * cancels it and starts another), a take over and an opt-out, on one contact.
+     */
+    @Test
+    void aTimerFiringTheEngineATakeOverAndAnOptOutOnOneContactNeverDeadlock() throws Exception {
+        // Jobs run on worker threads with no web request; Spring's test support binds one to the test thread.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, TimersTests.CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            UUID lead = admin.sql("""
+                            insert into northstar.leads
+                              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin,
+                               stage_entry_id)
+                            values (:t, :c, :v, :version, 'new', 'direct', gen_random_uuid()) returning id""")
+                    .param("t", tenant)
+                    .param("c", contact)
+                    .param("v", conversation)
+                    .param("version", version)
+                    .query(UUID.class)
+                    .single();
+            job.run(new ProcessEngineEvent(tenant, message(tenant, lead, "1 hour")));
+            UUID timer = admin.sql("select id from northstar.timers where lead_id = :lead and status = 'scheduled'")
+                    .param("lead", lead)
+                    .query(UUID.class)
+                    .single();
+            UUID message = message(tenant, lead, "1 second");
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        fireJob.run(new FireTimer(tenant, timer));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        job.run(new ProcessEngineEvent(tenant, message));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        TenantScope.call(asOwner, () -> transactions.execute(status -> control.takeOver(conversation)));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    appJdbc.sql(
+                                                    "select id from northstar.contacts where tenant_id = :t and id = :c for update")
+                                            .param("t", tenant)
+                                            .param("c", contact)
+                                            .query(UUID.class)
+                                            .single();
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+            // Whatever the race left: the lead's remaining events, the timer's among them.
+            job.run(new ProcessEngineEvent(tenant, message));
+
+            assertThat(admin.sql("select count(*) from northstar.events where lead_id = :lead and processed_at is null")
+                            .param("lead", lead)
+                            .query(Integer.class)
+                            .single())
+                    .as("round %d: every event processed", round)
+                    .isZero();
+            assertThat(admin.sql("select status from northstar.timers where id = :id")
+                            .param("id", timer)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: the timer fired and was acted on, or was cancelled", round)
+                    .isIn("done", "cancelled");
+        }
+    }
+
+    private UUID message(UUID tenant, UUID lead, String ago) {
+        return admin.sql("""
+                        insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload, received_at)
+                        values (:t, :lead, 'message.received', :key, '{}', now() - cast(:ago as interval))
+                        returning id""")
+                .param("t", tenant)
+                .param("lead", lead)
+                .param("key", "message.received:" + UUID.randomUUID())
+                .param("ago", ago)
+                .query(UUID.class)
+                .single();
     }
 
     /**

@@ -1,9 +1,12 @@
 package com.northstar.tenancy.internal;
 
+import com.northstar.tenancy.QuietHours;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.tenancy.TenantSettings;
 import java.sql.Array;
 import java.sql.SQLException;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -20,6 +23,11 @@ import org.springframework.transaction.annotation.Transactional;
 class TenantSettingsService implements TenantSettings {
 
     private static final String OPT_OUT_KEYWORDS = "select opt_out_keywords from northstar.tenants where id = ?";
+    private static final String TIMEZONE = "select timezone from northstar.tenants where id = ?";
+
+    // tenants_quiet_hours_shape: null, or a start and an end in HH:MM.
+    private static final String QUIET_HOURS =
+            "select quiet_hours ->> 'start' as start, quiet_hours ->> 'end' as \"end\" from northstar.tenants where id = ?";
 
     private final JdbcClient jdbc;
 
@@ -34,6 +42,30 @@ class TenantSettingsService implements TenantSettings {
                 .query((row, index) -> keywords(row.getArray(1)))
                 .optional()
                 .orElse(List.of());
+    }
+
+    @Override
+    public ZoneId timezone() {
+        String zone = jdbc.sql(TIMEZONE)
+                .param(TenantScope.require().tenantId())
+                .query(String.class)
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));
+        return ZoneId.of(zone);
+    }
+
+    @Override
+    public QuietHours quietHours() {
+        return jdbc.sql(QUIET_HOURS)
+                .param(TenantScope.require().tenantId())
+                .query((row, index) -> {
+                    String start = row.getString("start");
+                    String end = row.getString("end");
+                    if (start == null || end == null) return QuietHours.DEFAULT;
+                    return new QuietHours(LocalTime.parse(start), LocalTime.parse(end));
+                })
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));
     }
 
     private static List<String> keywords(Array array) throws SQLException {

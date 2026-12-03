@@ -36,6 +36,7 @@ class EngineEventsService implements EngineEvents {
     static final String LEAD_CREATED = "lead.created";
     static final String ACTION_SUCCEEDED = ConfigFormatV2.ACTION_SUCCEEDED;
     static final String ACTION_FAILED = ConfigFormatV2.ACTION_FAILED;
+    static final String TIMER_FIRED = "timer.fired";
 
     /** The events check allows 1 to 300 characters. */
     static final int MAX_DEDUPE_KEY_LENGTH = 300;
@@ -236,6 +237,20 @@ class EngineEventsService implements EngineEvents {
         payload.put("stage_entry_id", stageEntryId.toString());
         if (errorCode != null) payload.put("error_code", errorCode);
         return insert(TenantScope.require().tenantId(), leadId, type, type + ":" + actionId, payload);
+    }
+
+    /**
+     * Records {@code timer.fired} for a timer whose time came (step 3.6a, workflow-spec.md sections 6 and 8) on its lead,
+     * under the dedupe key {@code timer.fired:<timer>}, in the transaction of the job that fires it, as the system actor.
+     * The payload names the timer's type as the event field {@code timer}. Returns false if it was already recorded.
+     */
+    boolean recordTimerFired(UUID leadId, UUID timerId, String timer, UUID stageEntryId, int attempt) {
+        ObjectNode payload = json.createObjectNode();
+        payload.put("timer", timer);
+        payload.put("timer_id", timerId.toString());
+        payload.put("stage_entry_id", stageEntryId.toString());
+        payload.put("attempt", attempt);
+        return insert(leadId, TIMER_FIRED, TIMER_FIRED + ":" + timerId, payload);
     }
 
     private boolean insert(UUID leadId, String type, String dedupeKey, ObjectNode payload) {

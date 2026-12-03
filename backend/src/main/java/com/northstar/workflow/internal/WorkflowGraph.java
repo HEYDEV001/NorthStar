@@ -57,8 +57,30 @@ final class WorkflowGraph {
      */
     record StepCondition(String step, Condition condition, boolean skip) {}
 
-    /** A stage: its name, its steps in run order (format v1: its step, if any), its approval, and its exits. */
-    private record Stage(String name, List<Step> steps, boolean approval, List<Exit> exits) {}
+    /**
+     * A stage's follow-up timer (workflow-spec.md sections 8 and 15, step 3.6a): the hours of each attempt, counted from
+     * its start, and how many attempts it makes (at most as many as there are hours).
+     */
+    record FollowUp(List<Integer> afterHours, int maxAttempts) {
+
+        FollowUp {
+            afterHours = List.copyOf(afterHours);
+            if (maxAttempts < 1 || maxAttempts > afterHours.size()) {
+                throw new IllegalArgumentException("A follow-up makes 1 to as many attempts as it has hours");
+            }
+        }
+
+        /** The hours of this attempt (1-based) after the start. */
+        int hoursOf(int attempt) {
+            return afterHours.get(attempt - 1);
+        }
+    }
+
+    /**
+     * A stage: its name, its steps in run order (format v1: its step, if any), its approval, its exits, and its
+     * follow-up (null: none).
+     */
+    private record Stage(String name, List<Step> steps, boolean approval, List<Exit> exits, FollowUp followUp) {}
 
     /** A step as stored: its type and its parameters (null: none). */
     private record StoredStep(String type, JsonNode params) {}
@@ -139,8 +161,17 @@ final class WorkflowGraph {
             }
             JsonNode approval = stage.get("approval");
             if (approval != null && !approval.isBoolean()) return unsupported(CONFIG_UNREADABLE);
+            Optional<FollowUp> followUp = followUp(stage.get("timers"));
+            if (followUp == null) return unsupported(CONFIG_UNREADABLE);
             List<Step> runnable = steps.stream().map(WorkflowGraph::step).toList();
-            stages.put(key, new Stage(name, runnable, approval != null && approval.booleanValue(), List.copyOf(exits)));
+            stages.put(
+                    key,
+                    new Stage(
+                            name,
+                            runnable,
+                            approval != null && approval.booleanValue(),
+                            List.copyOf(exits),
+                            followUp.orElse(null)));
         }
         Set<String> junkRules = new TreeSet<>();
         JsonNode rules = config.get("filter_rules");
@@ -163,6 +194,40 @@ final class WorkflowGraph {
                         approvalMode != null && approvalMode.booleanValue(),
                         stepConditions),
                 null);
+    }
+
+    /** A stage's follow-up (step 3.6a); empty for a stage with none, or an undeclared one. */
+    Optional<FollowUp> followUp(String stage) {
+        Stage found = stages.get(stage);
+        return found == null ? Optional.empty() : Optional.ofNullable(found.followUp());
+    }
+
+    /**
+     * A stage's {@code timers} read: its {@code follow_up}, if it has one; null when they cannot be read. Both formats
+     * have only that type (section 15), which publishing has checked.
+     */
+    private static Optional<FollowUp> followUp(JsonNode timers) {
+        if (timers == null) return Optional.empty();
+        if (!timers.isArray()) return null;
+        FollowUp found = null;
+        for (JsonNode timer : timers) {
+            if (!ConfigFormatV1.FOLLOW_UP.equals(text(timer, "type")) || found != null) return null;
+            JsonNode hours = timer.get("after_hours");
+            JsonNode attempts = timer.get("max_attempts");
+            if (hours == null || !hours.isArray() || hours.isEmpty() || attempts == null || !attempts.isInt()) {
+                return null;
+            }
+            List<Integer> afterHours = new ArrayList<>();
+            int previous = 0;
+            for (JsonNode each : hours) {
+                if (!each.isInt() || each.intValue() <= previous) return null;
+                previous = each.intValue();
+                afterHours.add(previous);
+            }
+            if (attempts.intValue() < 1 || attempts.intValue() > afterHours.size()) return null;
+            found = new FollowUp(afterHours, attempts.intValue());
+        }
+        return Optional.ofNullable(found);
     }
 
     /** A stage's steps in run order (step 3.5a); none for an undeclared stage. */
