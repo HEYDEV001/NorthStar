@@ -72,7 +72,8 @@ class ClientMessagesAdapter implements ClientMessages {
                         send.mode(),
                         send.needsReview(),
                         send.stageEntryId(),
-                        send.step()));
+                        send.step(),
+                        send.timerId()));
         return new Queued(queued.action(), template, queued.created());
     }
 

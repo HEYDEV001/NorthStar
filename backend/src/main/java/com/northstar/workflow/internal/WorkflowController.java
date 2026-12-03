@@ -90,7 +90,10 @@ class WorkflowController {
     @PostMapping("/workflows/{workflowId}/validate")
     ProblemsResponse validate(@PathVariable UUID workflowId, HttpServletRequest request) {
         WorkflowEditor.requireAdmin();
-        return new ProblemsResponse(ProblemResponse.of(workflows.validate(workflowId, DraftBody.read(request))));
+        String draft = DraftBody.read(request);
+        return new ProblemsResponse(
+                ProblemResponse.of(workflows.validate(workflowId, draft)),
+                ProblemResponse.ofNotices(workflows.notices(draft)));
     }
 
     @PostMapping("/workflows/{workflowId}/publish")

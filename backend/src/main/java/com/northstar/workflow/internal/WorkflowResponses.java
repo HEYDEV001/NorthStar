@@ -1,6 +1,7 @@
 package com.northstar.workflow.internal;
 
 import com.fasterxml.jackson.annotation.JsonRawValue;
+import com.northstar.workflow.ConfigNotice;
 import com.northstar.workflow.ConfigProblem;
 import com.northstar.workflow.Workflows.DraftSaved;
 import com.northstar.workflow.Workflows.PublishedVersion;
@@ -18,6 +19,12 @@ final class WorkflowResponses {
     private WorkflowResponses() {}
 
     record ProblemResponse(String path, String code) {
+
+        static List<ProblemResponse> ofNotices(List<ConfigNotice> notices) {
+            return notices.stream()
+                    .map(notice -> new ProblemResponse(notice.path(), notice.code()))
+                    .toList();
+        }
 
         static List<ProblemResponse> of(List<ConfigProblem> problems) {
             return problems.stream()
@@ -77,14 +84,18 @@ final class WorkflowResponses {
         }
     }
 
-    record DraftSavedResponse(String draftHash, List<ProblemResponse> warnings) {
+    record DraftSavedResponse(String draftHash, List<ProblemResponse> warnings, List<ProblemResponse> notices) {
 
         static DraftSavedResponse of(DraftSaved saved) {
-            return new DraftSavedResponse(saved.draftHash(), ProblemResponse.of(saved.warnings()));
+            return new DraftSavedResponse(
+                    saved.draftHash(),
+                    ProblemResponse.of(saved.warnings()),
+                    ProblemResponse.ofNotices(saved.notices()));
         }
     }
 
-    record ProblemsResponse(List<ProblemResponse> problems) {}
+    /** Validation's answer: every problem, and the notices (step 3.6b), each {@code {"path", "code"}}. */
+    record ProblemsResponse(List<ProblemResponse> problems, List<ProblemResponse> notices) {}
 
     record PublishedVersionResponse(
             UUID id,
@@ -92,7 +103,8 @@ final class WorkflowResponses {
             int version,
             @JsonRawValue String config,
             UUID publishedBy,
-            Instant publishedAt) {
+            Instant publishedAt,
+            List<ProblemResponse> notices) {
 
         static PublishedVersionResponse of(PublishedVersion version) {
             return new PublishedVersionResponse(
@@ -101,7 +113,8 @@ final class WorkflowResponses {
                     version.version(),
                     version.config(),
                     version.publishedBy(),
-                    version.publishedAt());
+                    version.publishedAt(),
+                    ProblemResponse.ofNotices(version.notices()));
         }
     }
 }

@@ -30,6 +30,7 @@ import static com.northstar.workflow.internal.ProblemCode.TIMER_TYPE_UNKNOWN;
 import static com.northstar.workflow.internal.ProblemCode.TYPE_INVALID;
 import static com.northstar.workflow.internal.ProblemCode.VALUE_INVALID;
 
+import com.northstar.workflow.ConfigNotice;
 import com.northstar.workflow.ConfigProblem;
 import com.northstar.workflow.internal.ConfigFormatV1.Param;
 import java.util.ArrayDeque;
@@ -120,6 +121,19 @@ final class ConfigValidator {
         ConfigValidator validator = new ConfigValidator(format, workflowTemplate, templates);
         validator.document(document);
         return validator.problems.list();
+    }
+
+    /**
+     * The document's notices (step 3.6b, workflow-spec.md section 15): what publishing accepts but the admin should know
+     * about. In format v2, {@code quiet_hours} is ignored at run time ({@value ConfigNotice#QUIET_HOURS_IGNORED}).
+     * Format v1 reports none.
+     */
+    static List<ConfigNotice> notices(JsonNode document) {
+        if (document == null || !document.isObject()) return List.of();
+        ConfigFormat format = ConfigFormat.of(document.get("schema_version")).orElse(ConfigFormat.V1);
+        if (!format.stepLists() || !document.has("quiet_hours")) return List.of();
+        return List.of(
+                new ConfigNotice(JsonPath.ROOT.member("quiet_hours").toString(), ConfigNotice.QUIET_HOURS_IGNORED));
     }
 
     private void document(JsonNode node) {
@@ -634,10 +648,65 @@ final class ConfigValidator {
                 }
                 case "after_hours" -> afterHours(memberAt, value);
                 case "max_attempts" -> integer(memberAt, value, 1, waits > 0 ? waits : Integer.MAX_VALUE);
+                case ConfigFormatV2.MESSAGE -> {
+                    if (format.stepLists()) {
+                        message(memberAt, value);
+                    } else {
+                        problems.add(memberAt, FIELD_UNKNOWN);
+                    }
+                }
+                case ConfigFormatV2.AFTER_LAST -> {
+                    if (!format.stepLists()) {
+                        problems.add(memberAt, FIELD_UNKNOWN);
+                    } else if (!value.isString()) {
+                        problems.add(memberAt, TYPE_INVALID);
+                    } else if (!ConfigFormatV2.AFTER_LAST_VALUES.contains(value.stringValue())) {
+                        problems.add(memberAt, VALUE_INVALID);
+                    }
+                }
+                case ConfigFormatV2.AFTER_LAST_HOURS -> {
+                    if (format.stepLists()) {
+                        integer(memberAt, value, 1, Integer.MAX_VALUE);
+                    } else {
+                        problems.add(memberAt, FIELD_UNKNOWN);
+                    }
+                }
                 default -> problems.add(memberAt, FIELD_UNKNOWN);
             }
         }
         required(at, node, "type", "after_hours", "max_attempts");
+        if (format.stepLists()) afterLast(at, node, waits);
+    }
+
+    /**
+     * What follows a follow-up's last attempt (format v2, step 3.6b): {@code after_last_hours} required with
+     * {@code lost} and {@code needs_human}, allowed only with them, and later than the last attempt's hours;
+     * {@code lost} needs the config's lost stage.
+     */
+    private void afterLast(JsonPath at, JsonNode node, int waits) {
+        JsonNode afterLast = node.get(ConfigFormatV2.AFTER_LAST);
+        JsonNode hours = node.get(ConfigFormatV2.AFTER_LAST_HOURS);
+        String then = afterLast == null ? "none" : string(afterLast);
+        if (then == null || !ConfigFormatV2.AFTER_LAST_VALUES.contains(then)) return;
+        if ("none".equals(then)) {
+            if (hours != null) problems.add(at.member(ConfigFormatV2.AFTER_LAST_HOURS), VALUE_INVALID);
+            return;
+        }
+        if (hours == null) {
+            problems.add(at.member(ConfigFormatV2.AFTER_LAST_HOURS), FIELD_REQUIRED);
+        } else if (waits > 0 && isInt(hours, 1, Integer.MAX_VALUE)) {
+            JsonNode attempts = node.get("max_attempts");
+            if (isInt(attempts, 1, waits)
+                    && hours.intValue()
+                            <= node.get("after_hours")
+                                    .get(attempts.intValue() - 1)
+                                    .intValue()) {
+                problems.add(at.member(ConfigFormatV2.AFTER_LAST_HOURS), VALUE_INVALID);
+            }
+        }
+        if (ConfigFormatV1.LOST.equals(then) && !stages.containsKey(ConfigFormatV1.LOST)) {
+            problems.add(at.member(ConfigFormatV2.AFTER_LAST), STAGE_UNKNOWN);
+        }
     }
 
     private void afterHours(JsonPath at, JsonNode value) {

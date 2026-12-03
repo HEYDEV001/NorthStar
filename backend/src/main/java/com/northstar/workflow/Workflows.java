@@ -48,6 +48,12 @@ public interface Workflows {
     List<ConfigProblem> validate(UUID workflowId, String draft);
 
     /**
+     * The document's notices (step 3.6b, workflow-spec.md section 15): what publishing accepts but the admin should know
+     * about. None for text that is not a JSON object. Nothing is stored, and nothing is refused.
+     */
+    List<ConfigNotice> notices(String draft);
+
+    /**
      * Publishes the stored draft as the workflow's next version and makes it the current one, recording
      * {@code workflow.published}. 409 {@code draft_changed} if the draft's hash is not {@code draftHash} (it changed
      * since it was reviewed), {@code draft_missing} without a draft, {@code another_workflow_published} if another of the
@@ -78,26 +84,37 @@ public interface Workflows {
         }
     }
 
-    /** A saved draft: its hash (SHA-256 of the stored JSON text, lowercase hex) and its problems, as warnings. */
-    record DraftSaved(String draftHash, List<ConfigProblem> warnings) {
+    /**
+     * A saved draft: its hash (SHA-256 of the stored JSON text, lowercase hex), its problems, as warnings, and its
+     * notices (step 3.6b).
+     */
+    record DraftSaved(String draftHash, List<ConfigProblem> warnings, List<ConfigNotice> notices) {
 
         public DraftSaved {
             Objects.requireNonNull(draftHash, "draftHash");
             warnings = List.copyOf(warnings);
+            notices = List.copyOf(notices);
         }
     }
 
     /**
-     * A published version: its config as stored (with {@code workflow_id} and {@code version} written into it), and the
-     * membership that published it (null: the system actor).
+     * A published version: its config as stored (with {@code workflow_id} and {@code version} written into it), the
+     * membership that published it (null: the system actor), and its config's notices (step 3.6b).
      */
     record PublishedVersion(
-            UUID id, UUID workflowId, int version, String config, UUID publishedBy, Instant publishedAt) {
+            UUID id,
+            UUID workflowId,
+            int version,
+            String config,
+            UUID publishedBy,
+            Instant publishedAt,
+            List<ConfigNotice> notices) {
 
         public PublishedVersion {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(workflowId, "workflowId");
             Objects.requireNonNull(config, "config");
+            notices = List.copyOf(notices);
         }
     }
 }

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.northstar.contacts.InboundMessageType;
 import com.northstar.workflow.ClientMessages;
+import com.northstar.workflow.ConfigNotice;
 import com.northstar.workflow.ConfigProblem;
 import com.northstar.workflow.EngineEvents;
 import java.util.Arrays;
@@ -414,6 +415,104 @@ class ConfigFormatV2Tests {
                 .isEmpty();
     }
 
+    // A follow-up's message and what follows its last attempt (step 3.6b)
+
+    @Test
+    void aFollowUpsMessageHasAStepMessagesShapeAndItsTemplateIsLookedUp() {
+        String at = "$.stages[0].timers[0].message";
+        assertThat(problems(following("'message': {'text': 'Test nudge'}"))).isEmpty();
+        assertThat(problems(following(
+                        "'message': {'template': {'name': 'test_thanks', 'language': 'en', 'values': ['Test']}}")))
+                .isEmpty();
+        assertThat(problems(following("'message': {}"))).containsExactly(at + ".text field_required");
+        assertThat(problems(following("'message': 'Test nudge'"))).containsExactly(at + " type_invalid");
+        assertThat(problems(following("'message': {'template': {'name': 'other', 'language': 'en'}}")))
+                .containsExactly(at + ".template message_template_unknown");
+
+        WorkflowGraph.FollowUp read = WorkflowGraph.parse(following("'message': {'text': 'Test nudge'}"))
+                .graph()
+                .followUp("new")
+                .orElseThrow();
+        assertThat(read.message()).isEqualTo(new ClientMessages.Message("Test nudge", null));
+        assertThat(read.afterLast()).isEqualTo("none");
+        assertThat(read.hasFinalFiring()).isFalse();
+    }
+
+    @Test
+    void whatFollowsTheLastAttemptHasItsHoursExactlyWhenItMovesTheLeadLaterThanTheLastAttempt() {
+        String at = "$.stages[0].timers[0]";
+        assertThat(problems(following("'after_last': 'none'"))).isEmpty();
+        assertThat(problems(following("'after_last': 'lost', 'after_last_hours': 48")))
+                .isEmpty();
+        assertThat(problems(following("'after_last': 'needs_human', 'after_last_hours': 25")))
+                .isEmpty();
+
+        assertThat(problems(following("'after_last': 'lost'")))
+                .containsExactly(at + ".after_last_hours field_required");
+        assertThat(problems(following("'after_last_hours': 48")))
+                .as("none, the default, takes no hours")
+                .containsExactly(at + ".after_last_hours value_invalid");
+        assertThat(problems(following("'after_last': 'none', 'after_last_hours': 48")))
+                .containsExactly(at + ".after_last_hours value_invalid");
+        assertThat(problems(following("'after_last': 'lost', 'after_last_hours': 24")))
+                .as("no later than the last attempt")
+                .containsExactly(at + ".after_last_hours value_invalid");
+        assertThat(problems(following(
+                        "'after_hours': [4, 24], 'max_attempts': 1",
+                        "'after_last': 'lost', 'after_last_hours': 6",
+                        true)))
+                .as("the last attempt is the first here")
+                .isEmpty();
+        assertThat(problems(following("'after_last': 'later'"))).containsExactly(at + ".after_last value_invalid");
+        assertThat(problems(following("'after_last': 'lost', 'after_last_hours': 'two days'")))
+                .containsExactly(at + ".after_last_hours type_invalid");
+        assertThat(problems(following(
+                        "'after_hours': [4, 24], 'max_attempts': 2",
+                        "'after_last': 'lost', 'after_last_hours': 48",
+                        false)))
+                .as("lost needs the config's lost stage")
+                .containsExactly(at + ".after_last stage_unknown");
+
+        WorkflowGraph.FollowUp read = WorkflowGraph.parse(
+                        following("'after_last': 'needs_human', 'after_last_hours': 48"))
+                .graph()
+                .followUp("new")
+                .orElseThrow();
+        assertThat(read.afterLast()).isEqualTo("needs_human");
+        assertThat(read.afterLastHours()).isEqualTo(48);
+        assertThat(read.hasFinalFiring()).isTrue();
+    }
+
+    @Test
+    void formatV1HasNoneOfAFollowUpsNewMembers() {
+        assertThat(
+                        problems(
+                                json(
+                                        "{'schema_version': 1, 'stages': [{'key': 'new', 'name': 'New', 'timers': [{'type':"
+                                                + " 'follow_up', 'after_hours': [4, 24], 'max_attempts': 2, 'message': {'text': 'Test'},"
+                                                + " 'after_last': 'lost', 'after_last_hours': 48}]}, {'key': 'needs_human'}, {'key': 'lost'}]}")))
+                .containsExactlyInAnyOrder(
+                        "$.stages[0].timers[0].message field_unknown",
+                        "$.stages[0].timers[0].after_last field_unknown",
+                        "$.stages[0].timers[0].after_last_hours field_unknown");
+    }
+
+    @Test
+    void formatV2sQuietHoursAreANoticeThatRefusesNothing() {
+        String withQuietHours = v2With(
+                "{'key': 'new', 'name': 'New'}, {'key': 'needs_human'}",
+                "'quiet_hours': {'start': '21:00', 'end': '09:00'}");
+        assertThat(problems(withQuietHours)).isEmpty();
+        assertThat(ConfigValidator.notices(ConfigJson.stored(withQuietHours)))
+                .containsExactly(new ConfigNotice("$.quiet_hours", "quiet_hours_ignored"));
+        assertThat(ConfigValidator.notices(ConfigJson.stored(json(
+                        "{'schema_version': 1, 'quiet_hours': {'start': '21:00', 'end': '09:00'}, 'stages': []}"))))
+                .as("format v1, the default template's revision 1 included, reports none")
+                .isEmpty();
+        assertThat(ConfigValidator.notices(ConfigJson.stored(v2("{'key': 'new', 'name': 'New'}"))))
+                .isEmpty();
+    }
+
     @Test
     void everyStepTypeHasItsActionNames() {
         assertThat(ConfigFormatV2.STEP_ACTIONS).containsOnlyKeys(ConfigFormatV1.STEPS.keySet());
@@ -483,6 +582,16 @@ class ConfigFormatV2Tests {
     private static String v2Exit(String members) {
         return v2("{'key': 'new', 'name': 'New', 'exits': [{'to': 'needs_human', " + members + "}]},"
                 + " {'key': 'needs_human'}");
+    }
+
+    /** The smallest v2 config with a lost stage, whose new follows up 4 h and 24 h after with these members too. */
+    private static String following(String members) {
+        return following("'after_hours': [4, 24], 'max_attempts': 2", members, true);
+    }
+
+    private static String following(String timing, String members, boolean lost) {
+        return v2("{'key': 'new', 'name': 'New', 'timers': [{'type': 'follow_up', " + timing + ", " + members + "}]},"
+                + " {'key': 'needs_human'}" + (lost ? ", {'key': 'lost'}" : ""));
     }
 
     /** The smallest v2 config, with a close step in new whose message is this. */

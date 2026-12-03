@@ -4,6 +4,10 @@ import com.northstar.jobs.Jobs;
 import com.northstar.tenancy.QuietHours;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.tenancy.TenantSettings;
+import com.northstar.workflow.ActionMode;
+import com.northstar.workflow.ClientMessages;
+import com.northstar.workflow.EngineMoves;
+import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.OutboundCancellation;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,15 +21,21 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * A lead's timers (step 3.6a, workflow-spec.md section 8), as the engine schedules, cancels and acts on them, inside its
- * transaction for the lead, as the system actor, after the lead in the lock order.
+ * A lead's timers (steps 3.6a and 3.6b, workflow-spec.md section 8), as the engine schedules, cancels and acts on them,
+ * inside its transaction for the lead, as the system actor, after the lead in the lock order.
  *
  * <p>A stage's follow-up starts when the lead enters the stage (the first time the engine runs that stage entry with
  * automation running) and starts again after each message the client sends while the lead stays there; attempt n fires
  * {@code after_hours[n]} hours after that start, moved past the business's quiet hours in its timezone (P22). Each is a
  * {@code timers} row, keyed so it is scheduled once (P1), and a JobRunr job ({@link FireTimer}) created after the
- * commit. An attempt sends the follow-up's own message: format v1 has none, so nothing is sent and the attempt is done
- * as {@value #MESSAGE_MISSING}, on the timeline. Logs carry IDs, types and codes only.
+ * commit.
+ *
+ * <p>An attempt sends the follow-up's own message (format v2) through {@link ClientMessages}, for the lead, keyed
+ * {@code timer:<timer>}, text or template by the window then. With none (format v1 has none) nothing is sent, as
+ * {@value #MESSAGE_MISSING}; a send that cannot be queued is done with the port's reason. After the last attempt, a
+ * follow-up whose {@code after_last} is {@code lost} or {@code needs_human} schedules a final firing (attempt
+ * {@code max_attempts + 1}) {@code after_last_hours} after its start, which sends nothing and moves the lead with the
+ * reason {@code client_unresponsive}, unless an exit moved it first. Logs carry IDs, types and codes only.
  */
 @Component
 class StageTimers {
@@ -34,7 +44,7 @@ class StageTimers {
 
     static final String FOLLOW_UP = ConfigFormatV1.FOLLOW_UP;
 
-    /** The timer types that message the client, which an opt-out and a take over cancel. */
+    /** The timer types that message the client, which an opt-out and a take over cancel (a final firing included). */
     static final List<String> CLIENT_FACING = List.of(FOLLOW_UP);
 
     /** Why a timer was cancelled, or done without a send: fixed codes. */
@@ -47,17 +57,32 @@ class StageTimers {
     static final String STALE_ENTRY = "stale_entry";
     static final String MESSAGE_MISSING = "message_missing";
 
+    /** A follow-up attempt's send's key: one send per timer (P1). */
+    static final String SEND_KEY_PREFIX = "timer:";
+
     /** What a follow-up's key names as its start: the stage entry's own sequence, or a client message's event. */
     private static final String ENTRY = "entry";
 
     private final TimerRows rows;
     private final TenantSettings settings;
     private final Jobs jobs;
+    private final ClientMessages clients;
+    private final EngineMoves moves;
+    private final LeadActionCancellation cancellation;
 
-    StageTimers(TimerRows rows, TenantSettings settings, Jobs jobs) {
+    StageTimers(
+            TimerRows rows,
+            TenantSettings settings,
+            Jobs jobs,
+            ClientMessages clients,
+            EngineMoves moves,
+            LeadActionCancellation cancellation) {
         this.rows = rows;
         this.settings = settings;
         this.jobs = jobs;
+        this.clients = clients;
+        this.moves = moves;
+        this.cancellation = cancellation;
     }
 
     /**
@@ -69,7 +94,7 @@ class StageTimers {
         if (entry == null) return;
         Optional<WorkflowGraph.FollowUp> followUp = graph.followUp(lead.stage());
         if (followUp.isEmpty() || rows.hasTypeInEntry(entry, FOLLOW_UP)) return;
-        schedule(leadId, entry, keyBase(entry, ENTRY), 1, start, followUp.get());
+        schedule(leadId, entry, keyBase(entry, ENTRY), 1, start, followUp.get().hoursOf(1));
     }
 
     /** Starts the stage entry's follow-up again from a client's message, which cancelled the one before. */
@@ -79,7 +104,13 @@ class StageTimers {
         if (entry == null) return;
         Optional<WorkflowGraph.FollowUp> followUp = graph.followUp(lead.stage());
         if (followUp.isEmpty()) return;
-        schedule(leadId, entry, keyBase(entry, messageEventId.toString()), 1, start, followUp.get());
+        schedule(
+                leadId,
+                entry,
+                keyBase(entry, messageEventId.toString()),
+                1,
+                start,
+                followUp.get().hoursOf(1));
     }
 
     /** A stage change: cancels the lead's timers of every stage entry but its current one. */
@@ -87,9 +118,12 @@ class StageTimers {
         logCancelled(leadId, STAGE_CHANGED, rows.cancelOutsideEntry(leadId, currentEntry, STAGE_CHANGED));
     }
 
-    /** A message from the client: cancels the lead's follow-ups. */
+    /** A message from the client: cancels the lead's follow-ups, then their sends not yet sent (step 3.6b). */
     void cancelFollowUps(UUID leadId) {
         logCancelled(leadId, CLIENT_REPLIED, rows.cancelOfTypes(leadId, List.of(FOLLOW_UP), CLIENT_REPLIED));
+        int sends = cancellation.cancelTimerSends(leadId, CLIENT_REPLIED);
+        if (sends > 0)
+            log.info("timer.sends_cancelled lead_id={} reason={} cancelled={}", leadId, CLIENT_REPLIED, sends);
     }
 
     /** An opt-out or a take over: cancels the lead's timers that message the client. */
@@ -102,10 +136,48 @@ class StageTimers {
         if (rows.cancel(timerId, reason)) logCancelled(leadId, reason, 1);
     }
 
+    /** Whether this timer is a follow-up's final firing in the lead's version (step 3.6b). */
+    static boolean isFinalFiring(TimerRows.Timer timer, String stage, WorkflowGraph graph) {
+        Optional<WorkflowGraph.FollowUp> followUp = graph.followUp(stage);
+        return FOLLOW_UP.equals(timer.type())
+                && followUp.isPresent()
+                && timer.attempt() > followUp.get().maxAttempts();
+    }
+
     /**
-     * Does a fired timer's work for the lead as it now is: when it is still fired and of the lead's current stage
-     * entry. A follow-up attempt sends nothing yet (no message, {@value #MESSAGE_MISSING}), writes its timeline row and
-     * schedules the next attempt, if any.
+     * A follow-up's final firing (step 3.6b), when no exit moved the lead: moves it as {@code after_last} says, with the
+     * reason {@code client_unresponsive}, then closes the timer. Called after the exits, so the lead is locked first.
+     */
+    EngineMoves.Result afterLast(
+            UUID leadId,
+            TimerRows.Timer timer,
+            EngineEventRows.LeadRef lead,
+            WorkflowGraph graph,
+            EngineMoves.Trigger trigger,
+            UUID eventId) {
+        WorkflowGraph.FollowUp followUp = graph.followUp(lead.stage())
+                .orElseThrow(() -> new IllegalStateException("A final firing of a stage with no follow-up"));
+        String reason = MoveReason.CLIENT_UNRESPONSIVE.code();
+        EngineMoves.Result result = switch (followUp.afterLast()) {
+            case "lost" -> moves.toLost(leadId, trigger, reason);
+            case "needs_human" -> moves.toNeedsHuman(leadId, trigger, reason);
+            default -> throw new IllegalStateException("A final firing of a follow-up with none");
+        };
+        rows.lock(timer.id());
+        if (rows.finish(timer.id(), null)) rows.timeline(lead.contactId(), timer, lead.stage(), null, eventId);
+        log.info(
+                "timer.after_last lead_id={} timer_id={} after_last={} result={}",
+                leadId,
+                timer.id(),
+                followUp.afterLast(),
+                result);
+        return result;
+    }
+
+    /**
+     * Does a fired attempt's work for the lead as it now is, when the timer is still fired and of the lead's current
+     * stage entry: sends the follow-up's message (or nothing, with the reason), writes its timeline row, and schedules
+     * the next attempt, or the final firing after the last one.
      */
     void fired(UUID leadId, UUID timerId, EngineEventRows.LeadRef lead, WorkflowGraph graph, UUID eventId) {
         TimerRows.Timer timer =
@@ -116,26 +188,67 @@ class StageTimers {
             return;
         }
         if (!FOLLOW_UP.equals(timer.type())) throw new IllegalStateException("A timer type with no work");
-        rows.finish(timerId, MESSAGE_MISSING);
-        rows.timeline(lead.contactId(), timer, lead.stage(), MESSAGE_MISSING, eventId);
+        WorkflowGraph.FollowUp followUp = graph.followUp(lead.stage()).orElse(null);
+        if (followUp == null || timer.attempt() > followUp.maxAttempts()) {
+            // A final firing an exit did not leave in place, or a stage whose follow-up is gone: nothing to do.
+            if (rows.finish(timerId, null)) rows.timeline(lead.contactId(), timer, lead.stage(), null, eventId);
+            return;
+        }
+        String reason = send(leadId, timer, lead, graph, followUp.message());
+        rows.finish(timerId, reason);
+        rows.timeline(lead.contactId(), timer, lead.stage(), reason, eventId);
         log.info(
-                "timer.done lead_id={} timer_id={} type={} attempt={} reason={}",
+                "timer.done lead_id={} timer_id={} type={} attempt={}{}",
                 leadId,
                 timerId,
                 timer.type(),
                 timer.attempt(),
-                MESSAGE_MISSING);
-        Optional<WorkflowGraph.FollowUp> followUp = graph.followUp(lead.stage());
-        if (followUp.isPresent() && timer.attempt() < followUp.get().maxAttempts()) {
-            String base = timer.key().substring(0, timer.key().lastIndexOf(':'));
-            schedule(leadId, timer.stageEntryId(), base, timer.attempt() + 1, timer.startedAt(), followUp.get());
+                reason == null ? "" : " reason=" + reason);
+        String base = timer.key().substring(0, timer.key().lastIndexOf(':'));
+        if (timer.attempt() < followUp.maxAttempts()) {
+            int next = timer.attempt() + 1;
+            schedule(leadId, timer.stageEntryId(), base, next, timer.startedAt(), followUp.hoursOf(next));
+        } else if (followUp.hasFinalFiring()) {
+            schedule(
+                    leadId,
+                    timer.stageEntryId(),
+                    base,
+                    timer.attempt() + 1,
+                    timer.startedAt(),
+                    followUp.afterLastHours());
         }
     }
 
-    /** Schedules a follow-up's attempt: due its hours after the start, fired at the next time outside quiet hours. */
-    private void schedule(
-            UUID leadId, UUID entry, String keyBase, int attempt, Instant start, WorkflowGraph.FollowUp followUp) {
-        Instant due = start.plus(Duration.ofHours(followUp.hoursOf(attempt)));
+    /** Queues the attempt's message for the lead; returns why nothing was queued, or null. */
+    private String send(
+            UUID leadId,
+            TimerRows.Timer timer,
+            EngineEventRows.LeadRef lead,
+            WorkflowGraph graph,
+            ClientMessages.Message message) {
+        if (message == null) return MESSAGE_MISSING;
+        if (lead.conversationId() == null) return StepRunner.NO_CONVERSATION;
+        ClientMessages.Result result = clients.queue(
+                new ClientMessages.Send(
+                        leadId,
+                        lead.conversationId(),
+                        timer.stageEntryId(),
+                        null,
+                        SEND_KEY_PREFIX + timer.id(),
+                        graph.approvalMode() ? ActionMode.APPROVAL : ActionMode.AUTOMATIC,
+                        graph.approval(lead.stage()),
+                        timer.id()),
+                message,
+                ClientMessages.Choice.BY_WINDOW);
+        return switch (result) {
+            case ClientMessages.Refused refused -> refused.code();
+            case ClientMessages.Queued queued -> null;
+        };
+    }
+
+    /** Schedules a follow-up's firing: due its hours after the start, fired at the next time outside quiet hours. */
+    private void schedule(UUID leadId, UUID entry, String keyBase, int attempt, Instant start, int hours) {
+        Instant due = start.plus(Duration.ofHours(hours));
         QuietHours quiet = settings.quietHours();
         ZoneId zone = settings.timezone();
         Instant fire = quiet.nextAllowed(due, zone);

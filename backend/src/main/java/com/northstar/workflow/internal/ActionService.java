@@ -104,6 +104,7 @@ class ActionService implements Actions {
                     request.step() == null ? null : (short) request.step().index(),
                     request.step() == null ? null : request.step().action(),
                     request.step() == null ? null : request.step().replaces(),
+                    request.timerId(),
                     request.recipientContactId(),
                     optedOut ? OutboundCancellation.CONTACT_OPTED_OUT : null);
             Action action =
