@@ -30,18 +30,25 @@ class TimerRows {
     static final String CANCELLED = "cancelled";
 
     private static final String COLUMNS = """
-            id, lead_id, stage_entry_id, type, timer_key, attempt, started_at, due_at, fire_at, job_id, status""";
+            id, lead_id, stage_entry_id, type, timer_key, attempt, step_index, step_action, started_at, due_at, fire_at,
+            job_id, status, reason""";
 
     private static final String INSERT = """
             insert into northstar.timers
-              (id, tenant_id, lead_id, stage_entry_id, type, timer_key, attempt, started_at, due_at, fire_at, job_id)
-            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              (id, tenant_id, lead_id, stage_entry_id, type, timer_key, attempt, step_index, step_action, started_at,
+               due_at, fire_at, job_id)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             on conflict on constraint timers_key do nothing""";
 
     private static final String BY_KEY =
             "select " + COLUMNS + " from northstar.timers where tenant_id = ? and timer_key = ?";
 
     private static final String FIND = "select " + COLUMNS + " from northstar.timers where tenant_id = ? and id = ?";
+
+    // A step's timer (timers_stage_entry_step); at most one, as its key is the step's.
+    private static final String OF_STEP = "select " + COLUMNS
+            + " from northstar.timers where tenant_id = ? and stage_entry_id = ? and step_index = ?"
+            + " order by created_at, id limit 1";
 
     private static final String LOCK =
             "select " + COLUMNS + " from northstar.timers where tenant_id = ? and id = ? for update";
@@ -89,7 +96,7 @@ class TimerRows {
               (tenant_id, lead_id, contact_id, type, actor_type, summary, data, ref_table, ref_id, occurred_at)
             values (?, ?, ?, 'timer', 'system', 'fired', cast(? as jsonb), 'events', ?, clock_timestamp())""";
 
-    /** A timer as stored. */
+    /** A timer as stored; stepIndex and stepAction only on a step's timer (step 3.6c), reason only when it has one. */
     record Timer(
             UUID id,
             UUID leadId,
@@ -97,13 +104,25 @@ class TimerRows {
             String type,
             String key,
             int attempt,
+            Integer stepIndex,
+            String stepAction,
             Instant startedAt,
             Instant dueAt,
             Instant fireAt,
             UUID jobId,
-            String status) {}
+            String status,
+            String reason) {
 
-    /** A timer to schedule: everything but its status, which starts as scheduled. */
+        /** Whether it is a step's timer (step 3.6c), whose firing queues its step's send. */
+        boolean isStepTimer() {
+            return stepIndex != null;
+        }
+    }
+
+    /**
+     * A timer to schedule: everything but its status, which starts as scheduled. stepIndex and stepAction are a step's
+     * timer's (step 3.6c), both null on a follow-up's.
+     */
     record NewTimer(
             UUID id,
             UUID leadId,
@@ -111,6 +130,8 @@ class TimerRows {
             String type,
             String key,
             int attempt,
+            Integer stepIndex,
+            String stepAction,
             Instant startedAt,
             Instant dueAt,
             Instant fireAt,
@@ -126,6 +147,9 @@ class TimerRows {
             Objects.requireNonNull(dueAt, "dueAt");
             Objects.requireNonNull(fireAt, "fireAt");
             Objects.requireNonNull(jobId, "jobId");
+            if ((stepIndex == null) != (stepAction == null)) {
+                throw new IllegalArgumentException("A step's timer names its step index and action together");
+            }
         }
     }
 
@@ -147,6 +171,8 @@ class TimerRows {
                         .param(timer.type())
                         .param(timer.key())
                         .param(timer.attempt())
+                        .param(timer.stepIndex())
+                        .param(timer.stepAction())
                         .param(utc(timer.startedAt()))
                         .param(utc(timer.dueAt()))
                         .param(utc(timer.fireAt()))
@@ -159,6 +185,16 @@ class TimerRows {
         return jdbc.sql(BY_KEY)
                 .param(tenant())
                 .param(key)
+                .query(TimerRows::timer)
+                .optional();
+    }
+
+    /** The step's timer in this stage entry (step 3.6c), as it is, unlocked. */
+    Optional<Timer> ofStep(UUID stageEntryId, int stepIndex) {
+        return jdbc.sql(OF_STEP)
+                .param(tenant())
+                .param(Objects.requireNonNull(stageEntryId, "stageEntryId"))
+                .param(stepIndex)
                 .query(TimerRows::timer)
                 .optional();
     }
@@ -256,6 +292,7 @@ class TimerRows {
         data.put("attempt", timer.attempt());
         data.put("stage", stage);
         data.put("stage_entry_id", timer.stageEntryId().toString());
+        if (timer.isStepTimer()) data.put("step_index", timer.stepIndex());
         if (reason != null) data.put("reason", reason);
         jdbc.sql(INSERT_TIMELINE_ROW)
                 .param(tenant())
@@ -274,11 +311,14 @@ class TimerRows {
                 row.getString("type"),
                 row.getString("timer_key"),
                 row.getInt("attempt"),
+                row.getObject("step_index", Integer.class),
+                row.getString("step_action"),
                 row.getObject("started_at", OffsetDateTime.class).toInstant(),
                 row.getObject("due_at", OffsetDateTime.class).toInstant(),
                 row.getObject("fire_at", OffsetDateTime.class).toInstant(),
                 row.getObject("job_id", UUID.class),
-                row.getString("status"));
+                row.getString("status"),
+                row.getString("reason"));
     }
 
     private static OffsetDateTime utc(Instant instant) {

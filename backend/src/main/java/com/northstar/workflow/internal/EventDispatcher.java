@@ -32,7 +32,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Then, for the lead as it now is: the side stages' effects of a move ({@link StageEffects}); while automation runs,
  * an exit waiting for an action already succeeded in the current stage entry (so a result that could not move the lead
  * when it came, while it was paused or away in Needs Human, still does); and the stage entry's steps
- * ({@link StepRunner}).
+ * ({@link StepRunner}), with a fired step's timer's send queued first (step 3.6c).
  */
 @Component
 class EventDispatcher {
@@ -183,9 +183,17 @@ class EventDispatcher {
         }
         if (paused(now)) return;
         if (EngineEventsService.TIMER_FIRED.equals(event.type()) && actsOnTimer(outcome)) {
-            timers.fired(leadId, timerId(payload), now, graph.get(), event.id());
+            UUID timerId = timerId(payload);
+            TimerRows.Timer timer =
+                    timerRows.find(timerId).orElseThrow(() -> new IllegalStateException("A fired timer is gone"));
+            // A step's timer queues its step's send (step 3.6c); a follow-up's does its own work.
+            if (timer.isStepTimer()) {
+                runner.fired(leadId, timerId, now, graph.get(), event.id());
+            } else {
+                timers.fired(leadId, timerId, now, graph.get(), event.id());
+            }
         }
-        runner.drive(leadId, now, graph.get());
+        runner.drive(leadId, now, graph.get(), event.receivedAt());
         startTimers(leadId, event, before, now, graph.get());
     }
 

@@ -30,12 +30,13 @@ import org.springframework.web.context.request.RequestContextHolder;
 
 /**
  * Every step type of workflow-spec.md section 5 through the engine's event processor (step 3.5c), with a fake executor
- * for each ({@link FakeStepExecutors}; {@code close}'s wraps the app's real one), against Postgres with RLS on: each
- * type's every action created for the lead with its key, stage entry and recipient, and each one moving the lead along
- * an exit waiting for it (P1: the event processed twice creates each once); a step with no actions of its own finishing
- * at once; a failed action stopping the run; a stage's approval, then the review, the run and the exit; a step's own
- * message queued for its lead, or stopping the step as {@code message_missing}; an executor that throws leaving
- * nothing behind, its event tried again; and close's fake running the real executor unless a test plans otherwise.
+ * for each ({@link FakeStepExecutors}; {@code close}'s and {@code review_request}'s wrap the app's real ones), against
+ * Postgres with RLS on: each type's every action created for the lead with its key, stage entry and recipient, and each
+ * one moving the lead along an exit waiting for it (P1: the event processed twice creates each once); a step with no
+ * actions of its own finishing at once; a failed action stopping the run; a stage's approval, then the review, the run
+ * and the exit; a step's own message queued for its lead, or stopping the step as {@code message_missing}; an executor
+ * that throws leaving nothing behind, its event tried again; and close's fake running the real executor unless a test
+ * plans otherwise.
  */
 @SpringBootTest
 @Import({TestcontainersConfiguration.class, FakeStepExecutors.class})
@@ -84,13 +85,15 @@ class EngineStepTypesTests {
     }
 
     @Test
-    void everyStepTypeHasOneExecutorHereAFakeWrappingTheRealOneForClose() {
+    void everyStepTypeHasOneExecutorHereAFakeWrappingTheRealOneForCloseAndTheReviewRequest() {
         for (String type : ConfigFormatV1.STEPS.keySet()) {
             StepExecutor executor = executors.get(type).orElseThrow();
             assertThat(executor).as(type).isInstanceOf(FakeStepExecutors.Fake.class);
             StepExecutor real = ((FakeStepExecutors.Fake) executor).real();
             if ("close".equals(type)) {
                 assertThat(real).isInstanceOf(CloseStep.class);
+            } else if ("review_request".equals(type)) {
+                assertThat(real).isInstanceOf(ReviewRequestStep.class);
             } else {
                 assertThat(real).as("%s is not built yet", type).isNull();
             }

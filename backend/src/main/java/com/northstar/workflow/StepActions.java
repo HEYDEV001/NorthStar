@@ -1,5 +1,6 @@
 package com.northstar.workflow;
 
+import java.time.Duration;
 import java.util.Optional;
 
 /**
@@ -30,4 +31,18 @@ public interface StepActions {
      * @throws IllegalArgumentException if the name is not one of the step type's action names
      */
     Optional<ActionView> send(String name);
+
+    /**
+     * Queues the step's own {@code message} under this action name once a delay is over (step 3.6c, workflow-spec.md
+     * sections 5 and 8): schedules a timer of the step's type for the step, keyed as the step's send, due {@code delay}
+     * after the step started (the received time of the event the engine was processing) and moved past the business's
+     * quiet hours. When it fires the engine queues the message as {@link #send} would, choosing by the window then, and
+     * the step waits for the timer and then for its send; it stops as {@code timer_cancelled} if the timer is cancelled.
+     * A step with no message schedules nothing and stops as {@code message_missing} once the executor returns. Calling
+     * it again schedules nothing more (P1).
+     *
+     * @throws IllegalArgumentException if the name is not one of the step type's action names, the step type has no
+     *     timer, or the delay is negative
+     */
+    void sendAfter(String name, Duration delay);
 }

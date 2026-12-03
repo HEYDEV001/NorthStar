@@ -94,7 +94,7 @@ final class ConfigFormatV2 {
             "staff.action",
             Map.of("action", Set.of("approve", "reject", "mark_started", "mark_done", "reassign", "cancel")),
             "timer.fired",
-            Map.of("timer", Set.of("follow_up")),
+            Map.of("timer", Set.of("follow_up", "review_request")),
             "message.received",
             Map.of(
                     "message_type",

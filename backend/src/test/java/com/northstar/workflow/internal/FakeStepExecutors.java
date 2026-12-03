@@ -15,18 +15,18 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 
 /**
- * Test-only step executors (steps 3.5a and 3.5c): one for every step type of workflow-spec.md section 5, imported by
- * the classes that use them, so every other test context keeps the app's own executors ({@code close}'s, and every
- * other type not built). A test plans what a type's steps do for one lead ({@link FakeSteps#plan}), in order: create
+ * Test-only step executors (steps 3.5a, 3.5c and 3.6c): one for every step type of workflow-spec.md section 5,
+ * imported by the classes that use them, so every other test context keeps the app's own executors ({@code close}'s and
+ * {@code review_request}'s, and every other type not built). A test plans what a type's steps do for one lead ({@link FakeSteps#plan}), in order: create
  * one of the type's actions ({@link Create}: an internal {@value FakeActionHandlers#TYPE}, or a
  * {@value FakeActionHandlers#CONTACT_TYPE} to the client, both answered by the fake provider), queue the step's own
  * message ({@link Send}), run the type's real executor ({@link Real}) or throw as a bug would ({@link Throw}).
- * Unplanned, schedule creates {@code hold_slot}, quote {@code send_quote} to the client, close runs its real executor
- * and every other type creates nothing. Every run is recorded.
+ * Unplanned, schedule creates {@code hold_slot}, quote {@code send_quote} to the client, close and review_request run
+ * their real executors and every other type creates nothing. Every run is recorded.
  *
- * <p>A type the app has a real executor for ({@code close}, since step 3.5c) has no fake bean here: a post-processor
- * wraps the real executor in its type's fake, so each type still has exactly one executor. When a later step builds a
- * type's executor, remove that type's bean here.
+ * <p>A type the app has a real executor for ({@code close} since step 3.5c, {@code review_request} since 3.6c) has no
+ * fake bean here: a post-processor wraps the real executor in its type's fake, so each type still has exactly one
+ * executor. When a later step builds a type's executor, remove that type's bean here.
  */
 @TestConfiguration(proxyBeanMethods = false)
 class FakeStepExecutors {
@@ -50,7 +50,8 @@ class FakeStepExecutors {
     private static final Map<String, List<Does>> UNPLANNED = Map.of(
             "schedule", List.of(new Create("hold_slot", FakeActionHandlers.TYPE, false)),
             "quote", List.of(new Create("send_quote", FakeActionHandlers.CONTACT_TYPE, true)),
-            "close", List.of(new Real()));
+            "close", List.of(new Real()),
+            "review_request", List.of(new Real()));
 
     /** The runs the fakes saw, and what each lead's steps do. */
     static final class FakeSteps {
@@ -195,11 +196,6 @@ class FakeStepExecutors {
     @Bean
     StepExecutor fakeDeliveryStep(FakeSteps steps) {
         return fake("delivery", steps);
-    }
-
-    @Bean
-    StepExecutor fakeReviewRequestStep(FakeSteps steps) {
-        return fake("review_request", steps);
     }
 
     private static StepExecutor fake(String stepType, FakeSteps steps) {

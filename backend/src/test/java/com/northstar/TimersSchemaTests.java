@@ -16,7 +16,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * scheduled once per key, for its own tenant's lead, fires no earlier than it is due, says why when cancelled and has
  * its fire time exactly when fired or done; app_user writes only its lifecycle columns; the timeline takes timer rows and events the
  * timer_cancelled outcome; a business's quiet hours are null or two different HH:MM times; an action names its own
- * tenant's timer, only with its lead, written once (step 3.6b).
+ * tenant's timer, only with its lead, written once (step 3.6b); a step's timer names its step and action together, a
+ * follow-up neither, and has one attempt (step 3.6c).
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -101,6 +102,32 @@ class TimersSchemaTests {
     }
 
     @Test
+    void aStepsTimerNamesItsStepAndActionTogetherAndAFollowUpNamesNeither() {
+        UUID tenant = data.tenant();
+        UUID lead = data.lead(tenant, data.workflowVersion(tenant), data.contact(tenant), null, null);
+
+        step(tenant, lead, "review_request", 1, "0", "'send_review_request'");
+
+        for (String[] refused : List.of(
+                new String[] {"review_request", "1", "null", "null"},
+                new String[] {"review_request", "1", "0", "null"},
+                new String[] {"review_request", "1", "10", "'send_review_request'"},
+                new String[] {"review_request", "1", "0", "'Send Review'"},
+                new String[] {"review_request", "2", "0", "'send_review_request'"},
+                new String[] {"follow_up", "1", "0", "'send_review_request'"})) {
+            assertThatThrownBy(
+                            () -> step(tenant, lead, refused[0], Integer.parseInt(refused[1]), refused[2], refused[3]))
+                    .as(String.join(" ", refused))
+                    .rootCause()
+                    .hasMessageContaining("timers_step_complete");
+        }
+        assertThatThrownBy(() -> step(tenant, lead, "reminder", 1, "0", "'send_review_request'"))
+                .rootCause()
+                .hasMessageContaining("timers_type_check");
+        assertThat(appUserColumns("northstar.timers", "UPDATE")).doesNotContain("step_index", "step_action");
+    }
+
+    @Test
     void appUserWritesOnlyATimersLifecycleColumns() {
         assertThat(appUserColumns("northstar.timers", "INSERT"))
                 .containsExactlyInAnyOrder(
@@ -111,6 +138,8 @@ class TimersSchemaTests {
                         "type",
                         "timer_key",
                         "attempt",
+                        "step_index",
+                        "step_action",
                         "started_at",
                         "due_at",
                         "fire_at",
@@ -184,6 +213,21 @@ class TimersSchemaTests {
                 .param("key", key)
                 .query(UUID.class)
                 .single();
+    }
+
+    private void step(UUID tenant, UUID lead, String type, int attempt, String stepIndex, String stepAction) {
+        admin.sql("""
+                        insert into northstar.timers
+                          (tenant_id, lead_id, stage_entry_id, type, timer_key, attempt, step_index, step_action,
+                           started_at, due_at, fire_at, job_id)
+                        values (:t, :lead, gen_random_uuid(), :type, :key, :attempt, %s, %s, now(), now(), now(),
+                                gen_random_uuid())""".formatted(stepIndex, stepAction))
+                .param("t", tenant)
+                .param("lead", lead)
+                .param("type", type)
+                .param("key", "step:" + UUID.randomUUID())
+                .param("attempt", attempt)
+                .update();
     }
 
     private void action(UUID tenant, UUID lead, UUID timer) {

@@ -19,6 +19,7 @@ import com.northstar.workflow.LeadMoves;
 import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.NewAction;
 import com.northstar.workflow.StepRun;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -251,7 +252,8 @@ class EngineStepRunnerTests {
                 runner.drive(
                         lead,
                         ref,
-                        graphs.forLead(shop.tenant(), shop.version(), lead).orElseThrow());
+                        graphs.forLead(shop.tenant(), shop.version(), lead).orElseThrow(),
+                        Instant.now());
                 return null;
             });
         }
@@ -477,7 +479,7 @@ class EngineStepRunnerTests {
                 new EngineEventRows.LeadRef(UUID.randomUUID(), null, UUID.randomUUID(), "scored", UUID.randomUUID());
         WorkflowGraph graph = WorkflowGraph.parse(CONFIG).graph();
 
-        assertThatThrownBy(() -> runner.drive(UUID.randomUUID(), lead, graph))
+        assertThatThrownBy(() -> runner.drive(UUID.randomUUID(), lead, graph, Instant.now()))
                 .isInstanceOf(MissingTenantContextException.class);
     }
 
