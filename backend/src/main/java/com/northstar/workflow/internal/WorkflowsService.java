@@ -9,6 +9,7 @@ import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ConfigNotice;
 import com.northstar.workflow.ConfigProblem;
 import com.northstar.workflow.MessageTemplateNames;
 import com.northstar.workflow.WorkflowConfigInvalidException;
@@ -204,7 +205,10 @@ class WorkflowsService implements Workflows {
                 .query((row, n) -> new Saved(row.getString("template"), row.getString("draft")))
                 .optional()
                 .orElseThrow(() -> new NotFoundException("workflow", workflowId));
-        return new DraftSaved(ConfigJson.hash(saved.draft()), validate(parsed.document(), saved.template()));
+        return new DraftSaved(
+                ConfigJson.hash(saved.draft()),
+                validate(parsed.document(), saved.template()),
+                ConfigValidator.notices(parsed.document()));
     }
 
     /**
@@ -218,7 +222,10 @@ class WorkflowsService implements Workflows {
         ConfigJson.Parsed parsed = ConfigJson.parse(draft);
         if (!parsed.isStorable()) throw new WorkflowConfigInvalidException(parsed.refused());
         String stored = jdbc.sql(STORED_FORM).param(draft).query(String.class).single();
-        return new DraftSaved(ConfigJson.hash(stored), validate(parsed.document(), template));
+        return new DraftSaved(
+                ConfigJson.hash(stored),
+                validate(parsed.document(), template),
+                ConfigValidator.notices(parsed.document()));
     }
 
     @Override
@@ -228,6 +235,13 @@ class WorkflowsService implements Workflows {
         ConfigJson.Parsed parsed = ConfigJson.parse(draft);
         if (!parsed.isStorable()) return parsed.refused();
         return validate(parsed.document(), template);
+    }
+
+    @Override
+    public List<ConfigNotice> notices(String draft) {
+        TenantScope.require();
+        ConfigJson.Parsed parsed = ConfigJson.parse(draft);
+        return parsed.isStorable() ? ConfigValidator.notices(parsed.document()) : List.of();
     }
 
     /**
@@ -385,7 +399,8 @@ class WorkflowsService implements Workflows {
             row.getInt("version"),
             row.getString("config"),
             row.getObject("published_by", UUID.class),
-            instant(row.getObject("published_at", OffsetDateTime.class)));
+            instant(row.getObject("published_at", OffsetDateTime.class)),
+            ConfigValidator.notices(ConfigJson.stored(row.getString("config"))));
 
     private static Instant instant(OffsetDateTime time) {
         return time == null ? null : time.toInstant();

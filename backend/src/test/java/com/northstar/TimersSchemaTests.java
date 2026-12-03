@@ -15,7 +15,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * The timers migration's rules in the database (step 3.6a, data-model.md sections 3, 6, 10, 12 and 13): a timer is
  * scheduled once per key, for its own tenant's lead, fires no earlier than it is due, says why when cancelled and has
  * its fire time exactly when fired or done; app_user writes only its lifecycle columns; the timeline takes timer rows and events the
- * timer_cancelled outcome; a business's quiet hours are null or two different HH:MM times.
+ * timer_cancelled outcome; a business's quiet hours are null or two different HH:MM times; an action names its own
+ * tenant's timer, only with its lead, written once (step 3.6b).
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -74,6 +75,29 @@ class TimersSchemaTests {
                 .rootCause()
                 .hasMessageContaining("timers_fired_complete");
         update(timer, "status = 'done', reason = 'message_missing'");
+    }
+
+    @Test
+    void anActionNamesItsOwnTenantsTimerOnlyWithItsLeadOnce() {
+        UUID tenant = data.tenant();
+        UUID lead = data.lead(tenant, data.workflowVersion(tenant), data.contact(tenant), null, null);
+        UUID timer = insert(tenant, lead, "key:" + UUID.randomUUID(), "now()", "now()");
+        UUID other = data.tenant();
+        UUID theirLead = data.lead(other, data.workflowVersion(other), data.contact(other), null, null);
+        UUID theirTimer = insert(other, theirLead, "key:" + UUID.randomUUID(), "now()", "now()");
+
+        action(tenant, lead, timer);
+
+        assertThatThrownBy(() -> action(tenant, null, timer))
+                .as("a timer's action names its lead")
+                .rootCause()
+                .hasMessageContaining("actions_timer_lead");
+        assertThatThrownBy(() -> action(tenant, lead, theirTimer))
+                .as("another tenant's timer")
+                .rootCause()
+                .hasMessageContaining("actions_timer_fk");
+        assertThat(appUserColumns("northstar.actions", "INSERT")).contains("timer_id");
+        assertThat(appUserColumns("northstar.actions", "UPDATE")).doesNotContain("timer_id");
     }
 
     @Test
@@ -160,6 +184,18 @@ class TimersSchemaTests {
                 .param("key", key)
                 .query(UUID.class)
                 .single();
+    }
+
+    private void action(UUID tenant, UUID lead, UUID timer) {
+        admin.sql("""
+                        insert into northstar.actions
+                          (tenant_id, lead_id, type, status, idempotency_key, mode, next_attempt_at, timer_id)
+                        values (:t, :lead, 'test.fake', 'pending', :key, 'automatic', now(), :timer)""")
+                .param("t", tenant)
+                .param("lead", lead)
+                .param("key", "timer:" + UUID.randomUUID())
+                .param("timer", timer)
+                .update();
     }
 
     private void update(UUID timer, String set) {

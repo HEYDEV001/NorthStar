@@ -93,7 +93,8 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     lead.leadId(),
                     lead.stageEntryId(),
                     message.recipientContactId(),
-                    lead.step()));
+                    lead.step(),
+                    lead.timerId()));
             log.info(
                     "whatsapp.send.queued message_id={} action_id={} lead_id={} created={} status={}",
                     messageId,

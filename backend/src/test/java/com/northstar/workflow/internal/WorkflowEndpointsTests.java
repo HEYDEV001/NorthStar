@@ -107,10 +107,10 @@ class WorkflowEndpointsTests {
         String draftHash = saved.get("draftHash").stringValue();
         assertThat(draftHash).matches("[0-9a-f]{64}");
         assertThat(saved.get("warnings").isEmpty()).isTrue();
-        assertThat(json(validate(shop.owner().userId(), id, MINIMAL), 200)
-                        .get("problems")
-                        .isEmpty())
-                .isTrue();
+        assertThat(saved.get("notices").isEmpty()).isTrue();
+        JsonNode validated = json(validate(shop.owner().userId(), id, MINIMAL), 200);
+        assertThat(validated.get("problems").isEmpty()).isTrue();
+        assertThat(validated.get("notices").isEmpty()).isTrue();
         JsonNode read = json(
                 call(HttpMethod.GET, "/api/v1/workflows/" + id, shop.owner().userId(), null, null), 200);
         assertThat(read.get("draft")).as("the draft as JSON").isEqualTo(JSON.readTree(MINIMAL));
@@ -127,6 +127,7 @@ class WorkflowEndpointsTests {
         assertThat(version.get("publishedBy").stringValue())
                 .isEqualTo(shop.owner().membershipId().toString());
         assertThat(version.get("config")).isEqualTo(JSON.readTree(TestData.minimalConfig(id, 1)));
+        assertThat(version.get("notices").isEmpty()).isTrue();
         assertThat(json(
                         call(
                                 HttpMethod.GET,
@@ -236,6 +237,38 @@ class WorkflowEndpointsTests {
                 .content(MINIMAL)
                 .exchange();
         assertThat(text).hasStatus(415);
+    }
+
+    @Test
+    void formatV2sQuietHoursAreANoticeOnTheDraftTheValidationAndTheVersionAndNeverARefusal() {
+        Business shop = business();
+        UUID id = workflow(shop);
+        UUID owner = shop.owner().userId();
+        String config = "{\"schema_version\": 2, \"quiet_hours\": {\"start\": \"22:00\", \"end\": \"08:00\"},"
+                + " \"stages\": [{\"key\": \"new\", \"name\": \"New\"}, {\"key\": \"needs_human\"}]}";
+
+        JsonNode saved = json(saveDraft(owner, id, config, key()), 200);
+        assertThat(saved.get("warnings").isEmpty()).isTrue();
+        assertThat(problems(saved.get("notices"))).containsExactly("$.quiet_hours quiet_hours_ignored");
+        JsonNode validated = json(validate(owner, id, config), 200);
+        assertThat(validated.get("problems").isEmpty()).isTrue();
+        assertThat(problems(validated.get("notices"))).containsExactly("$.quiet_hours quiet_hours_ignored");
+        assertThat(validated.get("notices").get(0).get("path").stringValue())
+                .as("a path and a code, never the value")
+                .isEqualTo("$.quiet_hours");
+
+        MvcTestResult published = publish(owner, id, saved.get("draftHash").stringValue(), key());
+
+        assertThat(published).hasStatus(201);
+        assertThat(problems(json(published).get("notices"))).containsExactly("$.quiet_hours quiet_hours_ignored");
+        assertThat(problems(
+                        json(call(HttpMethod.GET, "/api/v1/workflows/" + id + "/versions/1", owner, null, null), 200)
+                                .get("notices")))
+                .as("a version read says it too")
+                .containsExactly("$.quiet_hours quiet_hours_ignored");
+        assertThat(problems(json(validate(owner, id, "not json"), 200).get("notices")))
+                .as("text that is not JSON has none")
+                .isEmpty();
     }
 
     @Test

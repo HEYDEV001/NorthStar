@@ -56,6 +56,16 @@ final class ConfigFormatV2 {
 
     static final Set<String> MESSAGE_STEPS = Set.of("close", "review_request");
 
+    /**
+     * What follows a follow-up's last attempt (step 3.6b, workflow-spec.md sections 8 and 15): nothing, or a final firing
+     * {@code after_last_hours} after its start that moves the lead to Lost or Needs Human.
+     */
+    static final String AFTER_LAST = "after_last";
+
+    static final String AFTER_LAST_HOURS = "after_last_hours";
+
+    static final Set<String> AFTER_LAST_VALUES = Set.of("none", "lost", "needs_human");
+
     /** A text message's longest text, Meta's limit (integration-specs.md section 2). */
     static final int MAX_MESSAGE_TEXT = 4096;
 

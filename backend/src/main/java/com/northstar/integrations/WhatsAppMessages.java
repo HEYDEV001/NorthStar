@@ -44,7 +44,19 @@ public interface WhatsAppMessages {
             ActionMode mode,
             boolean needsReview,
             UUID stageEntryId,
-            NewAction.Step step) {
+            NewAction.Step step,
+            UUID timerId) {
+
+        /** A send no timer queued. */
+        public ForLead(
+                UUID leadId,
+                String idempotencyKey,
+                ActionMode mode,
+                boolean needsReview,
+                UUID stageEntryId,
+                NewAction.Step step) {
+            this(leadId, idempotencyKey, mode, needsReview, stageEntryId, step, null);
+        }
 
         public ForLead {
             Objects.requireNonNull(leadId, "leadId");
@@ -59,7 +71,7 @@ public interface WhatsAppMessages {
     /**
      * Queues a send for a lead in the lead's own conversation (step 3.5b), as the system actor: the message names the
      * lead ({@code messages.lead_id}), so its delivery statuses are recorded on the lead, and the send action carries
-     * the lead, the key, mode, approval, stage entry and step given. The message ID derives from the tenant and the key,
+     * the lead, the key, mode, approval, stage entry, step and timer (step 3.6b) given. The message ID derives from the tenant and the key,
      * so queueing the same key again stores and creates nothing more and returns the first (P1). The window and the
      * template's status are read when the send runs (W33, W34).
      *

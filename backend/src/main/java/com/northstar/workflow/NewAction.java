@@ -9,7 +9,8 @@ import java.util.regex.Pattern;
  * (workflow-spec.md section 9). The idempotency key is unique per tenant; creating the same key again returns the
  * existing action. payloadJson is the drafted content; leadId and stageEntryId may be null. step names the step of the
  * stage entry that created it (step 3.5a: its index and the action's name), only with a lead and a stage entry; null for
- * an action no step created.
+ * an action no step created. timerId (step 3.6b) is the timer whose firing created it (a follow-up attempt's send), only
+ * with a lead; null for most.
  *
  * <p>recipientContactId is the contact the action sends something to: required for a type whose handler's recipient is
  * {@link ActionRecipient#CONTACT}, and refused for any other (step 2.5). An action for a contact who has opted out is
@@ -26,7 +27,8 @@ public record NewAction(
         UUID leadId,
         UUID stageEntryId,
         UUID recipientContactId,
-        Step step) {
+        Step step,
+        UUID timerId) {
 
     private static final Pattern ACTION_NAME = Pattern.compile("[a-z][a-z0-9_]{0,63}");
 
@@ -38,6 +40,31 @@ public record NewAction(
         if (step != null && (leadId == null || stageEntryId == null)) {
             throw new IllegalArgumentException("A step's action names its lead and stage entry");
         }
+        if (timerId != null && leadId == null) throw new IllegalArgumentException("A timer's action names its lead");
+    }
+
+    /** An action no timer created. */
+    public NewAction(
+            String type,
+            String idempotencyKey,
+            ActionMode mode,
+            boolean needsReview,
+            String payloadJson,
+            UUID leadId,
+            UUID stageEntryId,
+            UUID recipientContactId,
+            Step step) {
+        this(
+                type,
+                idempotencyKey,
+                mode,
+                needsReview,
+                payloadJson,
+                leadId,
+                stageEntryId,
+                recipientContactId,
+                step,
+                null);
     }
 
     /** An action no step created. */
@@ -50,7 +77,17 @@ public record NewAction(
             UUID leadId,
             UUID stageEntryId,
             UUID recipientContactId) {
-        this(type, idempotencyKey, mode, needsReview, payloadJson, leadId, stageEntryId, recipientContactId, null);
+        this(
+                type,
+                idempotencyKey,
+                mode,
+                needsReview,
+                payloadJson,
+                leadId,
+                stageEntryId,
+                recipientContactId,
+                null,
+                null);
     }
 
     /**

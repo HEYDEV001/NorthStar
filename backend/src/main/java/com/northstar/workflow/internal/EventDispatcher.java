@@ -100,6 +100,7 @@ class EventDispatcher {
     private EventOutcome route(
             UUID leadId, EngineEventRows.Head event, JsonNode payload, EngineEventRows.LeadRef before) {
         Trigger trigger = trigger(event, payload);
+        TimerRows.Timer fired = null;
         switch (event.type()) {
             case EngineEventsService.OPTOUT_RECEIVED -> {
                 // An opt-out never changes stage (section 3); it already blocks every send to the contact (step 2.5).
@@ -129,11 +130,21 @@ class EventDispatcher {
                         .orElseThrow(() -> new IllegalStateException("A fired timer is gone"));
                 if (!timer.stageEntryId().equals(before.stageEntryId())) return EventOutcome.STALE_ENTRY;
                 if (TimerRows.CANCELLED.equals(timer.status())) return EventOutcome.TIMER_CANCELLED;
+                fired = timer;
             }
             default -> {}
         }
         if (paused(before)) return EventOutcome.AUTOMATION_PAUSED;
-        return EventOutcome.of(moves.followExit(leadId, trigger));
+        EngineMoves.Result exit = moves.followExit(leadId, trigger);
+        if (fired != null && exit != EngineMoves.Result.MOVED && TimerRows.FIRED.equals(fired.status())) {
+            // A follow-up's final firing (step 3.6b) moves the lead when no exit on its event did.
+            Optional<WorkflowGraph> graph =
+                    graphs.forLead(TenantScope.require().tenantId(), before.workflowVersionId(), leadId);
+            if (graph.isPresent() && StageTimers.isFinalFiring(fired, before.stage(), graph.get())) {
+                return EventOutcome.of(timers.afterLast(leadId, fired, before, graph.get(), trigger, event.id()));
+            }
+        }
+        return EventOutcome.of(exit);
     }
 
     private void afterEvent(

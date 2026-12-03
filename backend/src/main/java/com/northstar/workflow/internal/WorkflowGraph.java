@@ -59,15 +59,33 @@ final class WorkflowGraph {
 
     /**
      * A stage's follow-up timer (workflow-spec.md sections 8 and 15, step 3.6a): the hours of each attempt, counted from
-     * its start, and how many attempts it makes (at most as many as there are hours).
+     * its start, and how many attempts it makes (at most as many as there are hours). Since step 3.6b (format v2): the
+     * message each attempt sends (null: none), and what follows the last attempt: {@code none}, {@code lost} or
+     * {@code needs_human}, at {@code afterLastHours} from the start (null with none).
      */
-    record FollowUp(List<Integer> afterHours, int maxAttempts) {
+    record FollowUp(
+            List<Integer> afterHours,
+            int maxAttempts,
+            ClientMessages.Message message,
+            String afterLast,
+            Integer afterLastHours) {
+
+        static final String NONE = "none";
 
         FollowUp {
             afterHours = List.copyOf(afterHours);
             if (maxAttempts < 1 || maxAttempts > afterHours.size()) {
                 throw new IllegalArgumentException("A follow-up makes 1 to as many attempts as it has hours");
             }
+            if (afterLast == null) afterLast = NONE;
+            if (NONE.equals(afterLast) != (afterLastHours == null)) {
+                throw new IllegalArgumentException("A follow-up's final firing has its hours, and only then");
+            }
+        }
+
+        /** Whether a final firing follows the last attempt (step 3.6b). */
+        boolean hasFinalFiring() {
+            return !NONE.equals(afterLast);
         }
 
         /** The hours of this attempt (1-based) after the start. */
@@ -225,7 +243,23 @@ final class WorkflowGraph {
                 afterHours.add(previous);
             }
             if (attempts.intValue() < 1 || attempts.intValue() > afterHours.size()) return null;
-            found = new FollowUp(afterHours, attempts.intValue());
+            JsonNode afterLast = timer.get("after_last");
+            JsonNode afterLastHours = timer.get("after_last_hours");
+            if (afterLast != null && !afterLast.isString()) return null;
+            if (afterLastHours != null && !afterLastHours.isInt()) return null;
+            String then = afterLast == null ? FollowUp.NONE : afterLast.stringValue();
+            if (!ConfigFormatV2.AFTER_LAST_VALUES.contains(then)
+                    || FollowUp.NONE.equals(then) != (afterLastHours == null)
+                    || (afterLastHours != null
+                            && afterLastHours.intValue() <= afterHours.get(attempts.intValue() - 1))) {
+                return null;
+            }
+            found = new FollowUp(
+                    afterHours,
+                    attempts.intValue(),
+                    message(timer),
+                    then,
+                    afterLastHours == null ? null : afterLastHours.intValue());
         }
         return Optional.ofNullable(found);
     }

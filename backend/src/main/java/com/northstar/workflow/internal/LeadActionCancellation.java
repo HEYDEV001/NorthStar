@@ -31,6 +31,14 @@ class LeadActionCancellation {
               and status in ('pending', 'needs_review', 'paused')
             returning id, type, payload::text""";
 
+    // A follow-up's sends not yet sent (actions_open_by_timer), which a client's reply cancels (step 3.6b).
+    private static final String CANCEL_TIMER_SENDS = """
+            update northstar.actions
+            set status = 'cancelled', cancel_reason = ?, next_attempt_at = null
+            where tenant_id = ? and lead_id = ? and timer_id is not null
+              and status in ('pending', 'needs_review', 'paused')
+            returning id, type, payload::text""";
+
     private final JdbcClient jdbc;
     private final ActionHandlers handlers;
 
@@ -43,17 +51,28 @@ class LeadActionCancellation {
 
     /** Cancels the lead's client-facing actions that have not run yet; returns how many. */
     int cancelForClosedLead(UUID leadId) {
+        return cancel(CANCEL, leadId, LEAD_CLOSED);
+    }
+
+    /**
+     * Cancels the lead's follow-up sends that have not run yet (step 3.6b, workflow-spec.md section 8), with this reason;
+     * returns how many. Each is reported to its handler as {@link #cancelForClosedLead}'s are.
+     */
+    int cancelTimerSends(UUID leadId, String reason) {
+        return cancel(CANCEL_TIMER_SENDS, leadId, Objects.requireNonNull(reason, "reason"));
+    }
+
+    private int cancel(String sql, UUID leadId, String reason) {
         Objects.requireNonNull(leadId, "leadId");
-        List<Cancelled> cancelled = jdbc.sql(CANCEL)
-                .param(LEAD_CLOSED)
+        List<Cancelled> cancelled = jdbc.sql(sql)
+                .param(reason)
                 .param(TenantScope.require().tenantId())
                 .param(leadId)
                 .query((row, n) ->
                         new Cancelled(row.getObject("id", UUID.class), row.getString("type"), row.getString("payload")))
                 .list();
         for (Cancelled action : cancelled) {
-            handlers.reportClosed(
-                    action.id(), action.type(), action.payload(), ClosedAction.Closing.CANCELLED, LEAD_CLOSED);
+            handlers.reportClosed(action.id(), action.type(), action.payload(), ClosedAction.Closing.CANCELLED, reason);
         }
         return cancelled.size();
     }
