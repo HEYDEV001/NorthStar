@@ -385,6 +385,25 @@ class ConfigFormatV2Tests {
     }
 
     @Test
+    void aReviewRequestTakesItsDelayAndMessageButNoReviewUrlAndAnExitMayTellItsTimerApart() {
+        assertThat(problems(v2Steps(
+                        "{'type': 'review_request', 'params': {'delay_hours': 0, 'message': {'text': 'Test text'}}}")))
+                .isEmpty();
+        assertThat(problems(v2Steps("{'type': 'review_request', 'params': {'delay_hours': -1}}")))
+                .containsExactly("$.stages[0].steps[0].params.delay_hours value_invalid");
+        assertThat(problems(v2Steps("{'type': 'review_request', 'params': {'review_url': 'https://example.com'}}")))
+                .as("a review link is part of the business's own message (step 3.6c)")
+                .containsExactly("$.stages[0].steps[0].params.review_url field_unknown");
+        assertThat(problems(v2Exit("'on': 'timer.fired', 'if': {'eq': ['event.timer', 'review_request']}")))
+                .isEmpty();
+        assertThat(problems(v2Exit("'on': 'timer.fired', 'if': {'eq': ['event.timer', 'reminder']}")))
+                .as("not a timer type yet")
+                .singleElement()
+                .asString()
+                .endsWith(" condition_invalid");
+    }
+
+    @Test
     void onlyTheThankYouAndTheReviewRequestTakeAMessageAndOnlyInFormatV2() {
         String message = "'message': {'text': 'Test text'}";
         assertThat(problems(v2Steps("{'type': 'review_request', 'params': {" + message + "}}")))

@@ -16,11 +16,11 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.context.request.RequestContextHolder;
 
 /**
- * The app's own step executors (step 3.5c, workflow-spec.md section 5), with no fakes, against Postgres with RLS on:
- * {@code close} is the only type built so far, and every other type's step is skipped as {@code not_built} through the
- * engine's event processor, so a lead goes on as it did before steps ran. Each type's step is named in
- * backend-roadmap.md (step 3.5c); when one is built, this test changes with it. The real close's sends are
- * StepSendTests'.
+ * The app's own step executors (steps 3.5c and 3.6c, workflow-spec.md section 5), with no fakes, against Postgres
+ * with RLS on: {@code close} and {@code review_request} are the types built so far, and every other type's step is
+ * skipped as {@code not_built} through the engine's event processor, so a lead goes on as it did before steps ran. Each
+ * type's step is named in backend-roadmap.md (step 3.5c); when one is built, this test changes with it. The real
+ * close's sends are StepSendTests', the review request's ReviewRequestTests'.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -72,10 +72,12 @@ class StepExecutorsTests {
     }
 
     @Test
-    void closeIsTheOnlyStepTypeBuiltSoFar() {
+    void closeAndReviewRequestAreTheStepTypesBuiltSoFar() {
         for (String type : ConfigFormatV1.STEPS.keySet()) {
             if ("close".equals(type)) {
                 assertThat(executors.get(type)).get().isInstanceOf(CloseStep.class);
+            } else if ("review_request".equals(type)) {
+                assertThat(executors.get(type)).get().isInstanceOf(ReviewRequestStep.class);
             } else {
                 assertThat(executors.get(type)).as(type).isEmpty();
             }
@@ -119,14 +121,14 @@ class StepExecutorsTests {
                         .single())
                 .isEqualTo("second");
         assertThat(runs(entry(lead)))
-                .as("close with no message creates nothing and finishes")
+                .as("review_request and close with no message create nothing and finish")
                 .containsExactly(
                         "0|schedule|skipped|not_built",
                         "1|assign|skipped|not_built",
                         "2|job|skipped|not_built",
                         "3|batch_assign|skipped|not_built",
                         "4|delivery|skipped|not_built",
-                        "5|review_request|skipped|not_built",
+                        "5|review_request|finished|",
                         "6|close|finished|");
         assertThat(admin.sql("select count(*) from northstar.actions where lead_id = :id")
                         .param("id", lead)
@@ -137,7 +139,13 @@ class StepExecutorsTests {
                         select count(*) from northstar.timeline_events
                         where lead_id = :id and type = 'step' and data->>'reason' = 'not_built'""").param("id", lead).query(Long.class).single())
                 .as("each skip is on the lead's timeline")
-                .isEqualTo(13L);
+                .isEqualTo(12L);
+        assertThat(admin.sql("select count(*) from northstar.timers where lead_id = :id")
+                        .param("id", lead)
+                        .query(Long.class)
+                        .single())
+                .as("a review request with no message schedules nothing")
+                .isZero();
     }
 
     private UUID event(UUID tenant, UUID lead) {

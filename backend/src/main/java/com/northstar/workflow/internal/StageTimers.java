@@ -15,6 +15,7 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,7 +36,10 @@ import org.springframework.stereotype.Component;
  * {@value #MESSAGE_MISSING}; a send that cannot be queued is done with the port's reason. After the last attempt, a
  * follow-up whose {@code after_last} is {@code lost} or {@code needs_human} schedules a final firing (attempt
  * {@code max_attempts + 1}) {@code after_last_hours} after its start, which sends nothing and moves the lead with the
- * reason {@code client_unresponsive}, unless an exit moved it first. Logs carry IDs, types and codes only.
+ * reason {@code client_unresponsive}, unless an exit moved it first.
+ *
+ * <p>A step's timer (step 3.6c, the review request's) is scheduled here as the step runner asks ({@link #scheduleStep}),
+ * with the same quiet hours, and fired by the runner, which queues the step's send. Logs carry IDs, types and codes only.
  */
 @Component
 class StageTimers {
@@ -44,8 +48,17 @@ class StageTimers {
 
     static final String FOLLOW_UP = ConfigFormatV1.FOLLOW_UP;
 
-    /** The timer types that message the client, which an opt-out and a take over cancel (a final firing included). */
-    static final List<String> CLIENT_FACING = List.of(FOLLOW_UP);
+    /** The review request step's timer (step 3.6c), whose firing queues the step's send. */
+    static final String REVIEW_REQUEST = ReviewRequestStep.TYPE;
+
+    /** The step types whose steps send through a timer, which is of the step's type (step 3.6c). */
+    static final Set<String> STEP_TIMER_TYPES = Set.of(REVIEW_REQUEST);
+
+    /**
+     * The timer types that message the client, which an opt-out and a take over cancel (a final firing and a review
+     * request included).
+     */
+    static final List<String> CLIENT_FACING = List.of(FOLLOW_UP, REVIEW_REQUEST);
 
     /** Why a timer was cancelled, or done without a send: fixed codes. */
     static final String STAGE_CHANGED = "stage_changed";
@@ -187,7 +200,7 @@ class StageTimers {
             cancel(leadId, timerId, STALE_ENTRY);
             return;
         }
-        if (!FOLLOW_UP.equals(timer.type())) throw new IllegalStateException("A timer type with no work");
+        if (!FOLLOW_UP.equals(timer.type())) throw new IllegalStateException("A step's timer is the runner's");
         WorkflowGraph.FollowUp followUp = graph.followUp(lead.stage()).orElse(null);
         if (followUp == null || timer.attempt() > followUp.maxAttempts()) {
             // A final firing an exit did not leave in place, or a stage whose follow-up is gone: nothing to do.
@@ -246,23 +259,55 @@ class StageTimers {
         };
     }
 
+    /**
+     * Schedules a step's timer (step 3.6c) of the step's type, under the step's send's key, due {@code delay} after
+     * {@code start} and fired at the next time outside quiet hours; nothing when the step already has it (P1).
+     */
+    void scheduleStep(
+            UUID leadId,
+            UUID entry,
+            String stepType,
+            int stepIndex,
+            String stepAction,
+            String key,
+            Instant start,
+            Duration delay) {
+        if (!STEP_TIMER_TYPES.contains(stepType)) throw new IllegalArgumentException("Not a step type with a timer");
+        if (delay.isNegative()) throw new IllegalArgumentException("A step's delay is never negative");
+        schedule(leadId, entry, stepType, key, 1, stepIndex, stepAction, start, delay);
+    }
+
     /** Schedules a follow-up's firing: due its hours after the start, fired at the next time outside quiet hours. */
     private void schedule(UUID leadId, UUID entry, String keyBase, int attempt, Instant start, int hours) {
-        Instant due = start.plus(Duration.ofHours(hours));
+        schedule(
+                leadId, entry, FOLLOW_UP, keyBase + ":" + attempt, attempt, null, null, start, Duration.ofHours(hours));
+    }
+
+    private void schedule(
+            UUID leadId,
+            UUID entry,
+            String type,
+            String key,
+            int attempt,
+            Integer stepIndex,
+            String stepAction,
+            Instant start,
+            Duration delay) {
+        Instant due = start.plus(delay);
         QuietHours quiet = settings.quietHours();
         ZoneId zone = settings.timezone();
         Instant fire = quiet.nextAllowed(due, zone);
         UUID id = UUID.randomUUID();
         UUID job = FireTimer.jobIdFor(id, fire);
         boolean inserted = rows.insert(new TimerRows.NewTimer(
-                id, leadId, entry, FOLLOW_UP, keyBase + ":" + attempt, attempt, start, due, fire, job));
+                id, leadId, entry, type, key, attempt, stepIndex, stepAction, start, due, fire, job));
         if (!inserted) return;
         jobs.schedule(job, fire, new FireTimer(TenantScope.require().tenantId(), id));
         log.info(
                 "timer.scheduled lead_id={} timer_id={} type={} attempt={} fire_at={} delayed={}",
                 leadId,
                 id,
-                FOLLOW_UP,
+                type,
                 attempt,
                 fire,
                 fire.isAfter(due));

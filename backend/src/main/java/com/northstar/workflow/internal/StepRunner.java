@@ -9,6 +9,8 @@ import com.northstar.workflow.NewAction;
 import com.northstar.workflow.StepActions;
 import com.northstar.workflow.StepExecutor;
 import com.northstar.workflow.StepRun;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,6 +40,11 @@ import org.springframework.stereotype.Component;
  * that do not fit) the step stops with that reason as soon as its executor returns. A text send that failed for good
  * as {@code window_closed_no_template} is replaced, when the step's message names a template, by a template send for
  * the same lead and step (W33), which the step then waits for in its place.
+ *
+ * <p>A step whose send comes later (step 3.6c, the review request) schedules a timer of its own through
+ * {@link StageTimers}, counted from the received time of the event being processed. The step waits while the timer is
+ * open, stops as {@value #TIMER_CANCELLED} if it is cancelled, and when it fires ({@link #fired}) its send is queued as
+ * the step's own, under the step's key; a send that cannot be queued then is the timer's reason, and stops the step.
  */
 @Component
 class StepRunner {
@@ -55,6 +62,9 @@ class StepRunner {
     /** A step's send when the step's config names no message. */
     static final String MESSAGE_MISSING = "message_missing";
 
+    /** A step whose timer was cancelled (step 3.6c): an opt-out, a take over, or a firing while paused. */
+    static final String TIMER_CANCELLED = "timer_cancelled";
+
     /** What W33's template send adds to the key of the text send it replaces. */
     static final String TEMPLATE_KEY_SUFFIX = ":template";
 
@@ -64,6 +74,8 @@ class StepRunner {
     private final LeadFacts facts;
     private final Actions actions;
     private final ClientMessages clients;
+    private final StageTimers timers;
+    private final TimerRows timerRows;
 
     StepRunner(
             StepRunRows rows,
@@ -71,18 +83,26 @@ class StepRunner {
             StageChanges changes,
             LeadFacts facts,
             Actions actions,
-            ClientMessages clients) {
+            ClientMessages clients,
+            StageTimers timers,
+            TimerRows timerRows) {
         this.rows = rows;
         this.executors = executors;
         this.changes = changes;
         this.facts = facts;
         this.actions = actions;
         this.clients = clients;
+        this.timers = timers;
+        this.timerRows = timerRows;
     }
 
-    /** Runs the lead's current stage entry's steps as far as they go. */
-    void drive(UUID leadId, EngineEventRows.LeadRef lead, WorkflowGraph graph) {
+    /**
+     * Runs the lead's current stage entry's steps as far as they go. {@code at} is the received time of the event being
+     * processed, from which a step's timer counts (step 3.6c).
+     */
+    void drive(UUID leadId, EngineEventRows.LeadRef lead, WorkflowGraph graph, Instant at) {
         Objects.requireNonNull(leadId, "leadId");
+        Objects.requireNonNull(at, "at");
         UUID entry = lead.stageEntryId();
         // A lead that entered its stage before step 3.5a has no entry, and no steps run for it.
         if (entry == null) return;
@@ -116,7 +136,7 @@ class StepRunner {
                     skip(leadId, lead, entry, index, step, NOT_BUILT);
                     continue;
                 }
-                String refused = start(leadId, lead, graph, entry, index, step, executor.get());
+                String refused = start(leadId, lead, graph, entry, index, step, executor.get(), at);
                 if (refused != null) {
                     end(leadId, lead, entry, index, step, StepRunRows.STOPPED, refused);
                     return;
@@ -125,7 +145,13 @@ class StepRunner {
             }
             if (StepRunRows.FINISHED.equals(status) || StepRunRows.SKIPPED.equals(status)) continue;
             if (StepRunRows.STOPPED.equals(status)) return;
-            // Started: finished, stopped, or still waiting for its actions.
+            // Started: finished, stopped, or still waiting for its timer (step 3.6c) or its actions.
+            TimerState timer = timerState(entry, index, step);
+            if (timer.open()) return;
+            if (timer.stops() != null) {
+                end(leadId, lead, entry, index, step, StepRunRows.STOPPED, timer.stops());
+                return;
+            }
             List<StepRunRows.StepAction> created = rows.stepActions(entry, index);
             Replacements replaced = replaceRefusedTexts(leadId, lead, graph, entry, index, step, created);
             if (replaced.refused() != null) {
@@ -187,6 +213,75 @@ class StepRunner {
         if (statuses.contains("cancelled")) return ACTION_CANCELLED;
         boolean done = statuses.stream().allMatch(status -> "succeeded".equals(status) || "skipped".equals(status));
         return done ? StepRunRows.FINISHED : null;
+    }
+
+    /**
+     * Where a started step's own timer is (step 3.6c): none (or done, its send queued: the actions decide), open, or why
+     * the step stops (cancelled, or done with a send that could not be queued).
+     */
+    private record TimerState(boolean open, String stops) {
+        static final TimerState NONE = new TimerState(false, null);
+        static final TimerState OPEN = new TimerState(true, null);
+
+        static TimerState stopping(String reason) {
+            return new TimerState(false, reason);
+        }
+    }
+
+    private TimerState timerState(UUID entry, int index, WorkflowGraph.Step step) {
+        if (!StageTimers.STEP_TIMER_TYPES.contains(step.type())) return TimerState.NONE;
+        Optional<TimerRows.Timer> timer = timerRows.ofStep(entry, index);
+        if (timer.isEmpty()) return TimerState.NONE;
+        return switch (timer.get().status()) {
+            case TimerRows.SCHEDULED, TimerRows.FIRED -> TimerState.OPEN;
+            case TimerRows.CANCELLED -> TimerState.stopping(TIMER_CANCELLED);
+            default ->
+                timer.get().reason() == null
+                        ? TimerState.NONE
+                        : TimerState.stopping(timer.get().reason());
+        };
+    }
+
+    /**
+     * A step's timer fired (step 3.6c), for the lead as it now is, when the timer is still fired and of the lead's current
+     * stage entry: queues the step's send under its action name and the step's key, choosing by the window now, and
+     * closes the timer with the reason nothing could be queued, or none. Called after the exits, so the lead is locked
+     * before the timer; the run that follows then waits for the send.
+     */
+    void fired(UUID leadId, UUID timerId, EngineEventRows.LeadRef lead, WorkflowGraph graph, UUID eventId) {
+        TimerRows.Timer timer =
+                timerRows.lock(timerId).orElseThrow(() -> new IllegalStateException("A fired timer is gone"));
+        if (!timer.isStepTimer()) throw new IllegalStateException("A follow-up is StageTimers'");
+        if (!TimerRows.FIRED.equals(timer.status())) return;
+        if (!timer.stageEntryId().equals(lead.stageEntryId())) {
+            timers.cancel(leadId, timerId, StageTimers.STALE_ENTRY);
+            return;
+        }
+        List<WorkflowGraph.Step> steps = graph.steps(lead.stage());
+        int index = timer.stepIndex();
+        if (index >= steps.size() || !steps.get(index).type().equals(timer.type())) {
+            throw new IllegalStateException("A step's timer names no such step in the lead's version");
+        }
+        RunActions send = new RunActions(
+                leadId,
+                lead.contactId(),
+                lead.conversationId(),
+                timer.stageEntryId(),
+                index,
+                steps.get(index),
+                mode(graph),
+                graph.approval(lead.stage()),
+                timer.startedAt());
+        send.send(timer.stepAction());
+        timerRows.finish(timerId, send.refused);
+        timerRows.timeline(lead.contactId(), timer, lead.stage(), send.refused, eventId);
+        log.info(
+                "timer.done lead_id={} timer_id={} type={} step_index={}{}",
+                leadId,
+                timerId,
+                timer.type(),
+                index,
+                send.refused == null ? "" : " reason=" + send.refused);
     }
 
     /** What W33's replacements did: whether one was queued, and the reason one could not be (null: none refused). */
@@ -274,7 +369,8 @@ class StepRunner {
             UUID entry,
             int index,
             WorkflowGraph.Step step,
-            StepExecutor executor) {
+            StepExecutor executor,
+            Instant at) {
         // The engine's lock for the lead serialises its runs, so the run is new.
         if (!rows.insertRun(leadId, entry, lead.stage(), index, step.type(), StepRunRows.STARTED, null)) {
             throw new IllegalStateException("A step ran twice in one entry");
@@ -294,7 +390,8 @@ class StepRunner {
                 index,
                 step,
                 mode(graph),
-                graph.approval(lead.stage()));
+                graph.approval(lead.stage()),
+                at);
         executor.start(new StepRun(
                 leadId,
                 lead.contactId(),
@@ -352,6 +449,7 @@ class StepRunner {
         private final WorkflowGraph.Step step;
         private final ActionMode mode;
         private final boolean needsReview;
+        private final Instant startedAt;
         private String refused;
 
         RunActions(
@@ -362,7 +460,8 @@ class StepRunner {
                 int index,
                 WorkflowGraph.Step step,
                 ActionMode mode,
-                boolean needsReview) {
+                boolean needsReview,
+                Instant startedAt) {
             this.leadId = leadId;
             this.contactId = contactId;
             this.conversationId = conversationId;
@@ -371,6 +470,7 @@ class StepRunner {
             this.step = step;
             this.mode = mode;
             this.needsReview = needsReview;
+            this.startedAt = startedAt;
         }
 
         @Override
@@ -409,6 +509,22 @@ class StepRunner {
                 case ClientMessages.Refused refusal -> refuse(refusal.code());
                 case ClientMessages.Queued queued -> Optional.of(queued.action());
             };
+        }
+
+        @Override
+        public void sendAfter(String name, Duration delay) {
+            requireName(name);
+            Objects.requireNonNull(delay, "delay");
+            if (!StageTimers.STEP_TIMER_TYPES.contains(step.type())) {
+                throw new IllegalArgumentException("Step type " + step.type() + " has no timer");
+            }
+            if (delay.isNegative()) throw new IllegalArgumentException("A step's delay is never negative");
+            // A conversation may come before the timer fires: it is checked then.
+            if (step.message() == null) {
+                refuse(MESSAGE_MISSING);
+                return;
+            }
+            timers.scheduleStep(leadId, entry, step.type(), index, name, key(name), startedAt, delay);
         }
 
         private Optional<ActionView> refuse(String code) {
