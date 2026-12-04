@@ -7,6 +7,7 @@ import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.Approvals;
+import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.MoveReason;
 import java.util.Objects;
 import java.util.UUID;
@@ -19,7 +20,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * A member's decision on an action waiting for review through the API (step 3.7b, workflow-spec.md section 9):
- * {@link Approvals} with the request's Idempotency-Key (P21). In order: a rejection's reason (400 {@code reason_invalid});
+ * {@link Approvals} with the request's Idempotency-Key (P21). In order: a rejection's reason (400 {@code reason_invalid})
+ * or an edit's fields (400 {@code edit_invalid}, {@code text_too_long}, step 3.7c);
  * the key (400 when missing or malformed); then, in one transaction, the key claimed with the action as its record, and
  * the decision. A repeat of the same request answers with the action as it is now and decides nothing; the same key
  * with another request, or for an action the caller can no longer see, is 422 {@code idempotency_key_reused}. A refused
@@ -57,6 +59,16 @@ class ApprovalDecisions {
         String key = IdempotencyKeyHeader.require(idempotencyKey, "Rejecting an action");
         String hash = RequestHash.of(RequestKeys.ACTION_REJECT, actionId.toString(), reason.code());
         return decide(RequestKeys.ACTION_REJECT, actionId, key, hash, () -> approvals.reject(actionId, reason));
+    }
+
+    Approvals.Decided edit(UUID actionId, EditRequest request, String idempotencyKey) {
+        Objects.requireNonNull(actionId, "actionId");
+        member();
+        ClientMessages.Edit edit = request.toEdit();
+        String key = IdempotencyKeyHeader.require(idempotencyKey, "Editing an action");
+        String hash = RequestHash.of(
+                RequestKeys.ACTION_EDIT, request.hashFields(actionId).toArray(String[]::new));
+        return decide(RequestKeys.ACTION_EDIT, actionId, key, hash, () -> approvals.edit(actionId, edit));
     }
 
     private Approvals.Decided decide(

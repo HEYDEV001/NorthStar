@@ -6,6 +6,7 @@ import com.northstar.contacts.OutboundMessages;
 import com.northstar.contacts.TemplateNames;
 import com.northstar.contacts.TemplateParameters;
 import com.northstar.integrations.WhatsAppMessages;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ClientMessages;
 import java.util.Objects;
 import org.springframework.stereotype.Component;
@@ -18,6 +19,10 @@ import org.springframework.stereotype.Component;
  *
  * <p>Every check that could refuse runs before anything is written, and answers rather than throws: queueing itself
  * never fails on the business's message or a paused conversation, which would roll back the engine's transaction.
+ *
+ * <p>An edit (step 3.7c) runs as the member editing, in their decision's transaction: the message's contact and
+ * conversation locked first, then a staff message through {@link WhatsAppMessages#queueEditForLead}, whose refusals
+ * throw.
  */
 @Component
 class ClientMessagesAdapter implements ClientMessages {
@@ -75,6 +80,43 @@ class ClientMessagesAdapter implements ClientMessages {
                         send.step(),
                         send.timerId()));
         return new Queued(queued.action(), template, queued.created());
+    }
+
+    /**
+     * A {@value WhatsAppMessages#SEND_TYPE}'s message's contact and conversation, locked for the caller's edit (step
+     * 3.7c); every other type sends no message to edit.
+     */
+    @Override
+    public EditLock lockForEdit(String type, String payloadJson) {
+        Objects.requireNonNull(type, "type");
+        if (!WhatsAppMessages.SEND_TYPE.equals(type)) return EditLock.NOT_A_MESSAGE;
+        return outbound.lockForStaffEdit(WhatsAppSendHandler.messageId(payloadJson))
+                ? EditLock.LOCKED
+                : EditLock.HIDDEN;
+    }
+
+    @Override
+    public Queued queueEdited(String payloadJson, Replacement replacement, Edit edit) {
+        Objects.requireNonNull(replacement, "replacement");
+        Objects.requireNonNull(edit, "edit");
+        OutboundMessages.Edit content = switch (edit) {
+            case Edit.Text text -> new OutboundMessages.Edit.Text(text.text());
+            case Edit.Values values ->
+                new OutboundMessages.Edit.Values(new TemplateParameters.Positional(values.values()));
+            case Edit.NamedValues named -> new OutboundMessages.Edit.Values(TemplateParameters.named(named.values()));
+        };
+        WhatsAppMessages.Queued queued = messages.queueEditForLead(
+                WhatsAppSendHandler.messageId(payloadJson),
+                content,
+                new WhatsAppMessages.ForLead(
+                        replacement.leadId(),
+                        replacement.idempotencyKey(),
+                        replacement.mode(),
+                        ActionApproval.NONE,
+                        replacement.stageEntryId(),
+                        replacement.step(),
+                        null));
+        return new Queued(queued.action(), content instanceof OutboundMessages.Edit.Values, queued.created());
     }
 
     /**

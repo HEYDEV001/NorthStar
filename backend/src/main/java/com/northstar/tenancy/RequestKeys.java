@@ -46,6 +46,9 @@ public interface RequestKeys {
     /** Rejecting an action waiting for review (step 3.7b): the record is the action. */
     String ACTION_REJECT = "action.reject";
 
+    /** Editing an action waiting for review (step 3.7c): the record is the action edited. */
+    String ACTION_EDIT = "action.edit";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is

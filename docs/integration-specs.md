@@ -241,6 +241,28 @@ How step 2.9b queues a staff member's reply (decided 22 Nov 2026):
 - **Logs:** INFO `whatsapp.send.staff_reply_queued` with the message and action IDs, whether it was created, its
   status, `after_opt_out` and `reopened`; never the text, values, key or numbers.
 
+How step 3.7c queues an edited send (decided 4 Dec 2026, the 3.7 plan; `workflow-spec.md` section 9, Edit):
+
+- **What it is.** A member's Edit of a lead's step send that waits for review is a new staff message that replaces the
+  draft: workflow's `ClientMessages` port (`queueEdited`), implemented over `WhatsAppMessages.queueEditForLead`, in the
+  decision's transaction, as the editing admin or staff member. The message is in the draft's conversation and names
+  the draft's lead, with `sender_type` `staff` and the editor's own active membership. Its action has the draft's key
+  with `:edited`, its lead, stage entry, step and mode, names the draft as the action it replaces, and needs no review;
+  its message ID derives from its key, as every lead's send's.
+- **What may be sent,** decided under the draft's contact's shared lock and its conversation's lock, taken before the
+  lead's (`workflow-spec.md` section 6's order), with the sender's 2-minute margin, as a staff reply: the draft's own
+  kind only (422 `edit_shape_invalid` otherwise). New text: inside the window only (409 `window_closed`), and to an
+  opted-out contact only inside the window the client opened by writing after their latest opt-out (409
+  `contact_opted_out` otherwise; audited as `message.sent_after_opt_out`). New values: the draft's template and
+  language, inside or outside the window (the draft chose the template), never to an opted-out contact (409
+  `contact_opted_out`), matching the template's variables (400 `template_values_mismatch`, `template_values_too_large`);
+  the template's status is read when the send runs (W34). Unlike an engine's send, a paused conversation does not
+  refuse it, and unlike a staff reply it never reopens a closed conversation (a lead's conversation): it moves the
+  conversation's latest activity only. A staff member edits only in a conversation assigned to them (P11); another
+  one is 404. A refused edit stores nothing.
+- **Logs:** INFO `whatsapp.send.edit_queued` with the message, action, lead and replaced action IDs, its status and
+  `after_opt_out`; never the text, values or numbers.
+
 How step 2.6b calls Meta (decided 21 Nov 2026):
 
 - **Request.** `POST {base URL}/{version}/{phone-number-id}/messages` with `Authorization: Bearer <business token>` and

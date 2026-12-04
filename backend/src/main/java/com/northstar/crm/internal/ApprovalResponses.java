@@ -6,6 +6,7 @@ import com.northstar.workflow.Approvals;
 import com.northstar.workflow.LeadMoves;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -57,7 +58,10 @@ final class ApprovalResponses {
         }
     }
 
-    /** A send's draft: {@code text} or {@code template}, its text, and a template's name and language. */
+    /**
+     * A send's draft: {@code text} or {@code template}, its text, and a template's name, language and values (step
+     * 3.7c: positional or named, the other null).
+     */
     record DraftResponse(String kind, String text, TemplateResponse template) {
 
         static DraftResponse of(ActionDrafts.Draft draft) {
@@ -66,7 +70,11 @@ final class ApprovalResponses {
                     draft.text(),
                     draft.templateName() == null
                             ? null
-                            : new TemplateResponse(draft.templateName(), draft.templateLanguage()));
+                            : new TemplateResponse(
+                                    draft.templateName(),
+                                    draft.templateLanguage(),
+                                    draft.values(),
+                                    draft.namedValues()));
         }
 
         @Override
@@ -75,15 +83,25 @@ final class ApprovalResponses {
         }
     }
 
-    record TemplateResponse(String name, String language) {}
+    record TemplateResponse(String name, String language, List<String> values, Map<String, String> namedValues) {
 
-    /** A decision's answer: the action as decided (or as it now is, for a repeat), and its lead's stage (or null). */
-    record DecisionResponse(ActionResponse action, LeadStageResponse lead) {
+        @Override
+        public String toString() {
+            return "TemplateResponse[name=" + name + ", language=" + language + "]";
+        }
+    }
+
+    /**
+     * A decision's answer: the action as decided (or as it now is, for a repeat), its lead's stage (or null), and the
+     * action that replaces it in its step (an edit's new send, step 3.7c; or null).
+     */
+    record DecisionResponse(ActionResponse action, LeadStageResponse lead, ActionResponse replacement) {
 
         static DecisionResponse of(Approvals.Decided decided) {
             return new DecisionResponse(
                     ActionResponse.of(decided.action()),
-                    decided.lead() == null ? null : LeadStageResponse.of(decided.lead()));
+                    decided.lead() == null ? null : LeadStageResponse.of(decided.lead()),
+                    decided.replacement() == null ? null : ActionResponse.of(decided.replacement()));
         }
     }
 

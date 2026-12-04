@@ -16,6 +16,10 @@ import java.util.UUID;
  *
  * <p>Nothing here throws for a business's mistake or a paused conversation: those are {@link Refused} answers, and
  * nothing is queued, because an exception inside the engine's transaction would roll back the event's processing.
+ *
+ * <p>An edit (step 3.7c, section 9) is the exception: {@link #lockForEdit} and {@link #queueEdited} run as the admin
+ * or staff member editing a send that waits for review, inside their decision's transaction, and refuse by throwing
+ * the API's exceptions, which roll it back.
  */
 public interface ClientMessages {
 
@@ -117,6 +121,79 @@ public interface ClientMessages {
         }
     }
 
+    /**
+     * A member's new wording for a send waiting for review (step 3.7c): new text for a text send, or new values for a
+     * template send (positional, in order, or named), which keeps its template and language. Message text: never
+     * logged, so toString shows none of it.
+     */
+    sealed interface Edit {
+
+        /** New text. */
+        record Text(String text) implements Edit {
+
+            public Text {
+                Objects.requireNonNull(text, "text");
+            }
+
+            @Override
+            public String toString() {
+                return "Edit.Text[redacted]";
+            }
+        }
+
+        /** New positional values, {{1}} ... in order. */
+        record Values(List<String> values) implements Edit {
+
+            public Values {
+                values = List.copyOf(values);
+            }
+
+            @Override
+            public String toString() {
+                return "Edit.Values[" + values.size() + " redacted]";
+            }
+        }
+
+        /** New named values. */
+        record NamedValues(Map<String, String> values) implements Edit {
+
+            public NamedValues {
+                values = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNull(values, "values")));
+            }
+
+            @Override
+            public String toString() {
+                return "Edit.NamedValues[" + values.size() + " redacted]";
+            }
+        }
+    }
+
+    /** What {@link #lockForEdit} found. */
+    enum EditLock {
+        /** The action sends no message: nothing to edit, nothing locked. */
+        NOT_A_MESSAGE,
+        /** The caller may not read the send's message (P9, P11): nothing locked. */
+        HIDDEN,
+        /** The send's contact (shared) and conversation are locked until the caller's transaction ends. */
+        LOCKED
+    }
+
+    /**
+     * The send that replaces an edited one in its step: its lead, stage entry and step (naming the action it replaces),
+     * its key and its mode.
+     */
+    record Replacement(UUID leadId, UUID stageEntryId, NewAction.Step step, String idempotencyKey, ActionMode mode) {
+
+        public Replacement {
+            Objects.requireNonNull(leadId, "leadId");
+            Objects.requireNonNull(stageEntryId, "stageEntryId");
+            Objects.requireNonNull(step, "step");
+            Objects.requireNonNull(step.replaces(), "step.replaces");
+            Objects.requireNonNull(idempotencyKey, "idempotencyKey");
+            Objects.requireNonNull(mode, "mode");
+        }
+    }
+
     /** What queueing did. */
     sealed interface Result {}
 
@@ -138,4 +215,23 @@ public interface ClientMessages {
      * @throws IllegalArgumentException for {@link Choice#TEMPLATE} on a message without one
      */
     Result queue(Send send, Message message, Choice choice);
+
+    /**
+     * Locks, for the caller's edit of an action of this type and payload (step 3.7c), its message's contact (shared)
+     * then its conversation: section 6's order, before the caller locks the lead and the action. Runs as an admin or a
+     * staff member inside their transaction, under their own access.
+     */
+    EditLock lockForEdit(String type, String payloadJson);
+
+    /**
+     * Queues the caller's edit of the send with this payload as a new staff message from the caller, for the
+     * replacement's lead, step and key, pending at once with no approval (step 3.7c, section 9). Runs as an admin or a
+     * staff member inside their transaction, after {@link #lockForEdit}; queueing the same key again queues nothing
+     * more and returns the first send.
+     *
+     * @throws com.northstar.api.UnprocessableException {@code edit_shape_invalid}
+     * @throws com.northstar.api.ConflictException {@code window_closed}, {@code contact_opted_out}
+     * @throws com.northstar.api.BadRequestException {@code template_values_mismatch}, {@code template_values_too_large}
+     */
+    Queued queueEdited(String payloadJson, Replacement replacement, Edit edit);
 }

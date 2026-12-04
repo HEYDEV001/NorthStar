@@ -26,8 +26,13 @@ class ApprovalRows {
 
     // Written once, so read unlocked, without loading the action into the persistence context: the decision then locks
     // the lead, and only after it the action, which it loads fresh.
+    // What a decision reads first, unlocked: all written once.
     private static final String ACTION_LEAD = """
-            select lead_id from northstar.actions where tenant_id = ? and id = ?""";
+            select lead_id, type, payload::text as payload from northstar.actions where tenant_id = ? and id = ?""";
+
+    // The action that replaces this one in its step (actions_replaces_key: at most one).
+    private static final String REPLACEMENT = """
+            select id from northstar.actions where tenant_id = ? and replaces_action_id = ?""";
 
     // Waiting actions, oldest first (actions_waiting_for_review). An admin sees every one (a lead-less one too, but not
     // a deleted lead's); a staff member, through the join under the leads' staff policy, their own leads' staff ones.
@@ -63,12 +68,22 @@ class ApprovalRows {
         return jdbc.sql(ACTION_LEAD)
                 .param(tenant)
                 .param(actionId)
-                .query((row, n) -> new Head(row.getObject("lead_id", UUID.class)))
+                .query((row, n) ->
+                        new Head(row.getObject("lead_id", UUID.class), row.getString("type"), row.getString("payload")))
                 .optional();
     }
 
-    /** An action as the decision first reads it: its lead, or null. */
-    record Head(UUID leadId) {}
+    /** An action as the decision first reads it: its lead (or null), type and payload. */
+    record Head(UUID leadId, String type, String payload) {}
+
+    /** The ID of the action that replaces this one in its step (an edit's new send, W33's template send), if any. */
+    Optional<UUID> replacement(UUID tenant, UUID actionId) {
+        return jdbc.sql(REPLACEMENT)
+                .param(tenant)
+                .param(actionId)
+                .query(UUID.class)
+                .optional();
+    }
 
     /** A waiting action as listed, with its payload and its lead's version for the caller to resolve. */
     record Row(
@@ -108,10 +123,16 @@ class ApprovalRows {
     /**
      * The decision's {@code approval} row on the lead's timeline (data-model.md section 10), with the member as its actor
      * and the action as its ref: the decision as summary, and the action's name, type, approval, mode, stage entry, and
-     * a rejection's reason as data. IDs and fixed codes only.
+     * a rejection's reason or an edit's replacement (step 3.7c) as data. IDs and fixed codes only.
      */
     void recordDecision(
-            UUID tenant, StageChanges.LeadRow lead, UUID membershipId, Action action, String decision, String reason) {
+            UUID tenant,
+            StageChanges.LeadRow lead,
+            UUID membershipId,
+            Action action,
+            String decision,
+            String reason,
+            UUID replacement) {
         Objects.requireNonNull(lead, "lead");
         ObjectNode data = json.createObjectNode();
         data.put("action", action.getStepAction());
@@ -124,6 +145,7 @@ class ApprovalRows {
                         ? null
                         : action.getStageEntryId().toString());
         if (reason != null) data.put("reason", reason);
+        if (replacement != null) data.put("replacement", replacement.toString());
         jdbc.sql(INSERT_DECISION)
                 .param(tenant)
                 .param(lead.id())

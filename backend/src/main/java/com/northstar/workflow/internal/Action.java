@@ -37,8 +37,13 @@ public class Action {
 
     static final String REJECTED = "rejected";
 
+    static final String EDITED = "edited";
+
     /** The cancel reason of a rejected action (step 3.7b). */
     static final String REVIEW_REJECTED = "review_rejected";
+
+    /** The cancel reason of an edited action (step 3.7c), which a new send replaces. */
+    static final String REVIEW_EDITED = "review_edited";
 
     @Id
     @Column(updatable = false)
@@ -191,6 +196,15 @@ public class Action {
     void reject(UUID approverMembershipId, Instant now) {
         decide(REJECTED, approverMembershipId, now);
         cancel(REVIEW_REJECTED);
+    }
+
+    /**
+     * A member edited it (step 3.7c): cancelled as {@value #REVIEW_EDITED}, recording who decided and when; a new send
+     * replaces it.
+     */
+    void edit(UUID approverMembershipId, Instant now) {
+        decide(EDITED, approverMembershipId, now);
+        cancel(REVIEW_EDITED);
     }
 
     private void decide(String decision, UUID approverMembershipId, Instant now) {

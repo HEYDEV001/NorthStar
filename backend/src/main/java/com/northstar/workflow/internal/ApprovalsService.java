@@ -6,6 +6,7 @@ import com.northstar.api.ApiException;
 import com.northstar.api.ConflictException;
 import com.northstar.api.ForbiddenException;
 import com.northstar.api.NotFoundException;
+import com.northstar.api.UnprocessableException;
 import com.northstar.jobs.Jobs;
 import com.northstar.tenancy.AuditTrail;
 import com.northstar.tenancy.Role;
@@ -14,10 +15,14 @@ import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionDrafts;
+import com.northstar.workflow.ActionMode;
+import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Approvals;
+import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.ClosedAction;
 import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.MoveReason;
+import com.northstar.workflow.NewAction;
 import com.northstar.workflow.internal.StageChanges.Actor;
 import com.northstar.workflow.internal.StageChanges.Applied;
 import com.northstar.workflow.internal.StageChanges.Cause;
@@ -49,6 +54,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * move, with a {@code staff.action} {@code reject} event that the engine treats as a move already made; a lead already
  * in Needs Human stays.
  *
+ * <p>Edit (step 3.7c) first locks the send's contact and conversation through {@link ClientMessages#lockForEdit}
+ * (section 6's order begins there), 404 for a message the caller may not read; then the checks above; then 422
+ * {@code action_not_editable} for anything but a lead's step send; then queues the caller's new message as the step's
+ * replacement ({@link ClientMessages#queueEdited}, whose refusals roll everything back), cancels the action as
+ * {@value Action#REVIEW_EDITED} and reports that to its handler.
+ *
  * <p>Logs carry IDs and codes only.
  */
 @Service
@@ -58,6 +69,10 @@ class ApprovalsService implements Approvals {
 
     static final String ACTION_APPROVED = "action.approved";
     static final String ACTION_REJECTED = "action.rejected";
+    static final String ACTION_EDITED = "action.edited";
+
+    /** What an edited send's key adds to the key of the send it replaces (step 3.7c). */
+    static final String EDITED_KEY_SUFFIX = ":edited";
 
     private final ActionRepository actions;
     private final ApprovalRows rows;
@@ -66,6 +81,7 @@ class ApprovalsService implements Approvals {
     private final EngineEvents events;
     private final ActionHandlers handlers;
     private final ActionDrafts drafts;
+    private final ClientMessages clients;
     private final TenantDirectory tenants;
     private final AuditTrail audit;
     private final Jobs jobs;
@@ -80,6 +96,7 @@ class ApprovalsService implements Approvals {
             EngineEvents events,
             ActionHandlers handlers,
             ActionDrafts drafts,
+            ClientMessages clients,
             TenantDirectory tenants,
             AuditTrail audit,
             Jobs jobs,
@@ -91,6 +108,7 @@ class ApprovalsService implements Approvals {
         this.events = events;
         this.handlers = handlers;
         this.drafts = drafts;
+        this.clients = clients;
         this.tenants = tenants;
         this.audit = audit;
         this.jobs = jobs;
@@ -152,22 +170,31 @@ class ApprovalsService implements Approvals {
                 return Optional.<Decided>empty();
             }
             LeadRow seen = lead;
+            ActionView replacement = rows.replacement(tenant, actionId)
+                    .flatMap(actions::findById)
+                    .map(Action::view)
+                    .orElse(null);
             return actions.findById(actionId)
-                    .map(action -> new Decided(action.view(), seen == null ? null : seen.view()));
+                    .map(action -> new Decided(action.view(), seen == null ? null : seen.view(), replacement));
         });
     }
 
     @Override
     public Decided approve(UUID actionId) {
-        return decide(actionId, Action.APPROVED, null);
+        return decide(actionId, Action.APPROVED, null, null);
     }
 
     @Override
     public Decided reject(UUID actionId, MoveReason reason) {
-        return decide(actionId, Action.REJECTED, Objects.requireNonNull(reason, "reason"));
+        return decide(actionId, Action.REJECTED, Objects.requireNonNull(reason, "reason"), null);
     }
 
-    private Decided decide(UUID actionId, String decision, MoveReason reason) {
+    @Override
+    public Decided edit(UUID actionId, ClientMessages.Edit edit) {
+        return decide(actionId, Action.EDITED, null, Objects.requireNonNull(edit, "edit"));
+    }
+
+    private Decided decide(UUID actionId, String decision, MoveReason reason, ClientMessages.Edit edit) {
         Objects.requireNonNull(actionId, "actionId");
         TenantContext context = member();
         UUID me = tenants.currentMembershipId()
@@ -179,7 +206,13 @@ class ApprovalsService implements Approvals {
             ApprovalRows.Head head =
                     rows.head(tenant, actionId).orElseThrow(() -> refused(actionId, notFound(actionId)));
             LeadRow lead = null;
+            ClientMessages.EditLock locked = null;
             if (head.leadId() != null) {
+                // An edit writes a message: its contact and conversation come before the lead (section 6's order).
+                if (edit != null) {
+                    locked = clients.lockForEdit(head.type(), head.payload());
+                    if (locked == ClientMessages.EditLock.HIDDEN) throw refused(actionId, notFound(actionId));
+                }
                 lead = changes.lock(tenant, head.leadId()).orElseThrow(() -> refused(actionId, notFound(actionId)));
             } else if (!admin) {
                 throw refused(actionId, notFound(actionId));
@@ -201,13 +234,36 @@ class ApprovalsService implements Approvals {
                         new ConflictException("action_stale", "The action's lead has moved on from its stage"));
             }
 
+            if (edit != null
+                    && (lead == null
+                            || locked != ClientMessages.EditLock.LOCKED
+                            || action.getStepIndex() == null
+                            || action.getStageEntryId() == null)) {
+                throw refused(
+                        actionId,
+                        new UnprocessableException(
+                                "action_not_editable", "Only a message a step sends to a lead's client can be edited"));
+            }
+
             Instant now = ActionExecutor.now();
             LeadRow after = lead;
+            ActionView replacement = null;
             if (Action.APPROVED.equals(decision)) {
                 action.approve(me, now);
                 audit.recordChange(ACTION_APPROVED, "actions", actionId, Action.NEEDS_REVIEW, Action.PENDING);
-                if (lead != null) rows.recordDecision(tenant, lead, me, action, decision, null);
+                if (lead != null) rows.recordDecision(tenant, lead, me, action, decision, null, null);
                 jobs.enqueue(ActionExecutor.jobIdFor(action), new ExecuteAction(action.getTenantId(), action.getId()));
+            } else if (Action.EDITED.equals(decision)) {
+                replacement = replace(lead, action, edit);
+                action.edit(me, now);
+                audit.recordChange(ACTION_EDITED, "actions", actionId, Action.NEEDS_REVIEW, Action.CANCELLED);
+                handlers.reportClosed(
+                        actionId,
+                        action.getType(),
+                        action.getPayload(),
+                        ClosedAction.Closing.CANCELLED,
+                        Action.REVIEW_EDITED);
+                rows.recordDecision(tenant, lead, me, action, decision, null, replacement.id());
             } else {
                 action.reject(me, now);
                 audit.recordChange(ACTION_REJECTED, "actions", actionId, Action.NEEDS_REVIEW, Action.CANCELLED);
@@ -218,19 +274,45 @@ class ApprovalsService implements Approvals {
                         ClosedAction.Closing.CANCELLED,
                         Action.REVIEW_REJECTED);
                 if (lead != null) {
-                    rows.recordDecision(tenant, lead, me, action, decision, reason.code());
+                    rows.recordDecision(tenant, lead, me, action, decision, reason.code(), null);
                     if (!NEEDS_HUMAN.equals(lead.stage())) after = toNeedsHuman(tenant, lead, actionId, me, reason);
                 }
             }
             log.info(
-                    "approval.decided action_id={} decision={} lead_id={} membership_id={} stage={}",
+                    "approval.decided action_id={} decision={} lead_id={} membership_id={} stage={}"
+                            + " replacement_action_id={}",
                     actionId,
                     decision,
                     head.leadId(),
                     me,
-                    after == null ? null : after.stage());
-            return new Decided(action.view(), after == null ? null : after.view());
+                    after == null ? null : after.stage(),
+                    replacement == null ? null : replacement.id());
+            return new Decided(action.view(), after == null ? null : after.view(), replacement);
         });
+    }
+
+    /**
+     * An edit's new send (workflow-spec.md section 9): the caller's message, queued for the action's lead as its step's
+     * replacement, under its key with {@value #EDITED_KEY_SUFFIX}, in its mode. A refusal is logged and rolls back.
+     */
+    private ActionView replace(LeadRow lead, Action action, ClientMessages.Edit edit) {
+        ActionMode mode = ActionMode.APPROVAL.databaseValue().equals(action.getMode())
+                ? ActionMode.APPROVAL
+                : ActionMode.AUTOMATIC;
+        try {
+            return clients.queueEdited(
+                            action.getPayload(),
+                            new ClientMessages.Replacement(
+                                    lead.id(),
+                                    action.getStageEntryId(),
+                                    new NewAction.Step(action.getStepIndex(), action.getStepAction(), action.getId()),
+                                    action.getIdempotencyKey() + EDITED_KEY_SUFFIX,
+                                    mode),
+                            edit)
+                    .action();
+        } catch (ApiException refusal) {
+            throw refused(action.getId(), refusal);
+        }
     }
 
     /**

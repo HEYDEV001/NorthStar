@@ -1,6 +1,7 @@
 package com.northstar.integrations.internal;
 
 import com.northstar.contacts.OutboundMessages;
+import com.northstar.contacts.TemplateParameters;
 import com.northstar.integrations.WhatsAppMessages;
 import com.northstar.workflow.ActionDrafts;
 import java.util.Objects;
@@ -26,11 +27,28 @@ class ActionDraftsAdapter implements ActionDrafts {
     public Optional<Draft> draft(UUID actionId, String type, String payloadJson) {
         Objects.requireNonNull(actionId, "actionId");
         if (!WhatsAppMessages.SEND_TYPE.equals(type)) return Optional.empty();
-        return messages.draft(WhatsAppSendHandler.messageId(payloadJson))
-                .map(message -> new Draft(
-                        message.type(),
-                        message.body(),
-                        "template".equals(message.type()) ? message.templateName() : null,
-                        "template".equals(message.type()) ? message.templateLanguage() : null));
+        return messages.draft(WhatsAppSendHandler.messageId(payloadJson)).map(message -> {
+            if (!"template".equals(message.type())) {
+                return new Draft(message.type(), message.body(), null, null, null, null);
+            }
+            return switch (message.parameters()) {
+                case TemplateParameters.Positional positional ->
+                    new Draft(
+                            message.type(),
+                            message.body(),
+                            message.templateName(),
+                            message.templateLanguage(),
+                            positional.values(),
+                            null);
+                case TemplateParameters.Named named ->
+                    new Draft(
+                            message.type(),
+                            message.body(),
+                            message.templateName(),
+                            message.templateLanguage(),
+                            null,
+                            named.values());
+            };
+        });
     }
 }

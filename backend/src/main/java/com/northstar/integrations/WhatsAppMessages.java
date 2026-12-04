@@ -19,7 +19,8 @@ import java.util.UUID;
  *
  * <p>Runs in the caller's tenant scope: {@link #queueForLead}, {@link #queueText} and {@link #queueTemplate} as the
  * system actor, and refused with {@link com.northstar.contacts.AutomationPausedException} for a conversation whose
- * automation is paused (step 2.9c); {@link #queueStaffReply} as an admin or staff member (step 2.9b). Every send for a
+ * automation is paused (step 2.9c); {@link #queueStaffReply} and {@link #queueEditForLead} as an admin or staff member
+ * (steps 2.9b and 3.7c). Every send for a
  * lead goes through {@link #queueForLead} (step 3.5b: the engine's, through workflow's ClientMessages port, and the
  * AI's from Phase 4), so its message names the lead; {@link #queueText} and {@link #queueTemplate} queue a send that
  * names none (the Phase 2 gate's tool). The idempotency key names the send:
@@ -98,6 +99,18 @@ public interface WhatsAppMessages {
      * @see com.northstar.contacts.OutboundMessages#queueStaffReply for the refusals
      */
     Queued queueStaffReply(UUID conversationId, OutboundContent content, String idempotencyKey);
+
+    /**
+     * The caller's edit of a lead's send waiting for review (step 3.7c, workflow-spec.md section 9), an admin's or a
+     * staff member's, inside their transaction: a new staff message from the caller's own membership in the original
+     * message's conversation, naming the lead, and its send action, with the lead, key, mode, approval, stage entry and
+     * step (naming the send it replaces) given. The message ID derives from the tenant and the key, as for
+     * {@link #queueForLead}. A paused conversation does not refuse it; a text to an opted-out contact under W32's staff
+     * reply exception is audited as {@code message.sent_after_opt_out}.
+     *
+     * @see com.northstar.contacts.OutboundMessages#queueStaffEdit for the refusals
+     */
+    Queued queueEditForLead(UUID originalMessageId, OutboundMessages.Edit edit, ForLead lead);
 
     /**
      * Cancels the sends of these messages that have not run yet (pending, waiting for review, or paused), each with

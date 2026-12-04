@@ -11,8 +11,12 @@ import com.northstar.jobs.SystemScope;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
+import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Approvals;
+import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.MoveReason;
+import com.northstar.workflow.NewAction;
 import com.northstar.workflow.OutboundCancellation;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -41,7 +45,9 @@ import org.springframework.web.context.request.RequestContextHolder;
  * client its message (the message and its send, after the lead), against the same paths and a delivery status of the
  * lead's earlier message (that message, then the lead's key for its event). Since step 3.7b also a member's decision on
  * the lead's action waiting for review (the lead, then the action, then its closing), against the engine, a take over
- * and an opt-out. Each path takes its locks in the same
+ * and an opt-out. Since step 3.7c also a member's edit of the lead's send waiting for review (the send's contact
+ * shared and its conversation, then the lead, the action, its replacement and the draft's closing), against the same
+ * paths. Each path takes its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -53,6 +59,7 @@ class EngineLockOrderTests {
     private final ProcessEngineEventHandler job;
     private final FireTimerHandler fireJob;
     private final Approvals approvals;
+    private final ClientMessages clients;
     private final ConversationControl control;
     private final OutboundCancellation cancellation;
     private final TransactionTemplate transactions;
@@ -66,6 +73,7 @@ class EngineLockOrderTests {
             @Autowired ProcessEngineEventHandler job,
             @Autowired FireTimerHandler fireJob,
             @Autowired Approvals approvals,
+            @Autowired ClientMessages clients,
             @Autowired ConversationControl control,
             @Autowired OutboundCancellation cancellation,
             @Autowired PlatformTransactionManager transactionManager,
@@ -74,6 +82,7 @@ class EngineLockOrderTests {
         this.job = job;
         this.fireJob = fireJob;
         this.approvals = approvals;
+        this.clients = clients;
         this.control = control;
         this.cancellation = cancellation;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -260,6 +269,106 @@ class EngineLockOrderTests {
                             .single())
                     .as("round %d: decided or cancelled, never left waiting", round)
                     .isIn("pending", "cancelled");
+        }
+    }
+
+    @Test
+    void anEditTheEngineATakeOverAndAnOptOutOnOneLeadNeverDeadlock() throws Exception {
+        // The setup queues the draft as the engine does, on this thread: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, SEND_CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            UUID entry = UUID.randomUUID();
+            UUID lead = admin.sql("""
+                            insert into northstar.leads
+                              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin,
+                               stage_entry_id)
+                            values (:t, :c, :v, :version, 'new', 'direct', :entry) returning id""")
+                    .param("t", tenant)
+                    .param("c", contact)
+                    .param("v", conversation)
+                    .param("version", version)
+                    .param("entry", entry)
+                    .query(UUID.class)
+                    .single();
+            // A step's text send that staff approve, queued through the engine's own port.
+            UUID draft = SystemScope.call(
+                    tenant,
+                    () -> transactions.execute(status -> ((ClientMessages.Queued) clients.queue(
+                                    new ClientMessages.Send(
+                                            lead,
+                                            conversation,
+                                            entry,
+                                            new NewAction.Step(0, "send_thank_you"),
+                                            "step:" + entry + ":0:send_thank_you",
+                                            ActionMode.APPROVAL,
+                                            ActionApproval.STAFF),
+                                    new ClientMessages.Message("Test text", null),
+                                    ClientMessages.Choice.BY_WINDOW))
+                            .action()
+                            .id()));
+            UUID message = message(tenant, lead, "1 second");
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        try {
+                            // The send's contact (shared) and conversation, the lead, the action: section 6's order.
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> approvals.edit(draft, new ClientMessages.Edit.Text("Test edited text")));
+                        } catch (ApiException refused) {
+                            // Another path got there first (cancelled it, or moved and closed the lead): no deadlock.
+                            assertThat(refused.code()).isIn("already_decided", "lead_closed", "action_stale");
+                        }
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        job.run(new ProcessEngineEvent(tenant, message));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        TenantScope.call(asOwner, () -> transactions.execute(status -> control.takeOver(conversation)));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    appJdbc.sql(
+                                                    "select id from northstar.contacts where tenant_id = :t and id = :c for update")
+                                            .param("t", tenant)
+                                            .param("c", contact)
+                                            .query(UUID.class)
+                                            .single();
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            assertThat(admin.sql("select status from northstar.actions where id = :id")
+                            .param("id", draft)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: edited or cancelled, never left waiting", round)
+                    .isEqualTo("cancelled");
         }
     }
 
