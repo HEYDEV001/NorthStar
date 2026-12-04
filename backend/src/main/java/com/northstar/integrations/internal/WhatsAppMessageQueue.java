@@ -174,6 +174,45 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
     }
 
     @Override
+    public Queued queueEditForLead(UUID originalMessageId, OutboundMessages.Edit edit, ForLead lead) {
+        Objects.requireNonNull(originalMessageId, "originalMessageId");
+        Objects.requireNonNull(edit, "edit");
+        Objects.requireNonNull(lead, "lead");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("Edits are queued by admins and staff only");
+        }
+        UUID messageId = leadMessageIdFor(context.tenantId(), lead.idempotencyKey());
+        return transactions.execute(status -> {
+            OutboundMessages.StaffReplyQueued message = messages.queueStaffEdit(
+                    messageId, originalMessageId, edit, lead.leadId(), WhatsAppSendHandler.WINDOW_SAFETY_MARGIN);
+            Actions.Created created = actions.create(new NewAction(
+                    SEND_TYPE,
+                    lead.idempotencyKey(),
+                    lead.mode(),
+                    lead.approval(),
+                    WhatsAppSendHandler.payloadFor(messageId),
+                    lead.leadId(),
+                    lead.stageEntryId(),
+                    message.recipientContactId(),
+                    lead.step(),
+                    lead.timerId()));
+            if (message.stored() && message.afterOptOut()) audit.record(SENT_AFTER_OPT_OUT, "messages", messageId);
+            log.info(
+                    "whatsapp.send.edit_queued message_id={} action_id={} lead_id={} replaces_action_id={} created={}"
+                            + " status={} after_opt_out={}",
+                    messageId,
+                    created.action().id(),
+                    lead.leadId(),
+                    lead.step() == null ? null : lead.step().replaces(),
+                    created.created(),
+                    created.action().status(),
+                    message.afterOptOut());
+            return new Queued(messageId, created.action(), created.created());
+        });
+    }
+
+    @Override
     public int cancelQueuedSends(Collection<UUID> messageIds, String reason) {
         Objects.requireNonNull(messageIds, "messageIds");
         Objects.requireNonNull(reason, "reason");

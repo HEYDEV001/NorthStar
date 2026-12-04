@@ -3,6 +3,7 @@ package com.northstar.contacts;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -112,6 +113,69 @@ public interface OutboundMessages {
             UUID messageId, UUID conversationId, OutboundContent content, Duration windowMargin);
 
     /**
+     * Locks an outbound message's contact (shared), then its conversation, for an admin's or a staff member's edit of it
+     * (step 3.7c): the order every path that writes a message takes, so the caller may lock what comes after (a lead,
+     * an action). Read under the caller's own access: false, with nothing locked, for a message they may not see (a staff
+     * member's other conversations, P11), an inbound one, or another tenant's (P9).
+     */
+    boolean lockForStaffEdit(UUID messageId);
+
+    /**
+     * A member's new wording for a queued message (step 3.7c): new text for a text message, or new values for a template
+     * message, which keeps its template and language. Message text: never logged.
+     */
+    sealed interface Edit {
+
+        /** New text, as a text message holds it (1 to 4096 characters, not blank). */
+        record Text(String body) implements Edit {
+
+            public Text {
+                new OutboundContent.Text(body); // its rules
+            }
+
+            @Override
+            public String toString() {
+                return "Edit.Text[redacted]";
+            }
+        }
+
+        /** New values for the message's template. */
+        record Values(TemplateParameters parameters) implements Edit {
+
+            public Values {
+                Objects.requireNonNull(parameters, "parameters");
+            }
+        }
+    }
+
+    /**
+     * Queues, under this message ID, the caller's own edit of the queued message {@code originalId} for {@code leadId}
+     * (step 3.7c, an admin's or a staff member's, inside their transaction): a new staff message from the caller's own
+     * active membership in the original's conversation, naming the lead. Takes the original's contact's shared lock and
+     * its conversation's lock (again, after {@link #lockForStaffEdit}), then decides, with {@code windowMargin} on the
+     * database's clock:
+     *
+     * <ol>
+     *   <li>the edit must be the original's kind: text for a text, values for a template (422 {@code edit_shape_invalid});
+     *   <li>text only inside the window, and to an opted-out contact only inside the window the client opened by writing
+     *       after their latest opt-out (W32's staff reply exception, step 2.9b);
+     *   <li>values for the original's template and language, inside or outside the window, never to an opted-out
+     *       contact, matching the template's variables (its status is read when the send runs, W34);
+     * </ol>
+     *
+     * <p>then stores the message as queued and moves the conversation's latest activity. A paused conversation does not
+     * refuse it, and a closed one is not reopened. Nothing is stored when a check fails. The answer's {@code stored} is
+     * false when the message was already stored under this ID (a repeat: nothing more is stored), and
+     * {@code reopened} is always false.
+     *
+     * @throws com.northstar.api.NotFoundException the original is not visible to the caller (P9, P11)
+     * @throws com.northstar.api.UnprocessableException {@code edit_shape_invalid}
+     * @throws com.northstar.api.ConflictException {@code window_closed} or {@code contact_opted_out}
+     * @throws com.northstar.api.BadRequestException {@code template_values_mismatch} or {@code template_values_too_large}
+     */
+    StaffReplyQueued queueStaffEdit(UUID messageId, UUID originalId, Edit edit, UUID leadId, Duration windowMargin);
+
+    /**
      * The outbound message with this ID as the sender needs it, or empty if the current tenant has none. The window is
      * open only while {@code conversations.window_expires_at} is more than {@code windowMargin} away on the database's
      * clock; a conversation with no inbound message has no window.
@@ -120,14 +184,18 @@ public interface OutboundMessages {
 
     /**
      * An outbound message as the list of actions waiting for review shows its send's draft (step 3.7b): its type
-     * ({@code text} or {@code template}), its text (a template's as rendered), and a template's name and language.
-     * Read by an admin or a staff member under their own access (a staff member's own conversations only, P11): empty
-     * for a message they may not see, an inbound one, or one of another type.
+     * ({@code text} or {@code template}), its text (a template's as rendered), and a template's name, language and
+     * values (step 3.7c). Read by an admin or a staff member under their own access (a staff member's own conversations
+     * only, P11): empty for a message they may not see, an inbound one, or one of another type.
      */
     Optional<Draft> draft(UUID messageId);
 
-    /** A queued message's draft: its type, text, and a template's name and language (null for a text). Never logged. */
-    record Draft(String type, String body, String templateName, String templateLanguage) {
+    /**
+     * A queued message's draft: its type, text, and a template's name, language and values (null for a text). Never
+     * logged.
+     */
+    record Draft(
+            String type, String body, String templateName, String templateLanguage, TemplateParameters parameters) {
 
         @Override
         public String toString() {

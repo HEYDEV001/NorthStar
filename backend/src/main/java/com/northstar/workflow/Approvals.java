@@ -8,7 +8,7 @@ import java.util.UUID;
 
 /**
  * Deciding actions that wait for review (step 3.7b, workflow-spec.md section 9): the list of waiting actions, Approve
- * and Reject. For people only: an admin decides any waiting action of the business, a staff member a {@code staff}
+ * and Reject, and Edit (step 3.7c). For people only: an admin decides any waiting action of the business, a staff member a {@code staff}
  * action of a lead assigned to them. Each method runs in the caller's tenant scope, in its own transaction, or in the
  * caller's when there is one (the API's, which claims the request's key in it).
  *
@@ -38,6 +38,17 @@ public interface Approvals {
 
     /** Rejects the waiting action: it is cancelled, and its lead moves to Needs Human with this reason. */
     Decided reject(UUID actionId, MoveReason reason);
+
+    /**
+     * Edits the waiting action (step 3.7c): a step's WhatsApp send of a lead, whose message the caller rewrites (new
+     * text for a text, new values for a template). It is cancelled as {@code review_edited}, and a staff message from
+     * the caller replaces it in its step, queued at once ({@link ClientMessages#queueEdited}); the answer names the
+     * replacement. Before the decision's own checks, the send's contact and conversation are locked; then, after them:
+     * 422 {@code action_not_editable} (any other action), {@code edit_shape_invalid}; 409 {@code window_closed},
+     * {@code contact_opted_out}; 400 {@code template_values_mismatch}, {@code template_values_too_large}. A send in a
+     * conversation the caller may not read (a staff member's other conversations, P11) is 404.
+     */
+    Decided edit(UUID actionId, ClientMessages.Edit edit);
 
     /** Where a page ends: the last item's creation time (as stored, to the microsecond) and ID, which breaks ties. */
     record Position(Instant createdAt, UUID id) {
@@ -82,8 +93,11 @@ public interface Approvals {
         }
     }
 
-    /** An action as decided (or as it now is), and its lead's stage (null for a lead-less action). */
-    record Decided(ActionView action, LeadMoves.LeadStage lead) {
+    /**
+     * An action as decided (or as it now is), its lead's stage (null for a lead-less action), and the action that
+     * replaces it in its step (an edit's new send; null when none does).
+     */
+    record Decided(ActionView action, LeadMoves.LeadStage lead, ActionView replacement) {
 
         public Decided {
             Objects.requireNonNull(action, "action");

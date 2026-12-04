@@ -1,5 +1,9 @@
 package com.northstar.workflow;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -17,10 +21,17 @@ public interface ActionDrafts {
 
     /**
      * A drafted message: its kind ({@code text} or {@code template}), its text as the client would read it (a template's
-     * rendered body), and for a template its name and language. The text is the client's to read, so it is never
-     * logged: toString shows the kind only.
+     * rendered body), and for a template its name, language and values (step 3.7c): positional ({@code values}, in
+     * order) or named ({@code namedValues}), one of them, an empty list for a template without variables. The text and
+     * values are the client's to read, so they are never logged: toString shows the kind only.
      */
-    record Draft(String kind, String text, String templateName, String templateLanguage) {
+    record Draft(
+            String kind,
+            String text,
+            String templateName,
+            String templateLanguage,
+            List<String> values,
+            Map<String, String> namedValues) {
 
         public Draft {
             Objects.requireNonNull(kind, "kind");
@@ -30,6 +41,12 @@ public interface ActionDrafts {
             if (kind.equals("template") != (templateName != null && templateLanguage != null)) {
                 throw new IllegalArgumentException("A template draft, and only one, names its template");
             }
+            if (kind.equals("template") == (values == null && namedValues == null)
+                    || (values != null && namedValues != null)) {
+                throw new IllegalArgumentException("A template draft, and only one, has positional or named values");
+            }
+            values = values == null ? null : List.copyOf(values);
+            namedValues = namedValues == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(namedValues));
         }
 
         @Override

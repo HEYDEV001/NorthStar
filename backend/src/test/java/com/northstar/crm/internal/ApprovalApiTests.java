@@ -236,6 +236,88 @@ class ApprovalApiTests {
     }
 
     @Test
+    void editingAnswersWithTheDraftAsDecidedAndItsReplacement() {
+        Team team = team();
+        Lead lead = lead(team, team.staff());
+        windowOpen(lead);
+        UUID draft = send(team, lead, "text", "Your quote is ready", null, 10);
+
+        JsonNode edited = json(edit(team.staffUser(), draft, "{\"text\": \"Test edited text\"}", key()), 200);
+
+        assertThat(edited.get("action").get("id").stringValue()).isEqualTo(draft.toString());
+        assertThat(edited.get("action").get("status").stringValue()).isEqualTo("cancelled");
+        assertThat(edited.get("action").get("cancelReason").stringValue()).isEqualTo("review_edited");
+        assertThat(edited.get("action").get("reviewDecision").stringValue()).isEqualTo("edited");
+        assertThat(edited.get("action").get("approverMembershipId").stringValue())
+                .isEqualTo(team.staff().toString());
+        JsonNode replacement = edited.get("replacement");
+        assertThat(replacement.get("type").stringValue()).isEqualTo("whatsapp.send");
+        assertThat(replacement.get("status").stringValue()).isEqualTo("pending");
+        assertThat(replacement.get("approval").isNull()).isTrue();
+        assertThat(replacement.get("mode").stringValue()).isEqualTo("approval");
+        assertThat(replacement.get("leadId").stringValue()).isEqualTo(lead.id().toString());
+        assertThat(edited.get("lead").get("stage").stringValue()).isEqualTo("work");
+        assertThat(code(as(team.staffUser(), draft, "approve", key()))).isEqualTo("already_decided");
+        assertThat(code(edit(team.adminUser(), draft, "{\"text\": \"Again\"}", key())))
+                .isEqualTo("already_decided");
+    }
+
+    @Test
+    void anEditSaysOneThingAndAnotherBusinesssDraftIsNotFound() {
+        Team team = team();
+        Lead lead = lead(team, team.staff());
+        windowOpen(lead);
+        UUID draft = send(team, lead, "text", "Your quote is ready", null, 10);
+
+        assertThat(code(edit(team.staffUser(), draft, "{}", key()))).isEqualTo("edit_invalid");
+        assertThat(code(edit(team.staffUser(), draft, "{\"text\": \"Hi\", \"values\": []}", key())))
+                .isEqualTo("edit_invalid");
+        assertThat(code(edit(team.staffUser(), draft, "{\"text\": \"  \"}", key())))
+                .isEqualTo("edit_invalid");
+        assertThat(code(edit(team.staffUser(), draft, "{\"text\": \"Hi\"}", null)))
+                .isEqualTo("idempotency_key_required");
+        assertThat(code(edit(team.staffUser(), draft, "{\"values\": [\"Hi\"]}", key())))
+                .isEqualTo("edit_shape_invalid");
+        Team other = team();
+        assertThat(code(edit(other.adminUser(), draft, "{\"text\": \"Hi\"}", key())))
+                .as("P9")
+                .isEqualTo("not_found");
+        assertThat(status(draft)).isEqualTo("needs_review");
+        assertThat(auditCount(draft)).isZero();
+    }
+
+    @Test
+    void P21_doubleEditWithOneKeyEditsOnce() throws Exception {
+        Team team = team();
+        Lead lead = lead(team, team.staff());
+        windowOpen(lead);
+        UUID draft = send(team, lead, "text", "Your quote is ready", null, 10);
+        String key = key();
+        String body = "{\"text\": \"Test edited text\"}";
+
+        List<MvcTestResult> results = together(2, () -> edit(team.staffUser(), draft, body, key));
+
+        List<String> replacements = new ArrayList<>();
+        for (MvcTestResult result : results) {
+            assertThat(result).hasStatus(200);
+            replacements.add(json(result).get("replacement").get("id").stringValue());
+        }
+        assertThat(replacements)
+                .as("the repeat answers with the same replacement")
+                .containsOnly(replacements.getFirst());
+        assertThat(admin.sql("select count(*) from northstar.actions where replaces_action_id = :id")
+                        .param("id", draft)
+                        .query(Long.class)
+                        .single())
+                .isOne();
+        assertThat(auditCount(draft)).isOne();
+        assertThat(keyCount(team, key)).isOne();
+        assertThat(code(edit(team.staffUser(), draft, "{\"text\": \"Other text\"}", key)))
+                .as("the same key with another edit")
+                .isEqualTo("idempotency_key_reused");
+    }
+
+    @Test
     void P21_doubleApproveWithOneKeyDecidesOnce() throws Exception {
         Team team = team();
         Lead lead = lead(team, team.staff());
@@ -502,6 +584,25 @@ class ApprovalApiTests {
                 .content("{\"reason\": \"" + reason + "\"}");
         if (idempotencyKey != null) post = post.header("Idempotency-Key", idempotencyKey);
         return post.exchange();
+    }
+
+    private MvcTestResult edit(UUID user, UUID action, String body, String idempotencyKey) {
+        var post = mvc.post()
+                .uri("/api/v1/approvals/" + action + "/edit")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + tokens.forUser(user))
+                .header(LogContext.REQUEST_ID_HEADER, REQUEST_ID)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body);
+        if (idempotencyKey != null) post = post.header("Idempotency-Key", idempotencyKey);
+        return post.exchange();
+    }
+
+    /** The client wrote an hour ago: the 24-hour window is open. */
+    private void windowOpen(Lead lead) {
+        admin.sql("update northstar.conversations set last_inbound_at = now() - interval '1 hour',"
+                        + " last_contact_message_at = now() - interval '1 hour' where id = :id")
+                .param("id", lead.conversation())
+                .update();
     }
 
     /** A 404 to an approve, with its request ID left out, so two can be compared. */

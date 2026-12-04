@@ -143,6 +143,26 @@ class OutboundMessagesService implements OutboundMessages {
             update northstar.conversations set status = 'open'
             where tenant_id = ? and id = ? and status = 'closed'""";
 
+    // A staff edit's original (step 3.7c), under the caller's own access (messages_staff_assigned, P11): its
+    // conversation, and for a template its template's text and variables, from which the new values are rendered.
+    private static final String EDIT_ORIGINAL = """
+            select m.conversation_id, m.type, m.template_id, t.body as template_body,
+                   t.variables::text as template_variables
+            from northstar.messages m
+            left join northstar.message_templates t on t.tenant_id = m.tenant_id and t.id = m.template_id
+            where m.tenant_id = ? and m.id = ? and m.direction = 'out'""";
+
+    private static final String MESSAGE_EXISTS = """
+            select exists (select from northstar.messages where tenant_id = ? and id = ?)""";
+
+    // A staff edit (step 3.7c): a staff message that names its lead.
+    private static final String INSERT_STAFF_EDIT = """
+            insert into northstar.messages
+              (id, tenant_id, conversation_id, lead_id, direction, sender_type, sender_membership_id, type, body,
+               template_id, template_params, status)
+            values (?, ?, ?, ?, 'out', 'staff', ?, ?, ?, ?, cast(? as jsonb), 'queued')
+            on conflict (id) do nothing""";
+
     // The stored message's recipient: the contact of the conversation it is in, which for a repeated ID may be the
     // first call's conversation.
     private static final String STORED_RECIPIENT = """
@@ -191,7 +211,8 @@ class OutboundMessagesService implements OutboundMessages {
     // A send's draft (step 3.7b), under the caller's own access: messages_staff_assigned limits a staff member to their
     // own conversations' messages.
     private static final String DRAFT = """
-            select m.type, m.body, t.name as template_name, t.language as template_language
+            select m.type, m.body, t.name as template_name, t.language as template_language,
+                   m.template_params::text as template_params
             from northstar.messages m
             left join northstar.message_templates t on t.tenant_id = m.tenant_id and t.id = m.template_id
             where m.tenant_id = ? and m.id = ? and m.direction = 'out' and m.type in ('text', 'template')""";
@@ -491,8 +512,140 @@ class OutboundMessagesService implements OutboundMessages {
                         row.getString("type"),
                         row.getString("body"),
                         row.getString("template_name"),
-                        row.getString("template_language")))
+                        row.getString("template_language"),
+                        "template".equals(row.getString("type")) ? parameters(row.getString("template_params")) : null))
                 .optional();
+    }
+
+    @Override
+    public boolean lockForStaffEdit(UUID messageId) {
+        Objects.requireNonNull(messageId, "messageId");
+        UUID tenant = staffTenant("A message is edited by admins and staff only");
+        Optional<EditOriginal> original = editOriginal(tenant, messageId);
+        if (original.isEmpty()) return false;
+        lockForStaffWrite(tenant, original.get().conversationId(), Duration.ZERO);
+        return true;
+    }
+
+    @Override
+    public StaffReplyQueued queueStaffEdit(
+            UUID messageId, UUID originalId, Edit edit, UUID leadId, Duration windowMargin) {
+        Objects.requireNonNull(messageId, "messageId");
+        Objects.requireNonNull(originalId, "originalId");
+        Objects.requireNonNull(edit, "edit");
+        Objects.requireNonNull(leadId, "leadId");
+        if (windowMargin == null || windowMargin.isNegative()) throw new IllegalArgumentException("windowMargin < 0");
+        UUID tenant = staffTenant("A message is edited by admins and staff only");
+        UUID sender = directory
+                .currentMembershipId()
+                .orElseThrow(() -> new ForbiddenException("no_active_membership", "This account has no membership"));
+        EditOriginal original =
+                editOriginal(tenant, originalId).orElseThrow(() -> new NotFoundException("message", originalId));
+        UUID conversationId = original.conversationId();
+        LockedForStaff locked = lockForStaffWrite(tenant, conversationId, windowMargin);
+        ReplyState state = locked.state();
+        if (Boolean.TRUE.equals(jdbc.sql(MESSAGE_EXISTS)
+                .param(tenant)
+                .param(messageId)
+                .query(Boolean.class)
+                .single())) {
+            return new StaffReplyQueued(messageId, locked.recipient(), false, false, false);
+        }
+
+        String body;
+        String parameters = null;
+        switch (edit) {
+            case Edit.Text text -> {
+                if (!"text".equals(original.type())) throw shapeInvalid();
+                if (state.optedOut()) {
+                    if (!state.replyAfterOptOutOpen()) throw optedOut();
+                } else if (!state.windowOpen()) {
+                    throw new ConflictException(
+                            "window_closed", "Outside the 24-hour window only an approved template can be sent");
+                }
+                body = text.body();
+                requireNoNul(body);
+            }
+            case Edit.Values values -> {
+                if (!"template".equals(original.type())) throw shapeInvalid();
+                if (state.optedOut()) throw optedOut();
+                try {
+                    parameters = parametersJson(values.parameters(), json);
+                } catch (IllegalArgumentException tooLarge) {
+                    throw new BadRequestException("template_values_too_large", "Template values are at most 8 KB");
+                }
+                try {
+                    body = TemplateText.render(
+                            original.templateBody(), original.templateVariables(), values.parameters(), json);
+                } catch (IllegalArgumentException mismatch) {
+                    throw new BadRequestException(
+                            "template_values_mismatch", "The values do not match the template's variables");
+                }
+            }
+        }
+
+        int inserted = jdbc.sql(INSERT_STAFF_EDIT)
+                .param(messageId)
+                .param(tenant)
+                .param(conversationId)
+                .param(leadId)
+                .param(sender)
+                .param(original.type())
+                .param(body)
+                .param(original.templateId())
+                .param(parameters)
+                .update();
+        if (inserted != 1) throw new IllegalStateException("An edit's message was stored meanwhile");
+        jdbc.sql(TOUCH_CONVERSATION).param(tenant).param(conversationId).update();
+        return new StaffReplyQueued(messageId, locked.recipient(), true, state.optedOut(), false);
+    }
+
+    private Optional<EditOriginal> editOriginal(UUID tenant, UUID messageId) {
+        return jdbc.sql(EDIT_ORIGINAL)
+                .param(tenant)
+                .param(messageId)
+                .query((row, n) -> new EditOriginal(
+                        row.getObject("conversation_id", UUID.class),
+                        row.getString("type"),
+                        row.getObject("template_id", UUID.class),
+                        row.getString("template_body"),
+                        row.getString("template_variables")))
+                .optional();
+    }
+
+    /**
+     * The conversation's contact under a shared lock, then the conversation's own lock, with what a staff member's
+     * message needs to know (LOCK_FOR_STAFF_REPLY), each window with this margin.
+     */
+    private LockedForStaff lockForStaffWrite(UUID tenant, UUID conversationId, Duration windowMargin) {
+        UUID recipient = jdbc.sql(LOCK_RECIPIENT)
+                .param(tenant)
+                .param(conversationId)
+                .query(UUID.class)
+                .optional()
+                .orElseThrow(() -> new NotFoundException("conversation", conversationId));
+        ReplyState state = jdbc.sql(LOCK_FOR_STAFF_REPLY)
+                .param("margin", Math.toIntExact(windowMargin.toSeconds()))
+                .param("tenant", tenant)
+                .param("conversation", conversationId)
+                .query((row, n) -> new ReplyState(
+                        row.getBoolean("closed"),
+                        row.getBoolean("window_open"),
+                        row.getBoolean("opted_out"),
+                        row.getBoolean("reply_after_opt_out_open")))
+                .single();
+        return new LockedForStaff(recipient, state);
+    }
+
+    private static UUID staffTenant(String refusal) {
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) throw new IllegalStateException(refusal);
+        return context.tenantId();
+    }
+
+    private static UnprocessableException shapeInvalid() {
+        return new UnprocessableException(
+                "edit_shape_invalid", "A text message takes new text, and a template message new values");
     }
 
     @Override
@@ -694,6 +847,13 @@ class OutboundMessagesService implements OutboundMessages {
 
     /** A staff reply's conversation as its checks need it, read under the conversation's lock. */
     private record ReplyState(boolean closed, boolean windowOpen, boolean optedOut, boolean replyAfterOptOutOpen) {}
+
+    /** A staff edit's original message: its conversation, type, and template (null for a text). */
+    private record EditOriginal(
+            UUID conversationId, String type, UUID templateId, String templateBody, String templateVariables) {}
+
+    /** A conversation locked for a staff member's message: its contact, and its state. */
+    private record LockedForStaff(UUID recipient, ReplyState state) {}
 
     /** A template as a staff reply needs it. */
     private record ReplyTemplate(String status, String body, String variables) {}
