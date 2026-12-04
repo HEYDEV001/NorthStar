@@ -3,6 +3,7 @@ package com.northstar.integrations;
 import com.northstar.contacts.OutboundContent;
 import com.northstar.contacts.OutboundMessages;
 import com.northstar.contacts.TemplateParameters;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.NewAction;
@@ -36,13 +37,13 @@ public interface WhatsAppMessages {
     /**
      * A send for a lead (step 3.5b): the lead, the action's own idempotency key (a step's is
      * {@code step:<stage entry>:<step index>:<action name>}, workflow-spec.md section 10; at most 200 characters), its
-     * mode and whether it waits for review, and the stage entry and step that send it (null for a send no step makes).
+     * mode and who may approve it (step 3.7a; none: it does not wait for review), and the stage entry and step that send it (null for a send no step makes).
      */
     record ForLead(
             UUID leadId,
             String idempotencyKey,
             ActionMode mode,
-            boolean needsReview,
+            ActionApproval approval,
             UUID stageEntryId,
             NewAction.Step step,
             UUID timerId) {
@@ -52,16 +53,17 @@ public interface WhatsAppMessages {
                 UUID leadId,
                 String idempotencyKey,
                 ActionMode mode,
-                boolean needsReview,
+                ActionApproval approval,
                 UUID stageEntryId,
                 NewAction.Step step) {
-            this(leadId, idempotencyKey, mode, needsReview, stageEntryId, step, null);
+            this(leadId, idempotencyKey, mode, approval, stageEntryId, step, null);
         }
 
         public ForLead {
             Objects.requireNonNull(leadId, "leadId");
             Objects.requireNonNull(idempotencyKey, "idempotencyKey");
             Objects.requireNonNull(mode, "mode");
+            if (approval == null) approval = ActionApproval.NONE;
             if (idempotencyKey.isBlank() || idempotencyKey.length() > 200) {
                 throw new IllegalArgumentException("An action's idempotency key is 1 to 200 characters");
             }

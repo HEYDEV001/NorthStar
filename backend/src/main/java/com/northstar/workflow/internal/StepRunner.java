@@ -1,9 +1,12 @@
 package com.northstar.workflow.internal;
 
 import com.northstar.tenancy.TenantScope;
+import com.northstar.tenancy.TenantSettings;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Actions;
+import com.northstar.workflow.ApprovalRules;
 import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.NewAction;
 import com.northstar.workflow.StepActions;
@@ -76,6 +79,7 @@ class StepRunner {
     private final ClientMessages clients;
     private final StageTimers timers;
     private final TimerRows timerRows;
+    private final TenantSettings settings;
 
     StepRunner(
             StepRunRows rows,
@@ -85,7 +89,8 @@ class StepRunner {
             Actions actions,
             ClientMessages clients,
             StageTimers timers,
-            TimerRows timerRows) {
+            TimerRows timerRows,
+            TenantSettings settings) {
         this.rows = rows;
         this.executors = executors;
         this.changes = changes;
@@ -94,6 +99,7 @@ class StepRunner {
         this.clients = clients;
         this.timers = timers;
         this.timerRows = timerRows;
+        this.settings = settings;
     }
 
     /**
@@ -269,8 +275,7 @@ class StepRunner {
                 timer.stageEntryId(),
                 index,
                 steps.get(index),
-                mode(graph),
-                graph.approval(lead.stage()),
+                mode(),
                 timer.startedAt());
         send.send(timer.stepAction());
         timerRows.finish(timerId, send.refused);
@@ -309,12 +314,14 @@ class StepRunner {
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         boolean queued = false;
+        ActionMode mode = null;
         for (StepRunRows.StepAction failed : created) {
             if (!"failed".equals(failed.status())
                     || !ClientMessages.WINDOW_CLOSED_NO_TEMPLATE.equals(failed.errorCode())
                     || replaced.contains(failed.id())) {
                 continue;
             }
+            if (mode == null) mode = mode();
             ClientMessages.Result result = clients.queue(
                     new ClientMessages.Send(
                             leadId,
@@ -322,8 +329,9 @@ class StepRunner {
                             entry,
                             new NewAction.Step(index, failed.action(), failed.id()),
                             failed.key() + TEMPLATE_KEY_SUFFIX,
-                            mode(graph),
-                            graph.approval(lead.stage())),
+                            mode,
+                            // W33's template send follows the row of the send it replaces (section 9).
+                            approval(failed.action(), mode, step, ActionApproval.NONE)),
                     step.message(),
                     ClientMessages.Choice.TEMPLATE);
             switch (result) {
@@ -382,16 +390,8 @@ class StepRunner {
                 entry,
                 index,
                 step.type());
-        RunActions created = new RunActions(
-                leadId,
-                lead.contactId(),
-                lead.conversationId(),
-                entry,
-                index,
-                step,
-                mode(graph),
-                graph.approval(lead.stage()),
-                at);
+        RunActions created =
+                new RunActions(leadId, lead.contactId(), lead.conversationId(), entry, index, step, mode(), at);
         executor.start(new StepRun(
                 leadId,
                 lead.contactId(),
@@ -426,8 +426,17 @@ class StepRunner {
                 reason == null ? "" : " reason=" + reason);
     }
 
-    private static ActionMode mode(WorkflowGraph graph) {
-        return graph.approvalMode() ? ActionMode.APPROVAL : ActionMode.AUTOMATIC;
+    /** The business's mode now (step 3.7a): its own setting, never the config's (workflow-spec.md section 9). */
+    private ActionMode mode() {
+        return ApprovalRules.mode(settings.approvalMode());
+    }
+
+    /**
+     * Who approves a step's action of this name in this mode: its row of section 9, with a delivery step's
+     * {@code requires_approval}, and at least what the executor asked for.
+     */
+    static ActionApproval approval(String name, ActionMode mode, WorkflowGraph.Step step, ActionApproval atLeast) {
+        return ApprovalRules.forStepAction(name, mode, step.requiresApproval()).atLeast(atLeast);
     }
 
     private StageChanges.LeadRow readLead(UUID leadId) {
@@ -436,8 +445,8 @@ class StepRunner {
     }
 
     /**
-     * The step's handle on its actions: keys, lead, stage entry, approval, mode and the message sent set here, never by
-     * the executor. Remembers the first reason a send was refused, which stops the step.
+     * The step's handle on its actions: keys, lead, stage entry, mode and the message sent set here, never by the
+     * executor; approval by each action's name (section 9), which the executor may only raise. Remembers the first reason a send was refused, which stops the step.
      */
     private final class RunActions implements StepActions {
 
@@ -448,7 +457,6 @@ class StepRunner {
         private final int index;
         private final WorkflowGraph.Step step;
         private final ActionMode mode;
-        private final boolean needsReview;
         private final Instant startedAt;
         private String refused;
 
@@ -460,7 +468,6 @@ class StepRunner {
                 int index,
                 WorkflowGraph.Step step,
                 ActionMode mode,
-                boolean needsReview,
                 Instant startedAt) {
             this.leadId = leadId;
             this.contactId = contactId;
@@ -469,18 +476,18 @@ class StepRunner {
             this.index = index;
             this.step = step;
             this.mode = mode;
-            this.needsReview = needsReview;
             this.startedAt = startedAt;
         }
 
         @Override
-        public ActionView create(String name, String type, String payloadJson, boolean toContact) {
+        public ActionView create(
+                String name, String type, String payloadJson, boolean toContact, ActionApproval atLeast) {
             requireName(name);
             return actions.create(new NewAction(
                             type,
                             key(name),
                             mode,
-                            needsReview,
+                            approval(name, mode, step, atLeast),
                             payloadJson,
                             leadId,
                             entry,
@@ -502,7 +509,7 @@ class StepRunner {
                             new NewAction.Step(index, name),
                             key(name),
                             mode,
-                            needsReview),
+                            approval(name, mode, step, ActionApproval.NONE)),
                     step.message(),
                     ClientMessages.Choice.BY_WINDOW);
             return switch (result) {

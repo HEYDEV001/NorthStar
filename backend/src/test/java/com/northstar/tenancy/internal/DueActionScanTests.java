@@ -94,8 +94,10 @@ class DueActionScanTests {
     private void action(UUID tenant, String status, String nextAttemptAt, String leaseExpiresAt) {
         admin.sql("""
                         insert into northstar.actions
-                          (tenant_id, type, status, idempotency_key, mode, next_attempt_at, lease_expires_at)
-                        values (:t, 'test.fake', :status, :key, 'automatic', %s, %s)""".formatted(nextAttemptAt, leaseExpiresAt))
+                          (tenant_id, type, status, idempotency_key, mode, next_attempt_at, lease_expires_at,
+                           approval)
+                        values (:t, 'test.fake', :status, :key, 'automatic', %s, %s,
+                                case when :status = 'needs_review' then 'admin' end)""".formatted(nextAttemptAt, leaseExpiresAt))
                 .param("t", tenant)
                 .param("status", status)
                 .param("key", "scan:" + UUID.randomUUID())

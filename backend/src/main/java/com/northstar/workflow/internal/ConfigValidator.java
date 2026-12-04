@@ -125,15 +125,43 @@ final class ConfigValidator {
 
     /**
      * The document's notices (step 3.6b, workflow-spec.md section 15): what publishing accepts but the admin should know
-     * about. In format v2, {@code quiet_hours} is ignored at run time ({@value ConfigNotice#QUIET_HOURS_IGNORED}).
-     * Format v1 reports none.
+     * about, in document order. In format v2, {@code quiet_hours} is ignored at run time
+     * ({@value ConfigNotice#QUIET_HOURS_IGNORED}), and so are {@code approval_mode} and each stage's {@code approval}
+     * ({@value ConfigNotice#APPROVAL_IGNORED}, step 3.7a), as the business's own settings apply. Format v1 reports none.
      */
     static List<ConfigNotice> notices(JsonNode document) {
         if (document == null || !document.isObject()) return List.of();
         ConfigFormat format = ConfigFormat.of(document.get("schema_version")).orElse(ConfigFormat.V1);
-        if (!format.stepLists() || !document.has("quiet_hours")) return List.of();
-        return List.of(
-                new ConfigNotice(JsonPath.ROOT.member("quiet_hours").toString(), ConfigNotice.QUIET_HOURS_IGNORED));
+        if (!format.stepLists()) return List.of();
+        List<ConfigNotice> notices = new ArrayList<>();
+        JsonPath root = JsonPath.ROOT;
+        for (Map.Entry<String, JsonNode> member : document.properties()) {
+            switch (member.getKey()) {
+                case "quiet_hours" ->
+                    notices.add(
+                            new ConfigNotice(root.member("quiet_hours").toString(), ConfigNotice.QUIET_HOURS_IGNORED));
+                case "approval_mode" ->
+                    notices.add(
+                            new ConfigNotice(root.member("approval_mode").toString(), ConfigNotice.APPROVAL_IGNORED));
+                case "stages" -> {
+                    JsonNode stages = member.getValue();
+                    if (!stages.isArray()) continue;
+                    for (int index = 0; index < stages.size(); index++) {
+                        JsonNode stage = stages.get(index);
+                        if (stage.isObject() && stage.has("approval")) {
+                            notices.add(new ConfigNotice(
+                                    root.member("stages")
+                                            .index(index)
+                                            .member("approval")
+                                            .toString(),
+                                    ConfigNotice.APPROVAL_IGNORED));
+                        }
+                    }
+                }
+                default -> {}
+            }
+        }
+        return List.copyOf(notices);
     }
 
     private void document(JsonNode node) {

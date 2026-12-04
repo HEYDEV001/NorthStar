@@ -88,7 +88,7 @@ class ActionService implements Actions {
                     && !consent.mayMessage(request.recipientContactId(), request.type(), request.payloadJson());
             String initialStatus;
             if (optedOut) initialStatus = Action.CANCELLED;
-            else if (request.needsReview()) initialStatus = Action.NEEDS_REVIEW;
+            else if (request.approval().needsReview()) initialStatus = Action.NEEDS_REVIEW;
             else initialStatus = Action.PENDING;
             int inserted = actions.insertIfAbsent(
                     UUID.randomUUID(),
@@ -98,6 +98,7 @@ class ActionService implements Actions {
                     initialStatus,
                     request.idempotencyKey(),
                     request.mode().databaseValue(),
+                    request.approval().databaseValue(),
                     request.payloadJson(),
                     Action.PENDING.equals(initialStatus) ? now : null,
                     request.stageEntryId(),

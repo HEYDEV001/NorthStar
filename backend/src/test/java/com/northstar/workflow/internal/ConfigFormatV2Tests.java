@@ -533,6 +533,28 @@ class ConfigFormatV2Tests {
     }
 
     @Test
+    void formatV2sApprovalSettingsAreNoticesInDocumentOrderThatRefuseNothing() {
+        String withApproval = json("{'schema_version': 2, 'approval_mode': true,"
+                + " 'stages': [{'key': 'new', 'name': 'New', 'approval': true,"
+                + " 'exits': [{'to': 'quoted', 'on': 'message.received'}]},"
+                + " {'key': 'quoted', 'name': 'Quoted', 'exits': [{'to': 'won', 'on': 'message.received'}]},"
+                + " {'key': 'won', 'name': 'Won', 'approval': false}, {'key': 'needs_human'}],"
+                + " 'quiet_hours': {'start': '21:00', 'end': '09:00'}}");
+        assertThat(problems(withApproval)).isEmpty();
+        assertThat(ConfigValidator.notices(ConfigJson.stored(withApproval)))
+                .as("the business's approval_mode decides (step 3.7a): each is reported, none refused")
+                .containsExactly(
+                        new ConfigNotice("$.approval_mode", "approval_ignored"),
+                        new ConfigNotice("$.stages[0].approval", "approval_ignored"),
+                        new ConfigNotice("$.stages[2].approval", "approval_ignored"),
+                        new ConfigNotice("$.quiet_hours", "quiet_hours_ignored"));
+        assertThat(ConfigValidator.notices(ConfigJson.stored(json("{'schema_version': 1, 'approval_mode': true,"
+                        + " 'stages': [{'key': 'new', 'name': 'New', 'approval': true}]}"))))
+                .as("format v1 reports none")
+                .isEmpty();
+    }
+
+    @Test
     void everyStepTypeHasItsActionNames() {
         assertThat(ConfigFormatV2.STEP_ACTIONS).containsOnlyKeys(ConfigFormatV1.STEPS.keySet());
         assertThat(ConfigFormatV2.STEP_ACTIONS.get("quote")).containsExactly("send_quote");

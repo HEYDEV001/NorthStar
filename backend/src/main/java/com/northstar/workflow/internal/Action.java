@@ -54,6 +54,10 @@ public class Action {
     @Column(nullable = false, updatable = false)
     private String mode;
 
+    /** Who may approve it, when it waits for review (step 3.7a): 'staff' or 'admin'; null when it never waits. */
+    @Column(updatable = false)
+    private String approval;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(nullable = false, updatable = false)
     private String payload;
@@ -195,6 +199,7 @@ public class Action {
                 type,
                 status,
                 mode,
+                approval,
                 attempts,
                 nextAttemptAt,
                 lastAttemptAt,

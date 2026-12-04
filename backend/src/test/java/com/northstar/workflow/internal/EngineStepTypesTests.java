@@ -33,8 +33,8 @@ import org.springframework.web.context.request.RequestContextHolder;
  * for each ({@link FakeStepExecutors}; {@code close}'s and {@code review_request}'s wrap the app's real ones), against
  * Postgres with RLS on: each type's every action created for the lead with its key, stage entry and recipient, and each
  * one moving the lead along an exit waiting for it (P1: the event processed twice creates each once); a step with no
- * actions of its own finishing at once; a failed action stopping the run; a stage's approval, then the review, the run
- * and the exit; a step's own message queued for its lead, or stopping the step as {@code message_missing}; an executor
+ * actions of its own finishing at once; a failed action stopping the run; a quote waiting for review in approval mode
+ * (step 3.7a), then the review, the run and the exit; a step's own message queued for its lead, or stopping the step as {@code message_missing}; an executor
  * that throws leaving nothing behind, its event tried again; and close's fake running the real executor unless a test
  * plans otherwise.
  */
@@ -192,27 +192,24 @@ class EngineStepTypesTests {
     }
 
     @Test
-    void aStageThatNeedsApprovalWaitsForTheReviewThenRunsAndMovesTheLead() {
-        Shop shop =
-                shop(config("\"approval\": true, \"steps\": [{\"type\": \"invoice\"}], \"exits\": [{\"to\": \"done\","
-                                + " \"on\": \"action.succeeded\", \"action\": \"send_invoice\"}]")
-                        .replace(
-                                "\"template\": \"shoot_production\"",
-                                "\"template\": \"shoot_production\", \"approval_mode\": true"));
+    void anActionWhoseRowSaysSoWaitsForTheReviewThenRunsAndMovesTheLead() {
+        // No approval in the config: the business's approval mode and send_quote's row decide (step 3.7a).
+        Shop shop = shop(config("\"steps\": [{\"type\": \"quote\"}], \"exits\": [{\"to\": \"done\","
+                + " \"on\": \"action.succeeded\", \"action\": \"send_quote\"}]"));
+        data.approvalMode(shop.tenant(), true);
         UUID lead = lead(shop, true);
-        steps.plan(lead, "invoice", create("send_invoice"));
 
         process(shop, event(shop, lead, "message.received"));
         UUID entry = entry(lead);
-        UUID invoice = action(entry, 0, "send_invoice");
+        UUID quote = action(entry, 0, "send_quote");
 
-        assertThat(statusAndMode(invoice)).isEqualTo("needs_review|approval");
-        assertThat(runs(entry)).containsExactly("0|invoice|started|");
+        assertThat(statusAndMode(quote)).isEqualTo("needs_review|approval");
+        assertThat(runs(entry)).containsExactly("0|quote|started|");
 
         TenantScope.call(
-                new TenantContext(shop.tenant(), shop.owner().userId(), Role.ADMIN), () -> actions.approve(invoice));
-        assertThat(statusAndMode(invoice)).isEqualTo("pending|approval");
-        UUID succeeded = succeed(shop, invoice);
+                new TenantContext(shop.tenant(), shop.owner().userId(), Role.ADMIN), () -> actions.approve(quote));
+        assertThat(statusAndMode(quote)).isEqualTo("pending|approval");
+        UUID succeeded = succeed(shop, quote);
         process(shop, succeeded);
 
         assertThat(outcome(succeeded)).isEqualTo("moved");
@@ -327,6 +324,8 @@ class EngineStepTypesTests {
 
     private Shop shop(String config) {
         TestData.Member owner = data.member("admin");
+        // Automatic mode, so that every type's actions run; approval is its own test below (step 3.7a).
+        data.approvalMode(owner.tenantId(), false);
         data.workflow(owner.tenantId(), config);
         return new Shop(owner.tenantId(), owner);
     }
@@ -346,6 +345,8 @@ class EngineStepTypesTests {
     /** A step of this type with the parameters it requires (a payment's kind). */
     private static String step(String type) {
         if ("payment".equals(type)) return "{\"type\": \"payment\", \"params\": {\"kind\": \"full\"}}";
+        // A delivery waits for staff in automatic mode too, unless its step says otherwise (step 3.7a, section 9).
+        if ("delivery".equals(type)) return "{\"type\": \"delivery\", \"params\": {\"requires_approval\": false}}";
         return "{\"type\": \"" + type + "\"}";
     }
 

@@ -272,6 +272,25 @@ class WorkflowEndpointsTests {
     }
 
     @Test
+    void formatV2sApprovalSettingsAreNoticesOnTheValidationAndTheDraftAndNeverARefusal() {
+        Business shop = business();
+        UUID id = workflow(shop);
+        UUID owner = shop.owner().userId();
+        String config = "{\"schema_version\": 2, \"approval_mode\": false,"
+                + " \"stages\": [{\"key\": \"new\", \"name\": \"New\", \"approval\": true}, {\"key\": \"needs_human\"}]}";
+
+        JsonNode validated = json(validate(owner, id, config), 200);
+        assertThat(validated.get("problems").isEmpty()).isTrue();
+        assertThat(problems(validated.get("notices")))
+                .as("the business's approval mode decides (step 3.7a)")
+                .containsExactly("$.approval_mode approval_ignored", "$.stages[0].approval approval_ignored");
+        JsonNode saved = json(saveDraft(owner, id, config, key()), 200);
+        assertThat(saved.get("warnings").isEmpty()).isTrue();
+        assertThat(problems(saved.get("notices")))
+                .containsExactly("$.approval_mode approval_ignored", "$.stages[0].approval approval_ignored");
+    }
+
+    @Test
     void validatingStoresNothingAndAlwaysAnswers200() {
         Business shop = business();
         UUID id = workflow(shop);

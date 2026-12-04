@@ -650,9 +650,10 @@ class TemplateDependentSendsTests {
         executeAction.run(new ExecuteAction(business.tenant(), queued.action().id()));
     }
 
-    /** As an approval-mode send the Phase 3 engine creates: waiting for review. */
+    /** As an approval-mode send the Phase 3 engine creates: waiting for review, by an admin (step 3.7a). */
     private void needsReview(WhatsAppMessages.Queued queued) {
-        admin.sql("update northstar.actions set status = 'needs_review', next_attempt_at = null where id = :id")
+        admin.sql("update northstar.actions set status = 'needs_review', approval = 'admin', next_attempt_at = null"
+                        + " where id = :id")
                 .param("id", queued.action().id())
                 .update();
     }

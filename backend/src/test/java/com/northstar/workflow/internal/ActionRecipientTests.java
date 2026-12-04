@@ -15,6 +15,7 @@ import com.northstar.jobs.SystemScope;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Actions;
@@ -134,7 +135,7 @@ class ActionRecipientTests {
                                 FakeActionHandlers.CONTACT_TYPE,
                                 withoutRecipient,
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 null,
                                 null,
                                 null,
@@ -147,7 +148,7 @@ class ActionRecipientTests {
                                 FakeActionHandlers.TYPE,
                                 withRecipient,
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 null,
                                 null,
                                 null,
@@ -369,7 +370,7 @@ class ActionRecipientTests {
                 FakeActionHandlers.CONTACT_TYPE,
                 key,
                 needsReview ? ActionMode.APPROVAL : ActionMode.AUTOMATIC,
-                needsReview,
+                needsReview ? ActionApproval.ADMIN : ActionApproval.NONE,
                 "{\"message\": \"m-1\"}",
                 null,
                 null,

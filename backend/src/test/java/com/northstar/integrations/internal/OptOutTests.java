@@ -15,6 +15,7 @@ import com.northstar.tenancy.MissingTenantContextException;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
 import com.northstar.workflow.EngineEvents;
@@ -738,7 +739,7 @@ class OptOutTests {
                                 CONTACT_TYPE,
                                 "test:" + UUID.randomUUID(),
                                 needsReview ? ActionMode.APPROVAL : ActionMode.AUTOMATIC,
-                                needsReview,
+                                needsReview ? ActionApproval.ADMIN : ActionApproval.NONE,
                                 null,
                                 customer.lead(),
                                 null,
@@ -754,7 +755,7 @@ class OptOutTests {
                                 NO_RECIPIENT_TYPE,
                                 "test:" + UUID.randomUUID(),
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 null,
                                 lead,
                                 null,

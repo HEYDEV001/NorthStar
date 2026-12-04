@@ -70,7 +70,7 @@ class ClientMessagesAdapter implements ClientMessages {
                         send.leadId(),
                         send.idempotencyKey(),
                         send.mode(),
-                        send.needsReview(),
+                        send.approval(),
                         send.stageEntryId(),
                         send.step(),
                         send.timerId()));

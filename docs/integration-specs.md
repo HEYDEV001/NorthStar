@@ -170,7 +170,8 @@ How step 2.6a sends (decided 21 Nov 2026):
   step's message through workflow's `ClientMessages` port, which this module implements over `WhatsAppMessages`
   (`queueForLead`), inside the engine's transaction for the lead and under its locks (the contact shared, then the
   conversation, as every send). The message names its lead (`messages.lead_id`); the send action carries the step's
-  key, lead, stage entry, step and action name, and the stage's approval (`workflow-spec.md` section 9). The choice
+  key, lead, stage entry, step and action name, and its approval (`workflow-spec.md` section 9: by the action's name
+  and the business's mode, since step 3.7a). The choice
   between the step's text and its template is made then, with the sender's 2-minute margin on the database's clock:
   inside the window the text (the template only if there is no text), outside it the template (the text only if there
   is no template, which fails as above). The template is the business's template of that name and language that Meta

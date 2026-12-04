@@ -5,9 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
-import com.northstar.tenancy.Role;
-import com.northstar.tenancy.TenantContext;
-import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.Actions;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -27,8 +24,8 @@ import org.springframework.web.context.request.RequestContextHolder;
  * A follow-up's own message and what follows its last attempt (step 3.6b, workflow-spec.md sections 8 and 15), from the
  * timer's firing through the engine to the send it queues, against Postgres with RLS on: the message for the lead under
  * the timer's key, text inside the window and the template outside it; nothing queued, visibly, for a lead with no
- * conversation or a template the business does not have; a stage's approval, and a reply cancelling a send still
- * waiting; W32; the final firing moving the lead to Lost or Needs Human, and a reply cancelling it; P1. Texts and
+ * conversation or a template the business does not have; a send that never waits for review whatever the config's
+ * approval says (step 3.7a), and a reply cancelling it before it goes out; W32; the final firing moving the lead to Lost or Needs Human, and a reply cancelling it; P1. Texts and
  * templates are neutral test values.
  */
 @SpringBootTest
@@ -200,15 +197,19 @@ class TimerSendsTests {
     // Approval, a reply, W32
 
     @Test
-    void aStageThatNeedsApprovalHoldsTheSendAndAReplyCancelsItBeforeItGoesOut() {
+    void theSendNeverWaitsForReviewWhateverTheConfigSaysAndAReplyCancelsItBeforeItGoesOut() {
+        // The config sets approval_mode and the stage's approval, and the business is in approval mode (step 3.7a).
         Shop shop = shop(config(text(), null, true));
+        data.approvalMode(shop.tenant(), true);
         UUID lead = lead(shop, true);
         inboundAt(lead, "now() - interval '1 hour'");
         process(shop, event(shop, lead, "message.received", T0));
         UUID first = openTimer(lead);
         fireAndProcess(shop, first);
         UUID send = sendOf(first);
-        assertThat(actionStatus(send)).isEqualTo("needs_review|approval|");
+        assertThat(actionStatus(send))
+                .as("a follow-up's send never waits (section 9); it records the business's mode")
+                .isEqualTo("pending|approval|");
 
         process(shop, event(shop, lead, "message.received", T0.plus(5, ChronoUnit.HOURS)));
 
@@ -219,9 +220,6 @@ class TimerSendsTests {
                                 where a.id = :id""").param("id", send).query(String.class).single())
                 .as("its message fails with it, as every cancelled send's does")
                 .isEqualTo("failed");
-        TenantScope.call(
-                new TenantContext(shop.tenant(), shop.owner().userId(), Role.ADMIN), () -> actions.approve(send));
-        assertThat(actionStatus(send)).as("nothing left to approve").startsWith("cancelled|");
     }
 
     @Test
@@ -313,6 +311,8 @@ class TimerSendsTests {
     /** A business in Kolkata with an approved template "Hello {{1}}" (TEMPLATE in the config is its name). */
     private Shop shop(String config) {
         TestData.Member owner = data.member("admin");
+        // Automatic mode, the subject here being timers; a follow-up's send never waits anyway (step 3.7a).
+        data.approvalMode(owner.tenantId(), false);
         String template = "test_nudge_" + UUID.randomUUID().toString().replace("-", "");
         admin.sql("""
                         insert into northstar.message_templates

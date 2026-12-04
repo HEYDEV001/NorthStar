@@ -189,7 +189,7 @@ class ConversationTakeoverTests {
         WhatsAppMessages.Queued authPaused = queueText(business, OutboundMessages.Sender.SYSTEM);
         WhatsAppMessages.Queued blocked = queueTemplate(business, template);
         WhatsAppMessages.Queued inFlight = queueText(business, OutboundMessages.Sender.SYSTEM);
-        setAction(waitingForReview, "status = 'needs_review', next_attempt_at = null");
+        setAction(waitingForReview, "status = 'needs_review', approval = 'admin', next_attempt_at = null");
         setAction(
                 authPaused,
                 "status = 'paused', next_attempt_at = null, last_error_class = 'auth',"

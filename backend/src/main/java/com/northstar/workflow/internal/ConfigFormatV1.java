@@ -83,6 +83,7 @@ final class ConfigFormatV1 {
     static final String QUALIFY = "qualify";
     static final String SCORE = "score";
     static final String PAYMENT = "payment";
+    static final String DELIVERY = "delivery";
     static final String ADVANCE = "advance";
 
     /** Section 7's lead fields, plus time (section 15's required_fields). */

@@ -5,6 +5,7 @@ import com.northstar.tenancy.QuietHours;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.tenancy.TenantSettings;
 import com.northstar.workflow.ActionMode;
+import com.northstar.workflow.ApprovalRules;
 import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.EngineMoves;
 import com.northstar.workflow.MoveReason;
@@ -241,6 +242,7 @@ class StageTimers {
             ClientMessages.Message message) {
         if (message == null) return MESSAGE_MISSING;
         if (lead.conversationId() == null) return StepRunner.NO_CONVERSATION;
+        ActionMode mode = ApprovalRules.mode(settings.approvalMode());
         ClientMessages.Result result = clients.queue(
                 new ClientMessages.Send(
                         leadId,
@@ -248,8 +250,9 @@ class StageTimers {
                         timer.stageEntryId(),
                         null,
                         SEND_KEY_PREFIX + timer.id(),
-                        graph.approvalMode() ? ActionMode.APPROVAL : ActionMode.AUTOMATIC,
-                        graph.approval(lead.stage()),
+                        mode,
+                        // A follow-up's send never waits for review (section 9, step 3.7a).
+                        ApprovalRules.forKind(ApprovalRules.FOLLOW_UP_SEND).in(mode),
                         timer.id()),
                 message,
                 ClientMessages.Choice.BY_WINDOW);

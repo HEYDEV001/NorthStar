@@ -17,6 +17,7 @@ import com.northstar.jobs.Jobs;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Actions;
@@ -401,7 +402,7 @@ class ActionsTests {
                                 FakeActionHandlers.QUICK_TYPE,
                                 key,
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 null,
                                 null,
                                 null,
@@ -550,7 +551,7 @@ class ActionsTests {
                 FakeActionHandlers.TYPE,
                 key,
                 needsReview ? ActionMode.APPROVAL : ActionMode.AUTOMATIC,
-                needsReview,
+                needsReview ? ActionApproval.ADMIN : ActionApproval.NONE,
                 "{\"draft\": \"quote-v1\"}",
                 null,
                 null,

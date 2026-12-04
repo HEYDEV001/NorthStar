@@ -3,6 +3,7 @@ package com.northstar.integrations.internal;
 import com.northstar.integrations.WhatsAppSync;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Actions;
@@ -69,7 +70,7 @@ class WhatsAppSyncRequests implements WhatsAppSync {
                 SYNC_TYPE,
                 KEY_PREFIX + trigger + ":" + block,
                 ActionMode.AUTOMATIC,
-                false,
+                ActionApproval.NONE,
                 "{\"trigger\": \"" + trigger + "\"}",
                 null,
                 null,

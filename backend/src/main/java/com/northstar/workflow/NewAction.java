@@ -5,8 +5,9 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * An action to create. needsReview creates it as needs_review: it runs only after an approver approves it
- * (workflow-spec.md section 9). The idempotency key is unique per tenant; creating the same key again returns the
+ * An action to create. An approval other than {@link ActionApproval#NONE} creates it as needs_review, naming who may
+ * approve it: it runs only after an approver approves it (workflow-spec.md section 9, step 3.7a). One staff approve names
+ * its lead, whose assignee approves it. Null means none. The idempotency key is unique per tenant; creating the same key again returns the
  * existing action. payloadJson is the drafted content; leadId and stageEntryId may be null. step names the step of the
  * stage entry that created it (step 3.5a: its index and the action's name), only with a lead and a stage entry; null for
  * an action no step created. timerId (step 3.6b) is the timer whose firing created it (a follow-up attempt's send), only
@@ -22,7 +23,7 @@ public record NewAction(
         String type,
         String idempotencyKey,
         ActionMode mode,
-        boolean needsReview,
+        ActionApproval approval,
         String payloadJson,
         UUID leadId,
         UUID stageEntryId,
@@ -37,6 +38,10 @@ public record NewAction(
         Objects.requireNonNull(idempotencyKey, "idempotencyKey");
         Objects.requireNonNull(mode, "mode");
         if (payloadJson == null) payloadJson = "{}";
+        if (approval == null) approval = ActionApproval.NONE;
+        if (approval == ActionApproval.STAFF && leadId == null) {
+            throw new IllegalArgumentException("An action staff approve names its lead, whose assignee approves it");
+        }
         if (step != null && (leadId == null || stageEntryId == null)) {
             throw new IllegalArgumentException("A step's action names its lead and stage entry");
         }
@@ -48,23 +53,13 @@ public record NewAction(
             String type,
             String idempotencyKey,
             ActionMode mode,
-            boolean needsReview,
+            ActionApproval approval,
             String payloadJson,
             UUID leadId,
             UUID stageEntryId,
             UUID recipientContactId,
             Step step) {
-        this(
-                type,
-                idempotencyKey,
-                mode,
-                needsReview,
-                payloadJson,
-                leadId,
-                stageEntryId,
-                recipientContactId,
-                step,
-                null);
+        this(type, idempotencyKey, mode, approval, payloadJson, leadId, stageEntryId, recipientContactId, step, null);
     }
 
     /** An action no step created. */
@@ -72,22 +67,12 @@ public record NewAction(
             String type,
             String idempotencyKey,
             ActionMode mode,
-            boolean needsReview,
+            ActionApproval approval,
             String payloadJson,
             UUID leadId,
             UUID stageEntryId,
             UUID recipientContactId) {
-        this(
-                type,
-                idempotencyKey,
-                mode,
-                needsReview,
-                payloadJson,
-                leadId,
-                stageEntryId,
-                recipientContactId,
-                null,
-                null);
+        this(type, idempotencyKey, mode, approval, payloadJson, leadId, stageEntryId, recipientContactId, null, null);
     }
 
     /**
