@@ -11,7 +11,8 @@ import org.springframework.stereotype.Component;
 /**
  * Cancels what would still message the client of a lead that has just closed in Junk, Lost or Cancelled (step 3.5a,
  * workflow-spec.md section 3): its pending, waiting-for-review and paused actions with the client as recipient, as
- * {@value #LEAD_CLOSED}. Actions that message nobody are left to finish. Native SQL with bind parameters and an explicit
+ * {@value #LEAD_CLOSED}; and, after a move out of a stage entry (step 3.7b), the actions still waiting for review from
+ * the entries the lead has left, as {@value #STAGE_CHANGED}. Actions that message nobody are left to finish. Native SQL with bind parameters and an explicit
  * tenant filter on top of RLS (D7), served by the partial index actions_open_by_lead, inside the engine's transaction,
  * after the lead's contact, conversation and lead: the actions come next in the lock order.
  *
@@ -23,6 +24,9 @@ class LeadActionCancellation {
 
     /** The cancel reason of a closed lead's actions. */
     static final String LEAD_CLOSED = "lead_closed";
+
+    /** The cancel reason of an action left waiting for review in a stage entry the lead has left (step 3.7b). */
+    static final String STAGE_CHANGED = "stage_changed";
 
     private static final String CANCEL = """
             update northstar.actions
@@ -37,6 +41,14 @@ class LeadActionCancellation {
             set status = 'cancelled', cancel_reason = ?, next_attempt_at = null
             where tenant_id = ? and lead_id = ? and timer_id is not null
               and status in ('pending', 'needs_review', 'paused')
+            returning id, type, payload::text""";
+
+    // The lead's actions waiting for review from a stage entry other than its current one (actions_waiting_by_lead).
+    private static final String CANCEL_WAITING_OUTSIDE_ENTRY = """
+            update northstar.actions
+            set status = 'cancelled', cancel_reason = ?, next_attempt_at = null
+            where tenant_id = ? and lead_id = ? and status = 'needs_review'
+              and stage_entry_id is not null and stage_entry_id is distinct from cast(? as uuid)
             returning id, type, payload::text""";
 
     private final JdbcClient jdbc;
@@ -62,12 +74,23 @@ class LeadActionCancellation {
         return cancel(CANCEL_TIMER_SENDS, leadId, Objects.requireNonNull(reason, "reason"));
     }
 
-    private int cancel(String sql, UUID leadId, String reason) {
+    /**
+     * Cancels the lead's actions still waiting for review from any stage entry but {@code currentEntry} (step 3.7b,
+     * workflow-spec.md section 9), as {@value #STAGE_CHANGED}; returns how many. The engine calls it after a move that
+     * did not enter Needs Human. Each is reported to its handler as {@link #cancelForClosedLead}'s are.
+     */
+    int cancelWaitingOutsideEntry(UUID leadId, UUID currentEntry) {
+        return cancel(CANCEL_WAITING_OUTSIDE_ENTRY, leadId, STAGE_CHANGED, currentEntry);
+    }
+
+    private int cancel(String sql, UUID leadId, String reason, Object... more) {
         Objects.requireNonNull(leadId, "leadId");
-        List<Cancelled> cancelled = jdbc.sql(sql)
+        JdbcClient.StatementSpec statement = jdbc.sql(sql)
                 .param(reason)
                 .param(TenantScope.require().tenantId())
-                .param(leadId)
+                .param(leadId);
+        for (Object param : more) statement = statement.param(param);
+        List<Cancelled> cancelled = statement
                 .query((row, n) ->
                         new Cancelled(row.getObject("id", UUID.class), row.getString("type"), row.getString("payload")))
                 .list();

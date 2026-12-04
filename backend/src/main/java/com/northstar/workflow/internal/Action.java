@@ -7,6 +7,7 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -30,6 +31,14 @@ public class Action {
     static final String NEEDS_REVIEW = "needs_review";
     static final String PAUSED = "paused";
     static final String CANCELLED = "cancelled";
+
+    /** The decisions on an action that waited for review (step 3.7b). */
+    static final String APPROVED = "approved";
+
+    static final String REJECTED = "rejected";
+
+    /** The cancel reason of a rejected action (step 3.7b). */
+    static final String REVIEW_REJECTED = "review_rejected";
 
     @Id
     @Column(updatable = false)
@@ -75,6 +84,10 @@ public class Action {
     private String lastErrorCode;
     private UUID approverMembershipId;
     private Instant approvedAt;
+
+    /** The decision on it (step 3.7b): 'approved' or 'rejected' ('edited' from step 3.7c); null until decided. */
+    @Column(insertable = false)
+    private String reviewDecision;
 
     @Column(updatable = false)
     private UUID stageEntryId;
@@ -167,11 +180,25 @@ public class Action {
         nextAttemptAt = nextAttemptAt == null || nextAttemptAt.isBefore(now) ? now : nextAttemptAt;
     }
 
+    /** A member approved it (step 3.7b): pending at once, recording who decided and when. */
     void approve(UUID approverMembershipId, Instant now) {
+        decide(APPROVED, approverMembershipId, now);
         status = PENDING;
-        this.approverMembershipId = approverMembershipId;
-        approvedAt = now;
         nextAttemptAt = now;
+    }
+
+    /** A member rejected it (step 3.7b): cancelled as {@value #REVIEW_REJECTED}, recording who decided and when. */
+    void reject(UUID approverMembershipId, Instant now) {
+        decide(REJECTED, approverMembershipId, now);
+        cancel(REVIEW_REJECTED);
+    }
+
+    private void decide(String decision, UUID approverMembershipId, Instant now) {
+        if (!NEEDS_REVIEW.equals(status))
+            throw new IllegalStateException("Only an action waiting for review is decided");
+        reviewDecision = decision;
+        this.approverMembershipId = Objects.requireNonNull(approverMembershipId, "approverMembershipId");
+        approvedAt = Objects.requireNonNull(now, "now");
     }
 
     void resume(Instant now) {
@@ -207,6 +234,7 @@ public class Action {
                 lastErrorCode,
                 approverMembershipId,
                 approvedAt,
+                reviewDecision,
                 createdAt,
                 recipientContactId,
                 cancelReason);
@@ -263,5 +291,17 @@ public class Action {
 
     String getStepAction() {
         return stepAction;
+    }
+
+    String getApproval() {
+        return approval;
+    }
+
+    String getMode() {
+        return mode;
+    }
+
+    UUID getRecipientContactId() {
+        return recipientContactId;
     }
 }

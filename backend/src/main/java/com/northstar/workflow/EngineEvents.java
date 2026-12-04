@@ -11,8 +11,8 @@ import java.util.regex.Pattern;
  * once per dedupe key, so recording it again has no effect (P1). Recording one queues the engine's job for its lead once
  * the caller's transaction commits (step 3.4a), which processes it once, in order with the lead's other events. Every
  * method runs only inside the caller's transaction, in the current tenant, and as the system actor, except
- * {@link #recordStaffAction}, {@link #recordStageMove} and {@link #recordLeadCreated}, which only an admin or a staff
- * member records (steps 2.9c, 3.3 and 3.4a).
+ * {@link #recordStaffAction}, {@link #recordStageMove}, {@link #recordRejection} and {@link #recordLeadCreated}, which
+ * only an admin or a staff member records (steps 2.9c, 3.3, 3.7b and 3.4a).
  *
  * <p>Payloads hold IDs, fixed codes and timestamps only, never message text, names or phone numbers: each event type
  * is a record of exactly those, so free text has nowhere to go.
@@ -58,6 +58,15 @@ public interface EngineEvents {
      * The engine (step 3.4) reads it for what follows the move, never to move the lead again.
      */
     UUID recordStageMove(StageMove event);
+
+    /**
+     * Records {@code staff.action} for a member's rejection of an action waiting for review that moved its lead to Needs
+     * Human (step 3.7b, workflow-spec.md section 9), on the lead, under the dedupe key
+     * {@code staff.action:reject:<action>}, as an action is decided once. The payload is a stage move's, with the action
+     * {@code reject} and the action's ID; the engine treats it as one, never moving the lead again. Only an admin or a
+     * staff member records one, for a lead they can see. Returns the event's ID.
+     */
+    UUID recordRejection(UUID actionId, StageMove move);
 
     /**
      * Records {@code lead.created} for a lead a member entered by hand (step 3.4a, workflow-spec.md section 6), in the

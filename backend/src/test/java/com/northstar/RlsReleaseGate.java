@@ -127,6 +127,8 @@ record RlsReleaseGate(
                             "last_error_code",
                             "approver_membership_id",
                             "approved_at",
+                            // A decision on an action waiting for review (step 3.7b).
+                            "review_decision",
                             // Set exactly when an action is cancelled (step 2.5); the recipient is written
                             // once.
                             "cancel_reason"),
