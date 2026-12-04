@@ -10,6 +10,7 @@ import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
 import com.northstar.workflow.DependentActions;
@@ -88,7 +89,7 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     SEND_TYPE,
                     lead.idempotencyKey(),
                     lead.mode(),
-                    lead.needsReview(),
+                    lead.approval(),
                     WhatsAppSendHandler.payloadFor(messageId),
                     lead.leadId(),
                     lead.stageEntryId(),
@@ -153,7 +154,7 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     SEND_TYPE,
                     KEY_PREFIX + key,
                     ActionMode.AUTOMATIC,
-                    false,
+                    ActionApproval.NONE,
                     WhatsAppSendHandler.payloadFor(messageId),
                     null,
                     null,
@@ -208,7 +209,7 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     SEND_TYPE,
                     KEY_PREFIX + idempotencyKey,
                     ActionMode.AUTOMATIC,
-                    false,
+                    ActionApproval.NONE,
                     WhatsAppSendHandler.payloadFor(messageId),
                     null,
                     null,

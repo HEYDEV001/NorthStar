@@ -13,6 +13,7 @@ import com.northstar.tenancy.MissingTenantContextException;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
 import com.northstar.workflow.LeadMoves;
@@ -114,6 +115,8 @@ class EngineStepRunnerTests {
 
     private Shop shop(String config) {
         TestData.Member owner = data.member("admin");
+        // Automatic mode: the subject is the runner, and the quote's send would otherwise wait for review (step 3.7a).
+        data.approvalMode(owner.tenantId(), false);
         TestData.Published published = data.workflow(owner.tenantId(), config);
         return new Shop(owner.tenantId(), owner, published.workflowId(), published.versionId());
     }
@@ -345,7 +348,7 @@ class EngineStepRunnerTests {
                                 FakeActionHandlers.TYPE,
                                 "test:" + UUID.randomUUID(),
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 "{}",
                                 lead,
                                 null,
@@ -382,7 +385,7 @@ class EngineStepRunnerTests {
                                 FakeActionHandlers.CONTACT_TYPE,
                                 "test:" + UUID.randomUUID(),
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 "{}",
                                 lead,
                                 null,

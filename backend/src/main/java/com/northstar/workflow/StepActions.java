@@ -6,8 +6,8 @@ import java.util.Optional;
 /**
  * Creates a step's actions (step 3.5a, workflow-spec.md section 5), for its {@link StepExecutor}. Each action carries
  * the lead, the stage entry and the step's index, and the idempotency key {@code step:<stage entry>:<step index>:<name>},
- * so creating it again returns the first (P1). Until step 3.7 a stage with {@code approval} true creates them waiting for
- * review, and the config's {@code approval_mode} is their mode.
+ * so creating it again returns the first (P1). Each waits for review when its name's row of workflow-spec.md section 9
+ * says so in the business's mode ({@link ApprovalRules}, step 3.7a), which is its mode.
  */
 public interface StepActions {
 
@@ -19,7 +19,16 @@ public interface StepActions {
      *
      * @throws IllegalArgumentException if the name is not one of the step type's action names
      */
-    ActionView create(String name, String type, String payloadJson, boolean toContact);
+    default ActionView create(String name, String type, String payloadJson, boolean toContact) {
+        return create(name, type, payloadJson, toContact, ActionApproval.NONE);
+    }
+
+    /**
+     * {@link #create(String, String, String, boolean)}, waiting for at least this approval (step 3.7a): an executor may
+     * ask for more than its action name's row of section 9 (a quote above its discount limit asks for an admin, step
+     * 5.3), never less, so the stricter of the two applies.
+     */
+    ActionView create(String name, String type, String payloadJson, boolean toContact, ActionApproval atLeast);
 
     /**
      * Queues the step's own {@code message} (step 3.5b, workflow-spec.md section 5) to the lead's client under this

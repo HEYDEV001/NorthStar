@@ -12,6 +12,12 @@ public record ConfigNotice(String path, String code) {
     /** Format v2's {@code quiet_hours}: valid, and ignored at run time, as the business's own setting applies. */
     public static final String QUIET_HOURS_IGNORED = "quiet_hours_ignored";
 
+    /**
+     * Format v2's {@code approval_mode} and a stage's {@code approval} (step 3.7a): valid, and ignored at run time, as
+     * the business's own approval mode and workflow-spec.md section 9's table decide.
+     */
+    public static final String APPROVAL_IGNORED = "approval_ignored";
+
     public ConfigNotice {
         Objects.requireNonNull(path, "path");
         Objects.requireNonNull(code, "code");

@@ -93,7 +93,7 @@ public interface ClientMessages {
             NewAction.Step step,
             String idempotencyKey,
             ActionMode mode,
-            boolean needsReview,
+            ActionApproval approval,
             UUID timerId) {
 
         public Send {
@@ -101,6 +101,7 @@ public interface ClientMessages {
             Objects.requireNonNull(conversationId, "conversationId");
             Objects.requireNonNull(idempotencyKey, "idempotencyKey");
             Objects.requireNonNull(mode, "mode");
+            if (approval == null) approval = ActionApproval.NONE;
         }
 
         /** A send no timer queued: a step's (step 3.5b). */
@@ -111,8 +112,8 @@ public interface ClientMessages {
                 NewAction.Step step,
                 String idempotencyKey,
                 ActionMode mode,
-                boolean needsReview) {
-            this(leadId, conversationId, stageEntryId, step, idempotencyKey, mode, needsReview, null);
+                ActionApproval approval) {
+            this(leadId, conversationId, stageEntryId, step, idempotencyKey, mode, approval, null);
         }
     }
 

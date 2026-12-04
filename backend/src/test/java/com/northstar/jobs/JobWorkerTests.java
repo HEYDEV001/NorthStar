@@ -9,6 +9,7 @@ import com.northstar.TestcontainersConfiguration;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
 import com.northstar.workflow.NewAction;
@@ -113,7 +114,7 @@ class JobWorkerTests {
                                 "test.fake",
                                 "worker:" + UUID.randomUUID(),
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 null,
                                 null,
                                 null,

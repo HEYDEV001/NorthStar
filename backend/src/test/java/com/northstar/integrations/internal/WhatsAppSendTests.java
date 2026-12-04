@@ -21,6 +21,7 @@ import com.northstar.tenancy.MissingTenantContextException;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.ActionRequest;
@@ -864,7 +865,7 @@ class WhatsAppSendTests {
                                 "whatsapp.send",
                                 "forged:" + UUID.randomUUID(),
                                 ActionMode.AUTOMATIC,
-                                false,
+                                ActionApproval.NONE,
                                 WhatsAppSendHandler.payloadFor(theirMessage.messageId()),
                                 null,
                                 null,

@@ -31,7 +31,8 @@ import org.springframework.web.context.request.RequestContextHolder;
  * against Postgres with RLS on, the worker's real credential store and the fake Cloud API: its timer, due
  * {@code delay_hours} (default 24) after the step starts and moved past the business's quiet hours in its timezone
  * (P22); the step waiting for it, then its one send under the step's key, text or template by the window when it fires,
- * then the steps after it; W33's template after a text the window refused when it ran; a stage's approval; a client's
+ * then the steps after it; W33's template after a text the window refused when it ran; a send that never waits for review whatever the config's
+ * approval says (step 3.7a); a client's
  * message leaving it; an opt-out cancelling it and stopping the step (W32); a lead with no conversation when it fires;
  * P1. The texts and templates are neutral test values, never a business's.
  */
@@ -184,17 +185,20 @@ class ReviewRequestTests {
     }
 
     @Test
-    void aStageThatNeedsApprovalHoldsTheSendForReview() {
+    void theRequestNeverWaitsForReviewWhateverTheConfigsApprovalSays() {
+        // The config sets approval_mode and the stage's approval; the business is in approval mode (step 3.7a).
         Shop shop = shop(text(), true, true);
         enterCompleted(shop);
 
         fireAndProcess(shop, timerOf(shop));
 
-        assertThat(admin.sql("select status || '|' || mode from northstar.actions where id = :id")
+        assertThat(admin.sql("select status || '|' || mode || '|' || coalesce(approval, 'none') from northstar.actions"
+                                + " where id = :id")
                         .param("id", sends(shop).getFirst())
                         .query(String.class)
                         .single())
-                .isEqualTo("needs_review|approval");
+                .as("send_review_request never waits (section 9), and records the business's mode")
+                .isEqualTo("pending|approval|none");
         assertThat(runs(shop)).containsExactly("0|review_request|started|");
     }
 

@@ -24,4 +24,11 @@ public interface TenantSettings {
 
     /** The business's quiet hours (step 3.6a, workflow-spec.md section 8): its own, or {@link QuietHours#DEFAULT}. */
     QuietHours quietHours();
+
+    /**
+     * Whether the business is in approval mode (step 3.7a, workflow-spec.md section 9): its own {@code approval_mode},
+     * true for a new business. The one switch: a workflow config's {@code approval_mode} and stages' {@code approval}
+     * are ignored at run time.
+     */
+    boolean approvalMode();
 }

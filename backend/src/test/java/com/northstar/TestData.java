@@ -254,6 +254,18 @@ public final class TestData {
                 .update();
     }
 
+    /**
+     * Sets the business's approval mode (step 3.7a, workflow-spec.md section 9) as the table owner, a fixture: true is
+     * approval mode (a new business's), false automatic mode, in which a test whose subject is not approval sees its
+     * actions run without waiting for review.
+     */
+    public void approvalMode(UUID tenant, boolean approvalMode) {
+        admin.sql("update northstar.tenants set approval_mode = :mode where id = :id")
+                .param("mode", approvalMode)
+                .param("id", tenant)
+                .update();
+    }
+
     /** A workflow and one of its published versions. */
     public record Published(UUID workflowId, UUID versionId) {}
 

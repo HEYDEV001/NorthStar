@@ -14,6 +14,7 @@ import com.northstar.tenancy.MissingTenantContextException;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.ActionView;
@@ -395,7 +396,7 @@ class ActionBlockedTests {
                                 type,
                                 key,
                                 needsReview ? ActionMode.APPROVAL : ActionMode.AUTOMATIC,
-                                needsReview,
+                                needsReview ? ActionApproval.ADMIN : ActionApproval.NONE,
                                 "{\"" + FIELD + "\": \"" + messageId + "\"}",
                                 null,
                                 null,

@@ -1,6 +1,7 @@
 package com.northstar.notifications.internal;
 
 import com.northstar.tenancy.InviteEmailQueue;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
 import com.northstar.workflow.NewAction;
@@ -29,7 +30,7 @@ class InviteEmailActions implements InviteEmailQueue {
                 TYPE,
                 "invite-email:" + inviteId,
                 ActionMode.AUTOMATIC,
-                false,
+                ActionApproval.NONE,
                 "{\"inviteId\": \"" + inviteId + "\"}",
                 null,
                 null,

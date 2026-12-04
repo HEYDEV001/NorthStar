@@ -12,6 +12,7 @@ import com.northstar.tenancy.MissingTenantContextException;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.ConfigProblem;
@@ -47,7 +48,7 @@ import org.springframework.web.context.request.RequestContextHolder;
  * step 7.3. Covers the window and template choice (all four cases), a text alone outside the window failing visibly, W33 (the template sent
  * after a text the window refused, once), W34 (a template not approved when the send runs), nothing queued for a lead
  * with no conversation, an unknown template or values that do not fit, a paused conversation, a
- * stage's approval, message.status recorded on the send's lead, the publish check ({@code message_template_unknown}),
+ * thank-you that never waits for review whatever the config's approval says (step 3.7a), message.status recorded on the send's lead, the publish check ({@code message_template_unknown}),
  * P1, P9 and P10. The texts and templates are neutral test values, never a business's.
  */
 @SpringBootTest
@@ -322,16 +323,19 @@ class StepSendTests {
     // Approval, P1
 
     @Test
-    void aStageThatNeedsApprovalQueuesItsMessageForReview() {
+    void theThankYouNeverWaitsForReviewWhateverTheConfigsApprovalSays() {
+        // The config sets approval_mode and the stage's approval; the business is in approval mode (step 3.7a).
         Shop shop = shop(both(), true, true);
 
         UUID send = enterCompleted(shop);
 
-        assertThat(admin.sql("select status || '|' || mode from northstar.actions where id = :id")
+        assertThat(admin.sql("select status || '|' || mode || '|' || coalesce(approval, 'none') from northstar.actions"
+                                + " where id = :id")
                         .param("id", send)
                         .query(String.class)
                         .single())
-                .isEqualTo("needs_review|approval");
+                .as("send_thank_you never waits (section 9), and records the business's mode")
+                .isEqualTo("pending|approval|none");
         assertThat(messageRow(messageOf(send))).endsWith("|queued");
     }
 
@@ -537,7 +541,8 @@ class StepSendTests {
     }
 
     private static ClientMessages.Send send(Shop shop, String key) {
-        return new ClientMessages.Send(shop.lead(), shop.conversation(), null, null, key, ActionMode.AUTOMATIC, false);
+        return new ClientMessages.Send(
+                shop.lead(), shop.conversation(), null, null, key, ActionMode.AUTOMATIC, ActionApproval.NONE);
     }
 
     /** An approved (or other status) template "Thank you {{1}}" in English; returns its name. */

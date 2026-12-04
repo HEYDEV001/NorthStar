@@ -41,10 +41,20 @@ final class WorkflowGraph {
 
     /**
      * A step of a stage (step 3.5a): its type, its parameters as JSON text ({@code {}} when it has none), a payment
-     * step's kind (null for any other step, or one with no kind), and its {@code message} (step 3.5b, format v2; null
-     * when it has none).
+     * step's kind (null for any other step, or one with no kind), its {@code message} (step 3.5b, format v2; null
+     * when it has none), and a delivery step's {@code requires_approval} (step 3.7a, workflow-spec.md section 9: true
+     * when absent, and for every other type).
      */
-    record Step(String type, String paramsJson, String paymentKind, ClientMessages.Message message) {
+    record Step(
+            String type,
+            String paramsJson,
+            String paymentKind,
+            ClientMessages.Message message,
+            boolean requiresApproval) {
+
+        Step(String type, String paramsJson, String paymentKind, ClientMessages.Message message) {
+            this(type, paramsJson, paymentKind, message, true);
+        }
 
         Step(String type, String paramsJson, String paymentKind) {
             this(type, paramsJson, paymentKind, null);
@@ -95,10 +105,10 @@ final class WorkflowGraph {
     }
 
     /**
-     * A stage: its name, its steps in run order (format v1: its step, if any), its approval, its exits, and its
+     * A stage: its name, its steps in run order (format v1: its step, if any), its exits, and its
      * follow-up (null: none).
      */
-    private record Stage(String name, List<Step> steps, boolean approval, List<Exit> exits, FollowUp followUp) {}
+    private record Stage(String name, List<Step> steps, List<Exit> exits, FollowUp followUp) {}
 
     /** A step as stored: its type and its parameters (null: none). */
     private record StoredStep(String type, JsonNode params) {}
@@ -115,19 +125,16 @@ final class WorkflowGraph {
     static final String SCHEMA_VERSION_UNKNOWN = "schema_version_unknown";
     static final String CONFIG_UNREADABLE = "config_unreadable";
 
+    /** A delivery step's parameter (workflow-spec.md section 9's "configurable to auto", step 3.7a). */
+    static final String REQUIRES_APPROVAL = "requires_approval";
+
     private final Map<String, Stage> stages;
     private final Set<String> junkRules;
-    private final boolean approvalMode;
     private final List<StepCondition> stepConditions;
 
-    private WorkflowGraph(
-            Map<String, Stage> stages,
-            Set<String> junkRules,
-            boolean approvalMode,
-            List<StepCondition> stepConditions) {
+    private WorkflowGraph(Map<String, Stage> stages, Set<String> junkRules, List<StepCondition> stepConditions) {
         this.stages = stages;
         this.junkRules = junkRules;
-        this.approvalMode = approvalMode;
         this.stepConditions = stepConditions;
     }
 
@@ -177,19 +184,13 @@ final class WorkflowGraph {
                     exits.add(new Exit(to, on, condition, actionNode == null ? null : actionNode.stringValue()));
                 }
             }
+            // Ignored at run time since step 3.7a (the business's own mode decides), but still a published shape.
             JsonNode approval = stage.get("approval");
             if (approval != null && !approval.isBoolean()) return unsupported(CONFIG_UNREADABLE);
             Optional<FollowUp> followUp = followUp(stage.get("timers"));
             if (followUp == null) return unsupported(CONFIG_UNREADABLE);
             List<Step> runnable = steps.stream().map(WorkflowGraph::step).toList();
-            stages.put(
-                    key,
-                    new Stage(
-                            name,
-                            runnable,
-                            approval != null && approval.booleanValue(),
-                            List.copyOf(exits),
-                            followUp.orElse(null)));
+            stages.put(key, new Stage(name, runnable, List.copyOf(exits), followUp.orElse(null)));
         }
         Set<String> junkRules = new TreeSet<>();
         JsonNode rules = config.get("filter_rules");
@@ -201,17 +202,12 @@ final class WorkflowGraph {
                 if (ConfigFormatV1.JUNK.equals(text(rule, "then"))) junkRules.add(id);
             }
         }
+        // Ignored at run time since step 3.7a, like each stage's approval.
         JsonNode approvalMode = config.get("approval_mode");
         if (approvalMode != null && !approvalMode.isBoolean()) return unsupported(CONFIG_UNREADABLE);
         List<StepCondition> stepConditions = stepConditions(config.get("step_conditions"), format);
         if (stepConditions == null) return unsupported(CONFIG_UNREADABLE);
-        return new Parsed(
-                new WorkflowGraph(
-                        stages,
-                        Set.copyOf(junkRules),
-                        approvalMode != null && approvalMode.booleanValue(),
-                        stepConditions),
-                null);
+        return new Parsed(new WorkflowGraph(stages, Set.copyOf(junkRules), stepConditions), null);
     }
 
     /** A stage's follow-up (step 3.6a); empty for a stage with none, or an undeclared one. */
@@ -270,17 +266,6 @@ final class WorkflowGraph {
         return found == null ? List.of() : found.steps();
     }
 
-    /** Whether a declared stage's steps' actions wait for review (its {@code approval}, until step 3.7). */
-    boolean approval(String stage) {
-        Stage found = stages.get(stage);
-        return found != null && found.approval();
-    }
-
-    /** The config's {@code approval_mode}: the mode its actions run under (workflow-spec.md section 9). */
-    boolean approvalMode() {
-        return approvalMode;
-    }
-
     /** The config's step conditions, in list order. */
     List<StepCondition> stepConditions() {
         return stepConditions;
@@ -291,7 +276,18 @@ final class WorkflowGraph {
         boolean object = params != null && params.isObject();
         String kind = null;
         if (object && ConfigFormatV1.PAYMENT.equals(stored.type())) kind = text(params, "kind");
-        return new Step(stored.type(), object ? params.toString() : "{}", kind, object ? message(params) : null);
+        // A delivery step's requires_approval (step 3.7a): true unless it is false; publishing checked it is a boolean.
+        boolean requiresApproval = !object
+                || !ConfigFormatV1.DELIVERY.equals(stored.type())
+                || !params.has(REQUIRES_APPROVAL)
+                || !params.get(REQUIRES_APPROVAL).isBoolean()
+                || params.get(REQUIRES_APPROVAL).booleanValue();
+        return new Step(
+                stored.type(),
+                object ? params.toString() : "{}",
+                kind,
+                object ? message(params) : null,
+                requiresApproval);
     }
 
     /**

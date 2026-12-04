@@ -12,6 +12,7 @@ import com.northstar.jobs.SystemScope;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
 import com.northstar.workflow.ClosedAction;
@@ -253,7 +254,14 @@ class ActionClosedHookTests {
 
     private static NewAction action(String type, String key, UUID recipient) {
         return new NewAction(
-                type, key, ActionMode.AUTOMATIC, false, "{\"draft\": \"quote-v1\"}", null, null, recipient);
+                type,
+                key,
+                ActionMode.AUTOMATIC,
+                ActionApproval.NONE,
+                "{\"draft\": \"quote-v1\"}",
+                null,
+                null,
+                recipient);
     }
 
     private static NewAction reviewAction(String key, UUID recipient) {
@@ -261,7 +269,7 @@ class ActionClosedHookTests {
                 FakeActionHandlers.CONTACT_TYPE,
                 key,
                 ActionMode.APPROVAL,
-                true,
+                ActionApproval.ADMIN,
                 "{\"draft\": \"quote-v1\"}",
                 null,
                 null,

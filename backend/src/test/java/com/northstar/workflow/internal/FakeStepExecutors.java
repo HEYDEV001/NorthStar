@@ -1,5 +1,6 @@
 package com.northstar.workflow.internal;
 
+import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.StepExecutor;
 import com.northstar.workflow.StepRun;
 import java.util.List;
@@ -34,8 +35,16 @@ class FakeStepExecutors {
     /** One thing a fake step does when it starts. */
     sealed interface Does {}
 
-    /** Creates one of the step's actions: its name, its action type, and whether it messages the contact. */
-    record Create(String name, String type, boolean toContact) implements Does {}
+    /**
+     * Creates one of the step's actions: its name, its action type, whether it messages the contact, and the approval
+     * the executor asks for at least (step 3.7a; none: its name's row alone decides).
+     */
+    record Create(String name, String type, boolean toContact, ActionApproval atLeast) implements Does {
+
+        Create(String name, String type, boolean toContact) {
+            this(name, type, toContact, ActionApproval.NONE);
+        }
+    }
 
     /** Queues the step's own message under this action name (step 3.5b). */
     record Send(String name) implements Does {}
@@ -73,7 +82,8 @@ class FakeStepExecutors {
             List<Does> planned = plans.getOrDefault(run.leadId(), Map.of()).get(stepType);
             for (Does does : planned != null ? planned : UNPLANNED.getOrDefault(stepType, List.of())) {
                 switch (does) {
-                    case Create create -> run.actions().create(create.name(), create.type(), "{}", create.toContact());
+                    case Create create ->
+                        run.actions().create(create.name(), create.type(), "{}", create.toContact(), create.atLeast());
                     case Send send -> run.actions().send(send.name());
                     case Real ignored -> {
                         if (real == null) throw new IllegalStateException("No real executor for " + stepType);
