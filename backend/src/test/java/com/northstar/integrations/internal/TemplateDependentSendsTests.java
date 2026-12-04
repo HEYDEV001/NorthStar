@@ -22,6 +22,7 @@ import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Actions;
+import com.northstar.workflow.Approvals;
 import com.northstar.workflow.internal.ExecuteAction;
 import com.northstar.workflow.internal.ExecuteActionHandler;
 import java.nio.charset.StandardCharsets;
@@ -96,6 +97,7 @@ class TemplateDependentSendsTests {
 
     private final WhatsAppMessages messages;
     private final Actions actions;
+    private final Approvals approvals;
     private final ExecuteActionHandler executeAction;
     private final FakeWhatsAppSender whatsApp;
     private final FakeWhatsAppAccountReader meta;
@@ -114,6 +116,7 @@ class TemplateDependentSendsTests {
     TemplateDependentSendsTests(
             @Autowired WhatsAppMessages messages,
             @Autowired Actions actions,
+            @Autowired Approvals approvals,
             @Autowired ExecuteActionHandler executeAction,
             @Autowired FakeWhatsAppSender whatsApp,
             @Autowired FakeWhatsAppAccountReader meta,
@@ -127,6 +130,7 @@ class TemplateDependentSendsTests {
             @Autowired PostgresAdmin postgres) {
         this.messages = messages;
         this.actions = actions;
+        this.approvals = approvals;
         this.executeAction = executeAction;
         this.whatsApp = whatsApp;
         this.meta = meta;
@@ -260,7 +264,7 @@ class TemplateDependentSendsTests {
 
         TenantScope.call(
                 new TenantContext(member.tenantId(), member.userId(), Role.ADMIN),
-                () -> actions.approve(review.action().id()));
+                () -> approvals.approve(review.action().id()));
         run(business, review);
         assertThat(action(review))
                 .as("approved during the pause, it is blocked when it runs")

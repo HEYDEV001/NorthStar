@@ -7,6 +7,7 @@ import static org.awaitility.Awaitility.await;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
+import com.northstar.api.ConflictException;
 import com.northstar.api.NotFoundException;
 import com.northstar.fakes.FakeCall;
 import com.northstar.fakes.FakeProvider;
@@ -19,6 +20,7 @@ import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Actions;
+import com.northstar.workflow.Approvals;
 import com.northstar.workflow.NewAction;
 import com.northstar.workflow.OutboundCancellation;
 import java.time.Duration;
@@ -57,6 +59,7 @@ class ActionRecipientTests {
     private static final Duration WAIT = Duration.ofSeconds(10);
 
     private final Actions actions;
+    private final Approvals approvals;
     private final OutboundCancellation cancellation;
     private final ExecuteActionHandler executeAction;
     private final FakeProvider provider;
@@ -67,12 +70,14 @@ class ActionRecipientTests {
 
     ActionRecipientTests(
             @Autowired Actions actions,
+            @Autowired Approvals approvals,
             @Autowired OutboundCancellation cancellation,
             @Autowired ExecuteActionHandler executeAction,
             @Autowired FakeProvider provider,
             @Autowired PlatformTransactionManager transactionManager,
             @Autowired PostgresAdmin postgres) {
         this.actions = actions;
+        this.approvals = approvals;
         this.cancellation = cancellation;
         this.executeAction = executeAction;
         this.provider = provider;
@@ -294,7 +299,13 @@ class ActionRecipientTests {
                 () -> transactions.execute(status -> cancellation.cancelForOptedOutContact(contact)));
         assertThat(cancelled).isEqualTo(2);
 
-        assertThat(as(member, () -> actions.approve(review)).status()).isEqualTo("cancelled");
+        assertThatThrownBy(() -> as(member, () -> approvals.approve(review)))
+                .as("a cancelled action is decided no more (step 3.7b)")
+                .isInstanceOfSatisfying(
+                        ConflictException.class,
+                        refused -> assertThat(refused.code()).isEqualTo("already_decided"));
+        assertThat(as(member, () -> actions.find(review)).orElseThrow().status())
+                .isEqualTo("cancelled");
         assertThat(as(member, () -> actions.resumePaused(FakeActionHandlers.CONTACT_TYPE)))
                 .isZero();
         run(member.tenantId(), review);

@@ -46,7 +46,8 @@ class EndpointIsolationTests {
             "ChangeRoleRequest", "{\"role\": \"staff\"}",
             "StaffReplyRequest", "{\"type\": \"text\", \"text\": \"Hello\"}",
             "PublishWorkflowRequest", "{\"draftHash\": \"" + "0".repeat(64) + "\"}",
-            "MoveStageRequest", "{\"to\": \"qualifying\", \"expectedVersion\": 0, \"reason\": \"client_request\"}");
+            "MoveStageRequest", "{\"to\": \"qualifying\", \"expectedVersion\": 0, \"reason\": \"client_request\"}",
+            "RejectRequest", "{\"reason\": \"other\"}");
 
     /**
      * A value for each path variable that is not an ID (step 3.1b: a workflow's version number), so the lookup is what

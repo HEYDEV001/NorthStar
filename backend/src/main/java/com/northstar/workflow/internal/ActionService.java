@@ -1,12 +1,7 @@
 package com.northstar.workflow.internal;
 
-import com.northstar.api.ForbiddenException;
-import com.northstar.api.NotFoundException;
 import com.northstar.jobs.Jobs;
-import com.northstar.tenancy.AuditTrail;
-import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
-import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionHandler;
 import com.northstar.workflow.ActionRecipient;
@@ -28,7 +23,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * {@link Actions}: creating, approving, listing and resuming actions in the current tenant.
+ * {@link Actions}: creating, listing and resuming actions in the current tenant ({@link ApprovalsService} decides them).
  *
  * <p>An action that sends something to a contact names that contact, and one for a contact who has opted out is
  * created cancelled ({@value OutboundCancellation#CONTACT_OPTED_OUT}) and never queued (step 2.5, W32), unless it is
@@ -45,8 +40,6 @@ class ActionService implements Actions {
     private final ActionRepository actions;
     private final ActionHandlers handlers;
     private final RecipientConsent consent;
-    private final TenantDirectory tenants;
-    private final AuditTrail audit;
     private final Jobs jobs;
     private final TransactionTemplate transactions;
     private final TransactionTemplate readOnly;
@@ -55,15 +48,11 @@ class ActionService implements Actions {
             ActionRepository actions,
             ActionHandlers handlers,
             RecipientConsent consent,
-            TenantDirectory tenants,
-            AuditTrail audit,
             Jobs jobs,
             PlatformTransactionManager transactionManager) {
         this.actions = actions;
         this.handlers = handlers;
         this.consent = consent;
-        this.tenants = tenants;
-        this.audit = audit;
         this.jobs = jobs;
         this.transactions = new TransactionTemplate(transactionManager);
         this.readOnly = new TransactionTemplate(transactionManager);
@@ -132,25 +121,6 @@ class ActionService implements Actions {
     public Optional<ActionView> find(UUID actionId) {
         TenantScope.require();
         return readOnly.execute(status -> actions.findById(actionId).map(Action::view));
-    }
-
-    @Override
-    public ActionView approve(UUID actionId) {
-        TenantContext context = TenantScope.require();
-        if (context.isSystem()) throw new IllegalStateException("The system actor cannot approve");
-        // Admins only until Phase 3 sets per-role approval rules (workflow-spec.md section 9).
-        if (context.role() != Role.ADMIN) throw new ForbiddenException("admin_only", "Only an admin can do this");
-        UUID approver = tenants.currentMembershipId()
-                .orElseThrow(() -> new ForbiddenException("no_active_membership", "This account has no membership"));
-        return transactions.execute(status -> {
-            Action action =
-                    actions.findLockedById(actionId).orElseThrow(() -> new NotFoundException("action", actionId));
-            if (!Action.NEEDS_REVIEW.equals(action.getStatus())) return action.view();
-            action.approve(approver, ActionExecutor.now());
-            audit.recordChange("action.approved", "actions", actionId, Action.NEEDS_REVIEW, Action.PENDING);
-            queue(action);
-            return action.view();
-        });
     }
 
     @Override

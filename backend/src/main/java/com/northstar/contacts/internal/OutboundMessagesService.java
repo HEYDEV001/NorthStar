@@ -188,6 +188,14 @@ class OutboundMessagesService implements OutboundMessages {
               and c.contact_id = any (cast(:contacts as uuid[]))
             order by m.id""";
 
+    // A send's draft (step 3.7b), under the caller's own access: messages_staff_assigned limits a staff member to their
+    // own conversations' messages.
+    private static final String DRAFT = """
+            select m.type, m.body, t.name as template_name, t.language as template_language
+            from northstar.messages m
+            left join northstar.message_templates t on t.tenant_id = m.tenant_id and t.id = m.template_id
+            where m.tenant_id = ? and m.id = ? and m.direction = 'out' and m.type in ('text', 'template')""";
+
     private static final String MARK_SENT = """
             update northstar.messages set provider_message_id = ?, status = 'sent', sent_at = now()
             where tenant_id = ? and id = ? and direction = 'out' and status = 'queued'
@@ -466,6 +474,24 @@ class OutboundMessagesService implements OutboundMessages {
                 .param(tenant)
                 .param(messageId)
                 .query((row, n) -> toSend(row))
+                .optional();
+    }
+
+    @Override
+    public Optional<Draft> draft(UUID messageId) {
+        Objects.requireNonNull(messageId, "messageId");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("A send's draft is read by admins and staff only");
+        }
+        return jdbc.sql(DRAFT)
+                .param(context.tenantId())
+                .param(messageId)
+                .query((row, n) -> new Draft(
+                        row.getString("type"),
+                        row.getString("body"),
+                        row.getString("template_name"),
+                        row.getString("template_language")))
                 .optional();
     }
 

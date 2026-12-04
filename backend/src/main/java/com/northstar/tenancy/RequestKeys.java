@@ -40,6 +40,12 @@ public interface RequestKeys {
     /** Moving a lead to another stage (step 3.3b): the record is the move's timeline row. */
     String LEAD_MOVE_STAGE = "lead.move_stage";
 
+    /** Approving an action waiting for review (step 3.7b): the record is the action. */
+    String ACTION_APPROVE = "action.approve";
+
+    /** Rejecting an action waiting for review (step 3.7b): the record is the action. */
+    String ACTION_REJECT = "action.reject";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is

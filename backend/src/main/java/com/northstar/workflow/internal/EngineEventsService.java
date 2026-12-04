@@ -33,6 +33,10 @@ class EngineEventsService implements EngineEvents {
     static final String MESSAGE_STATUS = "message.status";
     static final String STAFF_ACTION = "staff.action";
     static final String MOVE_STAGE = "move_stage";
+
+    /** A member's rejection of an action waiting for review that moved its lead to Needs Human (step 3.7b). */
+    static final String REJECT = "reject";
+
     static final String LEAD_CREATED = "lead.created";
     static final String ACTION_SUCCEEDED = ConfigFormatV2.ACTION_SUCCEEDED;
     static final String ACTION_FAILED = ConfigFormatV2.ACTION_FAILED;
@@ -157,15 +161,31 @@ class EngineEventsService implements EngineEvents {
     @Override
     public UUID recordStageMove(StageMove event) {
         Objects.requireNonNull(event, "event");
+        return recordMove(
+                STAFF_ACTION + ":" + MOVE_STAGE + ":" + event.leadId() + ":" + event.leadVersion(),
+                MOVE_STAGE,
+                null,
+                event);
+    }
+
+    @Override
+    public UUID recordRejection(UUID actionId, StageMove move) {
+        Objects.requireNonNull(actionId, "actionId");
+        Objects.requireNonNull(move, "move");
+        return recordMove(STAFF_ACTION + ":" + REJECT + ":" + actionId, REJECT, actionId, move);
+    }
+
+    /** A member's move already made, as staff.action with this action (and the action decided, for a rejection). */
+    private UUID recordMove(String dedupeKey, String action, UUID actionId, StageMove event) {
         TenantContext context = TenantScope.require();
         if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
             throw new IllegalStateException("Stage moves are recorded for admins and staff only");
         }
-        String dedupeKey = STAFF_ACTION + ":" + MOVE_STAGE + ":" + event.leadId() + ":" + event.leadVersion();
 
         // IDs, stage keys, fixed codes, a number and a time only.
         ObjectNode payload = json.createObjectNode();
-        payload.put("action", MOVE_STAGE);
+        payload.put("action", action);
+        if (actionId != null) payload.put("action_id", actionId.toString());
         payload.put("from", event.from());
         payload.put("to", event.to());
         payload.put("move", event.move());
@@ -185,7 +205,7 @@ class EngineEventsService implements EngineEvents {
                 .param(dedupeKey)
                 .param(json.writeValueAsString(payload))
                 .update();
-        // The key names the lead's version after the move, which only this move made.
+        // The key names the lead's version after the move, or the action decided, which only this move made.
         if (inserted != 1) throw new IllegalStateException("A stage move was recorded twice");
         queue(tenant, id);
         return id;

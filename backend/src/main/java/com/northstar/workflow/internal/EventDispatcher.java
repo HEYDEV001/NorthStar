@@ -24,8 +24,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>First the lead's contact (shared) and conversation are locked, before anything can lock the lead: the lock order
  * every path that touches a contact's conversation, lead, actions and messages follows. Global triggers come next,
- * whatever the lead's stage: a take over moves the lead to Needs Human and a hand back returns it; a member's stage move
- * is a move already made; an opt-out never changes stage. A step action's result for an earlier stage entry moves
+ * whatever the lead's stage: a take over moves the lead to Needs Human and a hand back returns it; a member's stage move,
+ * or a rejection's move to Needs Human (step 3.7b), is a move already made; an opt-out never changes stage. A step action's result for an earlier stage entry moves
  * nothing. Every other event follows the stage's exits ({@link EngineMoves#followExit}), unless automation is paused
  * for the lead's conversation, when nothing moves.
  *
@@ -53,6 +53,7 @@ class EventDispatcher {
     private final StepRunRows stepRows;
     private final StageTimers timers;
     private final TimerRows timerRows;
+    private final LeadActionCancellation actionCancellation;
     private final JsonMapper json;
 
     EventDispatcher(
@@ -66,6 +67,7 @@ class EventDispatcher {
             StepRunRows stepRows,
             StageTimers timers,
             TimerRows timerRows,
+            LeadActionCancellation actionCancellation,
             JsonMapper json) {
         this.moves = moves;
         this.rows = rows;
@@ -77,6 +79,7 @@ class EventDispatcher {
         this.stepRows = stepRows;
         this.timers = timers;
         this.timerRows = timerRows;
+        this.actionCancellation = actionCancellation;
         this.json = json;
     }
 
@@ -108,7 +111,10 @@ class EventDispatcher {
             }
             case EngineEventsService.STAFF_ACTION -> {
                 String action = text(payload, "action");
-                if (EngineEventsService.MOVE_STAGE.equals(action)) return EventOutcome.MEMBER_MOVE;
+                // A member's stage move, or a rejection's move to Needs Human (step 3.7b): already made.
+                if (EngineEventsService.MOVE_STAGE.equals(action) || EngineEventsService.REJECT.equals(action)) {
+                    return EventOutcome.MEMBER_MOVE;
+                }
                 if (TAKE_OVER.equals(action)) {
                     return EventOutcome.of(
                             moves.toNeedsHuman(leadId, trigger, EngineEvents.StaffActionKind.TAKE_OVER.reason()));
@@ -159,11 +165,11 @@ class EventDispatcher {
         cancelTimers(leadId, event, payload, outcome);
         if (outcome == EventOutcome.MOVED) {
             effects.afterMove(leadId, before.stage(), now.stage(), now);
-            timers.cancelOutsideEntry(leadId, now.stageEntryId());
+            leftEntry(leadId, now);
         } else if (outcome == EventOutcome.MEMBER_MOVE) {
             String to = text(payload, "to");
             if (to != null) effects.afterMove(leadId, text(payload, "from"), to, now);
-            timers.cancelOutsideEntry(leadId, now.stageEntryId());
+            leftEntry(leadId, now);
         }
         Optional<WorkflowGraph> graph =
                 graphs.forLead(TenantScope.require().tenantId(), now.workflowVersionId(), leadId);
@@ -178,7 +184,7 @@ class EventDispatcher {
             EngineEventRows.LeadRef next = rows.lead(leadId).orElse(null);
             if (next == null) return;
             effects.afterMove(leadId, now.stage(), next.stage(), next);
-            timers.cancelOutsideEntry(leadId, next.stageEntryId());
+            leftEntry(leadId, next);
             now = next;
         }
         if (paused(now)) return;
@@ -220,6 +226,19 @@ class EventDispatcher {
                 }
             }
             default -> {}
+        }
+    }
+
+    /**
+     * After a move, what belonged to the stage entries the lead is no longer in: their timers (section 8), and, unless
+     * the lead is now in Needs Human (whose hand back restores the entry it left), their actions still waiting for
+     * review, cancelled as {@value LeadActionCancellation#STAGE_CHANGED} (step 3.7b, section 9). Timers come before
+     * actions in the lock order.
+     */
+    private void leftEntry(UUID leadId, EngineEventRows.LeadRef now) {
+        timers.cancelOutsideEntry(leadId, now.stageEntryId());
+        if (!ConfigFormatV1.NEEDS_HUMAN.equals(now.stage())) {
+            actionCancellation.cancelWaitingOutsideEntry(leadId, now.stageEntryId());
         }
     }
 

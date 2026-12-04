@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
+import com.northstar.api.ApiException;
 import com.northstar.contacts.ConversationControl;
 import com.northstar.jobs.SystemScope;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.Approvals;
+import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.OutboundCancellation;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -36,7 +39,9 @@ import org.springframework.web.context.request.RequestContextHolder;
  * the inbound job's order (contact, conversation, then the lead), a take over (contact shared, conversation) and an
  * opt-out's cancellation (contact, then actions), all at once, five rounds. Since step 3.5b also a step that sends the
  * client its message (the message and its send, after the lead), against the same paths and a delivery status of the
- * lead's earlier message (that message, then the lead's key for its event). Each path takes its locks in the same
+ * lead's earlier message (that message, then the lead's key for its event). Since step 3.7b also a member's decision on
+ * the lead's action waiting for review (the lead, then the action, then its closing), against the engine, a take over
+ * and an opt-out. Each path takes its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -47,6 +52,7 @@ class EngineLockOrderTests {
 
     private final ProcessEngineEventHandler job;
     private final FireTimerHandler fireJob;
+    private final Approvals approvals;
     private final ConversationControl control;
     private final OutboundCancellation cancellation;
     private final TransactionTemplate transactions;
@@ -59,6 +65,7 @@ class EngineLockOrderTests {
     EngineLockOrderTests(
             @Autowired ProcessEngineEventHandler job,
             @Autowired FireTimerHandler fireJob,
+            @Autowired Approvals approvals,
             @Autowired ConversationControl control,
             @Autowired OutboundCancellation cancellation,
             @Autowired PlatformTransactionManager transactionManager,
@@ -66,6 +73,7 @@ class EngineLockOrderTests {
             @Autowired PostgresAdmin postgres) {
         this.job = job;
         this.fireJob = fireJob;
+        this.approvals = approvals;
         this.control = control;
         this.cancellation = cancellation;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -152,6 +160,106 @@ class EngineLockOrderTests {
                             .single())
                     .as("round %d: processed once", round)
                     .isIn("moved", "automation_paused");
+        }
+    }
+
+    /** Work's quote waits for review in approval mode (step 3.7a); a second message finds no exit there. */
+    static final String REVIEW_CONFIG = """
+            {"schema_version": 2, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "work", "on": "message.received"}]},
+               {"key": "work", "name": "Work", "steps": [{"type": "quote"}]},
+               {"key": "needs_human"}
+             ]}""";
+
+    @Test
+    void aDecisionTheEngineATakeOverAndAnOptOutOnOneLeadNeverDeadlock() throws Exception {
+        // The setup runs the engine's job on this thread, as a worker would: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            data.approvalMode(tenant, true);
+            UUID version = data.workflow(tenant, REVIEW_CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            UUID lead = admin.sql("""
+                            insert into northstar.leads
+                              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin,
+                               stage_entry_id)
+                            values (:t, :c, :v, :version, 'new', 'direct', gen_random_uuid()) returning id""")
+                    .param("t", tenant)
+                    .param("c", contact)
+                    .param("v", conversation)
+                    .param("version", version)
+                    .query(UUID.class)
+                    .single();
+            job.run(new ProcessEngineEvent(tenant, message(tenant, lead, "2 seconds")));
+            UUID quote = admin.sql("select id from northstar.actions where lead_id = :lead and status = 'needs_review'")
+                    .param("lead", lead)
+                    .query(UUID.class)
+                    .single();
+            UUID message = message(tenant, lead, "1 second");
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+            boolean reject = round % 2 == 1;
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        try {
+                            // The lead, then the action, then (rejecting) its closing: section 9's order.
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> reject
+                                            ? approvals.reject(quote, MoveReason.OTHER)
+                                            : approvals.approve(quote));
+                        } catch (ApiException refused) {
+                            // The opt-out cancelled it first: already_decided, which is no deadlock.
+                            assertThat(refused.code()).isEqualTo("already_decided");
+                        }
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        job.run(new ProcessEngineEvent(tenant, message));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        TenantScope.call(asOwner, () -> transactions.execute(status -> control.takeOver(conversation)));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    appJdbc.sql(
+                                                    "select id from northstar.contacts where tenant_id = :t and id = :c for update")
+                                            .param("t", tenant)
+                                            .param("c", contact)
+                                            .query(UUID.class)
+                                            .single();
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            assertThat(admin.sql("select status from northstar.actions where id = :id")
+                            .param("id", quote)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: decided or cancelled, never left waiting", round)
+                    .isIn("pending", "cancelled");
         }
     }
 

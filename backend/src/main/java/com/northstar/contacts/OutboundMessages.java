@@ -10,7 +10,7 @@ import java.util.UUID;
  * Outbound WhatsApp messages (step 2.6a, data-model.md section 4): queued in a conversation, read when the send runs,
  * and marked sent or failed. Every method runs only inside the caller's transaction (none is opened here), in the
  * current tenant, and as the system actor, except a staff reply (step 2.9b), which only an admin or a staff member
- * queues, and marking a message failed, which they may do too; a record the caller cannot see is not found (P9).
+ * queues, marking a message failed, which they may do too, and reading a draft (step 3.7b), which only they do; a record the caller cannot see is not found (P9).
  *
  * <p>Message text, template values and phone numbers are stored, never logged, and never put in an exception message.
  */
@@ -117,6 +117,23 @@ public interface OutboundMessages {
      * clock; a conversation with no inbound message has no window.
      */
     Optional<MessageToSend> toSend(UUID messageId, Duration windowMargin);
+
+    /**
+     * An outbound message as the list of actions waiting for review shows its send's draft (step 3.7b): its type
+     * ({@code text} or {@code template}), its text (a template's as rendered), and a template's name and language.
+     * Read by an admin or a staff member under their own access (a staff member's own conversations only, P11): empty
+     * for a message they may not see, an inbound one, or one of another type.
+     */
+    Optional<Draft> draft(UUID messageId);
+
+    /** A queued message's draft: its type, text, and a template's name and language (null for a text). Never logged. */
+    record Draft(String type, String body, String templateName, String templateLanguage) {
+
+        @Override
+        public String toString() {
+            return "Draft[type=" + type + "]";
+        }
+    }
 
     /**
      * The template's outbound messages still queued (step 2.8c, W34): the sends its status change applies to, in ID

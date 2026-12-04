@@ -15,7 +15,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /**
  * The action_approval migration's rules in the database (step 3.7a, data-model.md section 6): an action waiting for
  * review names who may approve it, staff or admin and nothing else; app_user writes it when it creates the action and
- * never changes it.
+ * never changes it. And the action_review_decisions migration's (step 3.7b): a decision records its member, time and
+ * decision together, which app_user writes only by deciding; request keys and timeline rows for decisions; the
+ * indexes the list and the engine's cancellation use.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -66,6 +68,69 @@ class ActionApprovalSchemaTests {
         assertThat(appUserColumns("UPDATE"))
                 .as("a decision never reads the workflow again, nor rewrites who may make it")
                 .doesNotContain("approval");
+    }
+
+    @Test
+    void aDecisionNamesItsMemberItsTimeAndWhatWasDecidedTogether() {
+        TestData.Member owner = data.member("admin");
+        UUID tenant = owner.tenantId();
+        UUID action = insert(admin, tenant, null, "needs_review", "admin");
+
+        assertThatThrownBy(() -> decide(action, "approved", null))
+                .as("a decision with no member")
+                .rootCause()
+                .hasMessageContaining("actions_review_complete");
+        assertThatThrownBy(() -> decide(action, null, owner.membershipId()))
+                .as("a member with no decision")
+                .rootCause()
+                .hasMessageContaining("actions_review_complete");
+        assertThatThrownBy(() -> decide(action, "maybe", owner.membershipId()))
+                .rootCause()
+                .hasMessageContaining("actions_review_decision_check");
+        decide(action, "rejected", owner.membershipId());
+        assertThat(admin.sql("select review_decision from northstar.actions where id = :id")
+                        .param("id", action)
+                        .query(String.class)
+                        .single())
+                .isEqualTo("rejected");
+        assertThat(appUserColumns("UPDATE")).as("app_user records a decision").contains("review_decision");
+        assertThat(appUserColumns("INSERT")).as("never on a new action").doesNotContain("review_decision");
+    }
+
+    @Test
+    void aDecisionsKeysAndTimelineRowsAreAllowed() {
+        assertThat(checkOf("northstar.request_keys", "request_keys_operation_check"))
+                .contains("'action.approve'", "'action.reject'", "'action.edit'");
+        assertThat(checkOf("northstar.timeline_events", "timeline_events_type_check"))
+                .contains("'approval'");
+        assertThat(checkOf("northstar.timeline_events", "timeline_events_ref_table_check"))
+                .contains("'actions'");
+        assertThat(admin.sql("""
+                                select count(*) from pg_indexes
+                                where schemaname = 'northstar' and tablename = 'actions'
+                                  and indexname in ('actions_waiting_for_review', 'actions_waiting_by_lead')""").query(Long.class).single()).isEqualTo(2);
+    }
+
+    private void decide(UUID action, String decision, UUID membership) {
+        admin.sql("""
+                        update northstar.actions
+                        set review_decision = :decision, approver_membership_id = :membership,
+                            approved_at = case when cast(:membership as uuid) is null then null else now() end
+                        where id = :id""")
+                .param("decision", decision)
+                .param("membership", membership)
+                .param("id", action)
+                .update();
+    }
+
+    private String checkOf(String table, String constraint) {
+        return admin.sql("""
+                        select pg_get_constraintdef(oid) from pg_constraint
+                        where conrelid = cast(:table as regclass) and conname = :name""")
+                .param("table", table)
+                .param("name", constraint)
+                .query(String.class)
+                .single();
     }
 
     private static UUID insert(JdbcClient jdbc, UUID tenant, UUID lead, String status, String approval) {

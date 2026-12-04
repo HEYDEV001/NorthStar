@@ -7,7 +7,6 @@ import static org.assertj.core.api.Assertions.within;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
-import com.northstar.api.ForbiddenException;
 import com.northstar.fakes.FakeCall;
 import com.northstar.fakes.FakeClock;
 import com.northstar.fakes.FakeProvider;
@@ -21,6 +20,7 @@ import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.Actions;
+import com.northstar.workflow.Approvals;
 import com.northstar.workflow.NewAction;
 import java.time.Duration;
 import java.util.List;
@@ -56,6 +56,7 @@ class ActionsTests {
     private static final long[] WAITS = {30, 60, 300, 900, 3600};
 
     private final Actions actions;
+    private final Approvals approvals;
     private final ExecuteActionHandler executeAction;
     private final TenantActionSweeper tenantSweeper;
     private final FakeProvider provider;
@@ -67,6 +68,7 @@ class ActionsTests {
 
     ActionsTests(
             @Autowired Actions actions,
+            @Autowired Approvals approvals,
             @Autowired ExecuteActionHandler executeAction,
             @Autowired TenantActionSweeper tenantSweeper,
             @Autowired FakeProvider provider,
@@ -75,6 +77,7 @@ class ActionsTests {
             @Autowired Jobs jobs,
             @Autowired PostgresAdmin postgres) {
         this.actions = actions;
+        this.approvals = approvals;
         this.executeAction = executeAction;
         this.tenantSweeper = tenantSweeper;
         this.provider = provider;
@@ -447,11 +450,12 @@ class ActionsTests {
         tenantSweeperRun(member.tenantId());
         assertThat(provider.calls(key)).isZero();
 
-        ActionView approved = as(member, () -> actions.approve(id));
+        // Decided through Approvals since step 3.7b: an admin approves a lead-less action.
+        ActionView approved = as(member, () -> approvals.approve(id)).action();
         assertThat(approved.status()).isEqualTo("pending");
         assertThat(approved.approverMembershipId()).isEqualTo(member.membershipId());
         assertThat(approved.approvedAt()).isNotNull();
-        as(member, () -> actions.approve(id)); // approving again changes nothing
+        assertThat(approved.reviewDecision()).isEqualTo("approved");
         assertThat(audit(member.tenantId(), id))
                 .containsExactly(
                         "action.approved|" + member.userId() + "|{\"to\": \"pending\", \"from\": \"needs_review\"}");
@@ -459,23 +463,6 @@ class ActionsTests {
         run(member.tenantId(), id);
         assertThat(provider.calls(key)).isOne();
         assertThat(state(id)).isEqualTo("succeeded|1|||");
-    }
-
-    @Test
-    void onlyAnAdminCanApproveForNow() {
-        TestData.Member admin = data.member("admin");
-        UUID staffUser = data.user();
-        data.membership(admin.tenantId(), staffUser, "staff", "active");
-        UUID id = create(admin, key(), true).id();
-
-        assertThatThrownBy(() -> TenantScope.call(
-                        new TenantContext(admin.tenantId(), staffUser, Role.STAFF), () -> actions.approve(id)))
-                .isInstanceOfSatisfying(
-                        ForbiddenException.class,
-                        refused -> assertThat(refused.code()).isEqualTo("admin_only"));
-
-        assertThat(state(id)).isEqualTo("needs_review|0|||");
-        assertThat(audit(admin.tenantId(), id)).isEmpty();
     }
 
     @Test

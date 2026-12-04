@@ -159,6 +159,18 @@ class StageChanges {
         return jdbc.sql(LEAD).param(tenant).param(leadId).query(LEAD_ROW).optional();
     }
 
+    /**
+     * {@link #read}, locking the lead's row as its own moves do (a no-key update lock), so the lead cannot move until the
+     * caller's transaction ends (step 3.7b: an approval decision, which locks the lead before its action).
+     */
+    Optional<LeadRow> lock(UUID tenant, UUID leadId) {
+        return jdbc.sql(LEAD + "\nfor no key update")
+                .param(tenant)
+                .param(leadId)
+                .query(LEAD_ROW)
+                .optional();
+    }
+
     /** Whether the contact has an open lead other than this one that the caller can see. */
     boolean otherOpenLead(UUID tenant, UUID contactId, UUID leadId) {
         return Boolean.TRUE.equals(jdbc.sql(OTHER_OPEN_LEAD)

@@ -11,6 +11,7 @@ import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.Actions;
+import com.northstar.workflow.Approvals;
 import com.northstar.workflow.StepExecutor;
 import com.northstar.workflow.internal.FakeStepExecutors.Create;
 import com.northstar.workflow.internal.FakeStepExecutors.Does;
@@ -55,6 +56,7 @@ class EngineStepTypesTests {
     private final ExecuteActionHandler executeAction;
     private final StepExecutors executors;
     private final Actions actions;
+    private final Approvals approvals;
     private final FakeProvider provider;
     private final FakeStepExecutors.FakeSteps steps;
     private final TestData data;
@@ -65,6 +67,7 @@ class EngineStepTypesTests {
             @Autowired ExecuteActionHandler executeAction,
             @Autowired StepExecutors executors,
             @Autowired Actions actions,
+            @Autowired Approvals approvals,
             @Autowired FakeProvider provider,
             @Autowired FakeStepExecutors.FakeSteps steps,
             @Autowired PostgresAdmin postgres) {
@@ -72,6 +75,7 @@ class EngineStepTypesTests {
         this.executeAction = executeAction;
         this.executors = executors;
         this.actions = actions;
+        this.approvals = approvals;
         this.provider = provider;
         this.steps = steps;
         this.data = new TestData(postgres);
@@ -207,7 +211,7 @@ class EngineStepTypesTests {
         assertThat(runs(entry)).containsExactly("0|quote|started|");
 
         TenantScope.call(
-                new TenantContext(shop.tenant(), shop.owner().userId(), Role.ADMIN), () -> actions.approve(quote));
+                new TenantContext(shop.tenant(), shop.owner().userId(), Role.ADMIN), () -> approvals.approve(quote));
         assertThat(statusAndMode(quote)).isEqualTo("pending|approval");
         UUID succeeded = succeed(shop, quote);
         process(shop, succeeded);
