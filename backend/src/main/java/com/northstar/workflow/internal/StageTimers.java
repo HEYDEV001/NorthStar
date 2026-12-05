@@ -303,7 +303,7 @@ class StageTimers {
         UUID id = UUID.randomUUID();
         UUID job = FireTimer.jobIdFor(id, fire);
         boolean inserted = rows.insert(new TimerRows.NewTimer(
-                id, leadId, entry, type, key, attempt, stepIndex, stepAction, start, due, fire, job));
+                id, leadId, entry, type, key, attempt, stepIndex, stepAction, null, start, due, fire, job));
         if (!inserted) return;
         jobs.schedule(job, fire, new FireTimer(TenantScope.require().tenantId(), id));
         log.info(

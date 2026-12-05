@@ -21,13 +21,16 @@ class ActionHandlers {
     private final Map<String, ActionHandler> byType = new HashMap<>();
     private final Duration lease;
     private final StepOutcomes stepOutcomes;
+    private final ApprovalReminders reminders;
 
     ActionHandlers(
             List<ActionHandler> handlers,
             @Value("${northstar.actions.lease}") Duration lease,
-            StepOutcomes stepOutcomes) {
+            StepOutcomes stepOutcomes,
+            ApprovalReminders reminders) {
         this.lease = lease;
         this.stepOutcomes = stepOutcomes;
+        this.reminders = reminders;
         for (ActionHandler handler : handlers) {
             Duration timeout = handler.timeout();
             if (timeout == null || timeout.isNegative() || timeout.isZero() || timeout.compareTo(lease) >= 0) {
@@ -49,6 +52,8 @@ class ActionHandlers {
      * transaction, which has just recorded the closing. A type with no handler has nobody to tell.
      */
     void reportClosed(UUID actionId, String type, String payloadJson, ClosedAction.Closing closing, String code) {
+        // An action that closes while waiting for review is reminded of no more (step 3.7d); after the action.
+        reminders.cancel(actionId, ApprovalReminders.ACTION_CLOSED);
         ActionHandler handler = byType.get(type);
         if (handler != null) handler.closed(new ClosedAction(actionId, type, payloadJson, closing, code));
         // A step's action that failed for good: the engine hears of it in order with the lead's events (step 3.5a).

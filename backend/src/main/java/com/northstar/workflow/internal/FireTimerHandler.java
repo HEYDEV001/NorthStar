@@ -19,7 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * already) does nothing, so running the job twice fires it once (P1). It checks the business's quiet hours again, at the
  * later of the timer's own time and now, so a job that runs late or a setting changed since still waits: the timer then
  * moves to their end, with a job of its own. Otherwise the timer is fired and {@code timer.fired} recorded on its lead,
- * which the engine processes in order with the lead's other events. A job naming a timer its tenant does not have is a
+ * which the engine processes in order with the lead's other events; an approval reminder (step 3.7d) records none, and
+ * is acted on here ({@link ApprovalReminders#fire}). A job naming a timer its tenant does not have is a
  * bug, and it fails loudly (P9), as does one without a tenant (P10, {@link TenantJobHandler}). Logs carry IDs and codes.
  */
 @Component
@@ -28,6 +29,7 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
     private static final Logger log = LoggerFactory.getLogger(FireTimerHandler.class);
 
     private final TimerRows rows;
+    private final ApprovalReminders reminders;
     private final TenantSettings settings;
     private final EngineEventsService events;
     private final Jobs jobs;
@@ -36,12 +38,14 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
     FireTimerHandler(
             TenantDirectory tenants,
             TimerRows rows,
+            ApprovalReminders reminders,
             TenantSettings settings,
             EngineEventsService events,
             Jobs jobs,
             PlatformTransactionManager transactionManager) {
         super(tenants);
         this.rows = rows;
+        this.reminders = reminders;
         this.settings = settings;
         this.events = events;
         this.jobs = jobs;
@@ -71,6 +75,10 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
             rows.reschedule(timerId, allowed, job);
             jobs.schedule(job, allowed, new FireTimer(TenantScope.require().tenantId(), timerId));
             log.info("timer.quiet_hours timer_id={} lead_id={} fire_at={}", timerId, timer.leadId(), allowed);
+            return;
+        }
+        if (ApprovalReminders.TYPE.equals(timer.type())) {
+            reminders.fire(timer);
             return;
         }
         rows.markFired(timerId);

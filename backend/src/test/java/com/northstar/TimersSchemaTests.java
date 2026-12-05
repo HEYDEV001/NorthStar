@@ -17,7 +17,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
  * its fire time exactly when fired or done; app_user writes only its lifecycle columns; the timeline takes timer rows and events the
  * timer_cancelled outcome; a business's quiet hours are null or two different HH:MM times; an action names its own
  * tenant's timer, only with its lead, written once (step 3.6b); a step's timer names its step and action together, a
- * follow-up neither, and has one attempt (step 3.6c).
+ * follow-up neither, and has one attempt (step 3.6c); an approval reminder names its own tenant's action, no stage entry
+ * and no step, and has attempt 1 or 2, and no other timer names an action (step 3.7d).
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -128,6 +129,40 @@ class TimersSchemaTests {
     }
 
     @Test
+    void aReminderNamesItsOwnTenantsActionAndNoStageEntryOrStep() {
+        UUID tenant = data.tenant();
+        UUID lead = data.lead(tenant, data.workflowVersion(tenant), data.contact(tenant), null, null);
+        UUID action = waitingAction(tenant, lead);
+        UUID other = data.tenant();
+        UUID theirs =
+                waitingAction(other, data.lead(other, data.workflowVersion(other), data.contact(other), null, null));
+
+        reminder(tenant, lead, "approval_reminder", 1, "null", "'" + action + "'", "null");
+        reminder(tenant, lead, "approval_reminder", 2, "null", "'" + action + "'", "null");
+
+        for (String[] refused : List.of(
+                new String[] {"approval_reminder", "1", "null", "null"},
+                new String[] {"approval_reminder", "1", "gen_random_uuid()", "'" + action + "'"},
+                new String[] {"approval_reminder", "3", "null", "'" + action + "'"},
+                new String[] {"follow_up", "1", "gen_random_uuid()", "'" + action + "'"})) {
+            assertThatThrownBy(() -> reminder(
+                            tenant, lead, refused[0], Integer.parseInt(refused[1]), refused[2], refused[3], "null"))
+                    .as(String.join(" ", refused))
+                    .rootCause()
+                    .hasMessageContaining("timers_reminder_complete");
+        }
+        assertThatThrownBy(() -> reminder(tenant, lead, "approval_reminder", 1, "null", "'" + action + "'", "0"))
+                .as("a reminder has no step")
+                .rootCause()
+                .hasMessageContaining("timers_step_complete");
+        assertThatThrownBy(() -> reminder(tenant, lead, "approval_reminder", 1, "null", "'" + theirs + "'", "null"))
+                .as("another tenant's action")
+                .rootCause()
+                .hasMessageContaining("timers_action_fk");
+        assertThat(appUserColumns("northstar.timers", "UPDATE")).doesNotContain("action_id");
+    }
+
+    @Test
     void appUserWritesOnlyATimersLifecycleColumns() {
         assertThat(appUserColumns("northstar.timers", "INSERT"))
                 .containsExactlyInAnyOrder(
@@ -140,6 +175,7 @@ class TimersSchemaTests {
                         "attempt",
                         "step_index",
                         "step_action",
+                        "action_id",
                         "started_at",
                         "due_at",
                         "fire_at",
@@ -228,6 +264,36 @@ class TimersSchemaTests {
                 .param("key", "step:" + UUID.randomUUID())
                 .param("attempt", attempt)
                 .update();
+    }
+
+    /** A timer of this type, attempt, stage entry, action and step index (SQL expressions; a step names its action). */
+    private void reminder(
+            UUID tenant, UUID lead, String type, int attempt, String stageEntry, String action, String stepIndex) {
+        admin.sql("""
+                        insert into northstar.timers
+                          (tenant_id, lead_id, stage_entry_id, type, timer_key, attempt, action_id, step_index,
+                           step_action, started_at, due_at, fire_at, job_id)
+                        values (:t, :lead, %s, :type, :key, :attempt, %s, %s, %s, now(), now(), now(),
+                                gen_random_uuid())""".formatted(stageEntry, action, stepIndex, "null".equals(stepIndex) ? "null" : "'send_quote'"))
+                .param("t", tenant)
+                .param("lead", lead)
+                .param("type", type)
+                .param("key", "approval:" + UUID.randomUUID())
+                .param("attempt", attempt)
+                .update();
+    }
+
+    private UUID waitingAction(UUID tenant, UUID lead) {
+        return admin.sql("""
+                        insert into northstar.actions
+                          (tenant_id, lead_id, type, status, idempotency_key, mode, approval)
+                        values (:t, :lead, 'test.fake', 'needs_review', :key, 'approval', 'admin')
+                        returning id""")
+                .param("t", tenant)
+                .param("lead", lead)
+                .param("key", "test:" + UUID.randomUUID())
+                .query(UUID.class)
+                .single();
     }
 
     private void action(UUID tenant, UUID lead, UUID timer) {

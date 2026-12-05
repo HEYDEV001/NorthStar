@@ -47,7 +47,8 @@ import org.springframework.web.context.request.RequestContextHolder;
  * the lead's action waiting for review (the lead, then the action, then its closing), against the engine, a take over
  * and an opt-out. Since step 3.7c also a member's edit of the lead's send waiting for review (the send's contact
  * shared and its conversation, then the lead, the action, its replacement and the draft's closing), against the same
- * paths. Each path takes its locks in the same
+ * paths. Since step 3.7d also the decided action's first approval reminder firing (the reminder alone, reading the
+ * action), against the decision, which cancels its reminders after the action. Each path takes its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -208,6 +209,10 @@ class EngineLockOrderTests {
                     .param("lead", lead)
                     .query(UUID.class)
                     .single();
+            UUID reminder = admin.sql("select id from northstar.timers where action_id = :quote and attempt = 1")
+                    .param("quote", quote)
+                    .query(UUID.class)
+                    .single();
             UUID message = message(tenant, lead, "1 second");
             TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
             boolean reject = round % 2 == 1;
@@ -227,6 +232,12 @@ class EngineLockOrderTests {
                             // The opt-out cancelled it first: already_decided, which is no deadlock.
                             assertThat(refused.code()).isEqualTo("already_decided");
                         }
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        // The reminder alone, then the action read without a lock (step 3.7d).
+                        fireJob.run(new FireTimer(tenant, reminder));
                         return null;
                     }),
                     threads.submit(() -> {
@@ -269,6 +280,12 @@ class EngineLockOrderTests {
                             .single())
                     .as("round %d: decided or cancelled, never left waiting", round)
                     .isIn("pending", "cancelled");
+            assertThat(admin.sql("select status from northstar.timers where id = :id")
+                            .param("id", reminder)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: the reminder reminded before the decision, or ended with its action", round)
+                    .isIn("done", "cancelled");
         }
     }
 

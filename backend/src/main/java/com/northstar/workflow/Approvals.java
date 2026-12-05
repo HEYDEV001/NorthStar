@@ -70,7 +70,8 @@ public interface Approvals {
     /**
      * A waiting action: its ID, its lead (null for an admin's lead-less one) with the lead's stage key and name, its
      * step action's name (null for one no step created), its type, who may approve it, the mode it was created in,
-     * when, and its draft (null when it sends nothing the caller may read).
+     * when, its draft (null when it sends nothing the caller may read), and its reminders (step 3.7d; none for a
+     * lead-less one), by attempt.
      */
     record Waiting(
             UUID actionId,
@@ -82,7 +83,8 @@ public interface Approvals {
             String approval,
             String mode,
             Instant createdAt,
-            ActionDrafts.Draft draft) {
+            ActionDrafts.Draft draft,
+            List<Reminder> reminders) {
 
         public Waiting {
             Objects.requireNonNull(actionId, "actionId");
@@ -90,6 +92,22 @@ public interface Approvals {
             Objects.requireNonNull(approval, "approval");
             Objects.requireNonNull(mode, "mode");
             Objects.requireNonNull(createdAt, "createdAt");
+            reminders = List.copyOf(reminders);
+        }
+    }
+
+    /**
+     * A reminder of a waiting action (step 3.7d, W35): its attempt (1 at 30 minutes, 2 at 2 hours), who it goes to
+     * ({@code assignee}, with the lead's assigned membership, or {@code admins}) by the lead's assignment now, when it
+     * fires (or fired, past quiet hours), its status ({@code scheduled}, {@code done} or {@code cancelled}) and when it
+     * fired (null until then).
+     */
+    record Reminder(int attempt, String to, UUID membershipId, Instant fireAt, String status, Instant firedAt) {
+
+        public Reminder {
+            Objects.requireNonNull(to, "to");
+            Objects.requireNonNull(fireAt, "fireAt");
+            Objects.requireNonNull(status, "status");
         }
     }
 

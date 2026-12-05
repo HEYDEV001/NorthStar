@@ -28,8 +28,8 @@ final class ApprovalResponses {
 
     /**
      * A waiting action: its lead (null for an admin's lead-less one) and the lead's stage, the step action's name (null
-     * for one no step created), its type, who may approve it, its mode, when it was created, and its draft (null when it
-     * sends nothing the caller may read).
+     * for one no step created), its type, who may approve it, its mode, when it was created, its draft (null when it
+     * sends nothing the caller may read), and its reminders (step 3.7d), by attempt.
      */
     record ApprovalItemResponse(
             UUID id,
@@ -41,7 +41,8 @@ final class ApprovalResponses {
             String approval,
             String mode,
             Instant createdAt,
-            DraftResponse draft) {
+            DraftResponse draft,
+            List<ReminderResponse> reminders) {
 
         static ApprovalItemResponse of(Approvals.Waiting waiting) {
             return new ApprovalItemResponse(
@@ -54,7 +55,25 @@ final class ApprovalResponses {
                     waiting.approval(),
                     waiting.mode(),
                     waiting.createdAt(),
-                    waiting.draft() == null ? null : DraftResponse.of(waiting.draft()));
+                    waiting.draft() == null ? null : DraftResponse.of(waiting.draft()),
+                    waiting.reminders().stream().map(ReminderResponse::of).toList());
+        }
+    }
+
+    /**
+     * A reminder of a waiting action (step 3.7d, W35): its attempt, who it goes to ({@code assignee} with the
+     * membership, or {@code admins}), when it fires or fired, its status, and when it fired (null until then).
+     */
+    record ReminderResponse(int attempt, String to, UUID membershipId, Instant fireAt, String status, Instant firedAt) {
+
+        static ReminderResponse of(Approvals.Reminder reminder) {
+            return new ReminderResponse(
+                    reminder.attempt(),
+                    reminder.to(),
+                    reminder.membershipId(),
+                    reminder.fireAt(),
+                    reminder.status(),
+                    reminder.firedAt());
         }
     }
 
