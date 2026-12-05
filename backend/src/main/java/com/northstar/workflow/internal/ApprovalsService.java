@@ -49,7 +49,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * the decision itself, its audit entry and its timeline row. The lead before the action, then (through the closing
  * hook) a send's message: the tail of the engine's lock order, so a decision never deadlocks with it.
  *
- * <p>Approve makes the action pending and queues it. Reject cancels it as {@value Action#REVIEW_REJECTED}, reports that
+ * <p>Every decision cancels the action's reminders as {@value ApprovalReminders#ACTION_DECIDED} (step 3.7d), after
+ * the action. Approve makes the action pending and queues it. Reject cancels it as {@value Action#REVIEW_REJECTED}, reports that
  * to its handler (a send's message is failed with the same code), and moves its lead to Needs Human as the member's own
  * move, with a {@code staff.action} {@code reject} event that the engine treats as a move already made; a lead already
  * in Needs Human stays.
@@ -82,6 +83,7 @@ class ApprovalsService implements Approvals {
     private final ActionHandlers handlers;
     private final ActionDrafts drafts;
     private final ClientMessages clients;
+    private final ApprovalReminders reminders;
     private final TenantDirectory tenants;
     private final AuditTrail audit;
     private final Jobs jobs;
@@ -97,6 +99,7 @@ class ApprovalsService implements Approvals {
             ActionHandlers handlers,
             ActionDrafts drafts,
             ClientMessages clients,
+            ApprovalReminders reminders,
             TenantDirectory tenants,
             AuditTrail audit,
             Jobs jobs,
@@ -109,6 +112,7 @@ class ApprovalsService implements Approvals {
         this.handlers = handlers;
         this.drafts = drafts;
         this.clients = clients;
+        this.reminders = reminders;
         this.tenants = tenants;
         this.audit = audit;
         this.jobs = jobs;
@@ -126,6 +130,12 @@ class ApprovalsService implements Approvals {
             // One more than asked, to know whether a next page starts after this one.
             List<ApprovalRows.Row> found = rows.waiting(tenant, context.role() == Role.ADMIN, after, limit + 1);
             List<ApprovalRows.Row> page = found.subList(0, Math.min(limit, found.size()));
+            Map<UUID, List<TimerRows.Reminder>> reminded = new HashMap<>();
+            for (TimerRows.Reminder reminder :
+                    reminders.of(page.stream().map(ApprovalRows.Row::id).toList())) {
+                reminded.computeIfAbsent(reminder.actionId(), id -> new ArrayList<>())
+                        .add(reminder);
+            }
             Map<UUID, Map<String, String>> names = new HashMap<>();
             List<Waiting> items = new ArrayList<>(page.size());
             for (ApprovalRows.Row row : page) {
@@ -146,7 +156,10 @@ class ApprovalsService implements Approvals {
                         row.approval(),
                         row.mode(),
                         row.createdAt(),
-                        drafts.draft(row.id(), row.type(), row.payload()).orElse(null)));
+                        drafts.draft(row.id(), row.type(), row.payload()).orElse(null),
+                        reminded.getOrDefault(row.id(), List.of()).stream()
+                                .map(reminder -> reminder(reminder, row))
+                                .toList()));
             }
             ApprovalRows.Row last = page.isEmpty() ? null : page.getLast();
             Position next = found.size() > limit ? new Position(last.createdAt(), last.id()) : null;
@@ -245,6 +258,8 @@ class ApprovalsService implements Approvals {
                                 "action_not_editable", "Only a message a step sends to a lead's client can be edited"));
             }
 
+            // Decided: reminded of no more (step 3.7d), after the action in the lock order.
+            reminders.cancel(actionId, ApprovalReminders.ACTION_DECIDED);
             Instant now = ActionExecutor.now();
             LeadRow after = lead;
             ActionView replacement = null;
@@ -365,6 +380,18 @@ class ApprovalsService implements Approvals {
         if (entry == null) return false;
         if (entry.equals(lead.stageEntryId())) return false;
         return !(NEEDS_HUMAN.equals(lead.stage()) && entry.equals(lead.previousStageEntryId()));
+    }
+
+    /** A reminder as listed: who it goes to by the lead's assignment now. */
+    private static Reminder reminder(TimerRows.Reminder reminder, ApprovalRows.Row row) {
+        String to = ApprovalReminders.to(reminder.attempt(), row.approval(), row.assignee());
+        return new Reminder(
+                reminder.attempt(),
+                to,
+                ApprovalReminders.TO_ASSIGNEE.equals(to) ? row.assignee() : null,
+                reminder.fireAt(),
+                reminder.status(),
+                reminder.firedAt());
     }
 
     private static NotFoundException notFound(UUID actionId) {

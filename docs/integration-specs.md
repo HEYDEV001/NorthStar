@@ -723,6 +723,11 @@ Staging and production never share credentials, and staging uses only provider t
   Needs Human pauses automation for its conversation and sets the inbox flag (`conversations.needs_human`), but nobody
   is notified: the notification (`workflow-spec.md` section 4, Needs Human's entry actions) waits for Phase 8, as its
   wording needs approving. An escalated lead nobody is told about is a lost customer (noted 2 Dec 2026).
+- [ ] **Before any live tenant traffic:** make approval reminders reach staff. From step 3.7d an action waiting for
+  review is reminded at 30 minutes (its approver) and 2 hours (the admins) (W35, `workflow-spec.md` sections 8 and 9),
+  but a reminder is only an `approval` timeline row and an entry in the list of waiting actions: nobody is notified
+  until Phase 8's notifications (WhatsApp to staff, or email), whose wording needs approving. In approval mode a quote
+  or payment link nobody approves never goes out (noted 5 Dec 2026).
 - [ ] **Launch blocker to check:** inbound messages without a phone number in `from`. We understand Meta has announced
   WhatsApp usernames, which may mean a message whose sender is not identified by a phone number. Step 2.4b fails such a
   message permanently as `contact_phone_invalid` (P4 assumes every WhatsApp lead has a phone); confirm against Meta's

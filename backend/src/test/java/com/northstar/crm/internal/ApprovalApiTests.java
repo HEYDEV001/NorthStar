@@ -118,6 +118,18 @@ class ApprovalApiTests {
         UUID leadless = leadless(team, 10);
         UUID decided = waiting(team, own, "staff", 5);
         as(team.adminUser(), decided, "approve", key());
+        // ownStaff's reminders (step 3.7d): the first reminded its approver, the second still to come.
+        admin.sql("""
+                        insert into northstar.timers
+                          (tenant_id, lead_id, type, timer_key, attempt, action_id, started_at, due_at, fire_at, job_id,
+                           status, fired_at)
+                        select tenant_id, lead_id, 'approval_reminder', 'approval:' || id || ':' || a.attempt,
+                               a.attempt, id, created_at, created_at + a.delay, created_at + a.delay,
+                               gen_random_uuid(), a.status, case when a.status = 'done' then created_at + a.delay end
+                        from northstar.actions,
+                             (values (1, interval '30 minutes', 'done'), (2, interval '2 hours', 'scheduled'))
+                               as a (attempt, delay, status)
+                        where id = :id""").param("id", ownStaff).update();
 
         assertThat(ids(json(list(team.adminUser(), ""), 200)))
                 .as("an admin: every waiting one, a lead-less one too, oldest first")
@@ -143,10 +155,27 @@ class ApprovalApiTests {
         assertThat(item.get("draft").isNull())
                 .as("a type that sends nothing to show")
                 .isTrue();
+        JsonNode reminders = item.get("reminders");
+        assertThat(reminders.size()).isEqualTo(2);
+        assertThat(reminders.get(0).get("attempt").intValue()).isEqualTo(1);
+        assertThat(reminders.get(0).get("to").stringValue()).isEqualTo("assignee");
+        assertThat(reminders.get(0).get("membershipId").stringValue())
+                .isEqualTo(team.staff().toString());
+        assertThat(reminders.get(0).get("fireAt").stringValue()).endsWith("Z");
+        assertThat(reminders.get(0).get("status").stringValue()).isEqualTo("done");
+        assertThat(reminders.get(0).get("firedAt").stringValue()).endsWith("Z");
+        assertThat(reminders.get(1).get("attempt").intValue()).isEqualTo(2);
+        assertThat(reminders.get(1).get("to").stringValue()).isEqualTo("admins");
+        assertThat(reminders.get(1).get("membershipId").isNull()).isTrue();
+        assertThat(reminders.get(1).get("status").stringValue()).isEqualTo("scheduled");
+        assertThat(reminders.get(1).get("firedAt").isNull()).isTrue();
         JsonNode lone = json(list(team.adminUser(), ""), 200).get("items").get(4);
         for (String empty : List.of("leadId", "stage", "stageName", "action", "draft")) {
             assertThat(lone.get(empty).isNull()).as(empty).isTrue();
         }
+        assertThat(lone.get("reminders").isArray() && lone.get("reminders").isEmpty())
+                .as("a lead-less action has no reminders")
+                .isTrue();
     }
 
     @Test

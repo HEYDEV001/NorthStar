@@ -38,7 +38,7 @@ class ApprovalRows {
     // a deleted lead's); a staff member, through the join under the leads' staff policy, their own leads' staff ones.
     private static final String WAITING = """
             select a.id, a.lead_id, a.type, a.step_action, a.approval, a.mode, a.created_at, a.payload::text as payload,
-                   l.stage, l.workflow_version_id
+                   l.stage, l.workflow_version_id, l.assigned_membership_id
             from northstar.actions a
             left join northstar.leads l on l.tenant_id = a.tenant_id and l.id = a.lead_id and l.deleted_at is null
             where a.tenant_id = :tenant and a.status = 'needs_review'
@@ -54,6 +54,20 @@ class ApprovalRows {
               (tenant_id, lead_id, contact_id, type, actor_type, actor_membership_id, ref_table, ref_id, summary, data,
                occurred_at)
             values (?, ?, ?, 'approval', 'staff', ?, 'actions', ?, ?, cast(? as jsonb), clock_timestamp())""";
+
+    // A reminder of an action still waiting (step 3.7d), written by its job as the system actor.
+    private static final String INSERT_REMINDER = """
+            insert into northstar.timeline_events
+              (tenant_id, lead_id, contact_id, type, actor_type, ref_table, ref_id, summary, data, occurred_at)
+            values (?, ?, ?, 'approval', 'system', 'actions', ?, 'reminded', cast(? as jsonb), clock_timestamp())""";
+
+    // What a reminder's job reads of its action and the action's lead, unlocked (step 3.7d).
+    private static final String REMINDED = """
+            select a.status, a.type, a.step_action, a.approval, a.mode, a.stage_entry_id, l.contact_id,
+                   l.assigned_membership_id
+            from northstar.actions a
+            join northstar.leads l on l.tenant_id = a.tenant_id and l.id = a.lead_id
+            where a.tenant_id = ? and a.id = ?""";
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
@@ -85,7 +99,7 @@ class ApprovalRows {
                 .optional();
     }
 
-    /** A waiting action as listed, with its payload and its lead's version for the caller to resolve. */
+    /** A waiting action as listed, with its payload, its lead's version for the caller to resolve, and its assignee. */
     record Row(
             UUID id,
             UUID leadId,
@@ -96,7 +110,8 @@ class ApprovalRows {
             Instant createdAt,
             String payload,
             String stage,
-            UUID workflowVersionId) {}
+            UUID workflowVersionId,
+            UUID assignee) {}
 
     /** Up to limit waiting actions after the position (null: from the oldest), as the caller may decide them. */
     List<Row> waiting(UUID tenant, boolean admin, Approvals.Position after, int limit) {
@@ -116,8 +131,63 @@ class ApprovalRows {
                         row.getObject("created_at", OffsetDateTime.class).toInstant(),
                         row.getString("payload"),
                         row.getString("stage"),
-                        row.getObject("workflow_version_id", UUID.class)))
+                        row.getObject("workflow_version_id", UUID.class),
+                        row.getObject("assigned_membership_id", UUID.class)))
                 .list();
+    }
+
+    /** A reminded action as its reminder's job reads it: its state, and its lead's contact and assignee (step 3.7d). */
+    record Reminded(
+            String status,
+            String type,
+            String stepAction,
+            String approval,
+            String mode,
+            UUID stageEntryId,
+            UUID contactId,
+            UUID assignee) {}
+
+    /** The action a reminder names, with its lead, read without a lock (step 3.7d). */
+    Optional<Reminded> reminded(UUID tenant, UUID actionId) {
+        return jdbc.sql(REMINDED)
+                .param(tenant)
+                .param(actionId)
+                .query((row, n) -> new Reminded(
+                        row.getString("status"),
+                        row.getString("type"),
+                        row.getString("step_action"),
+                        row.getString("approval"),
+                        row.getString("mode"),
+                        row.getObject("stage_entry_id", UUID.class),
+                        row.getObject("contact_id", UUID.class),
+                        row.getObject("assigned_membership_id", UUID.class)))
+                .optional();
+    }
+
+    /**
+     * A reminder's {@code reminded} row on the lead's timeline (step 3.7d, data-model.md section 10), with the system as
+     * its actor and the action as its ref: the action's name, type, approval, mode and stage entry, the attempt, and who
+     * it goes to ({@code assignee}, with the membership, or {@code admins}). IDs and fixed codes only.
+     */
+    void recordReminder(UUID tenant, UUID leadId, UUID actionId, Reminded action, int attempt, String to, UUID member) {
+        ObjectNode data = json.createObjectNode();
+        data.put("action", action.stepAction());
+        data.put("type", action.type());
+        data.put("approval", action.approval());
+        data.put("mode", action.mode());
+        data.put(
+                "stage_entry_id",
+                action.stageEntryId() == null ? null : action.stageEntryId().toString());
+        data.put("attempt", attempt);
+        data.put("to", to);
+        if (member != null) data.put("membership_id", member.toString());
+        jdbc.sql(INSERT_REMINDER)
+                .param(tenant)
+                .param(leadId)
+                .param(action.contactId())
+                .param(actionId)
+                .param(json.writeValueAsString(data))
+                .update();
     }
 
     /**

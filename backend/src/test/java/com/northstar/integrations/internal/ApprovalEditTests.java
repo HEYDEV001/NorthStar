@@ -136,6 +136,12 @@ class ApprovalEditTests {
         assertThat(timeline(shop))
                 .containsExactly(
                         "approval|edited|" + shop.staff() + "|" + draft + "|send_thank_you|" + replacement.id());
+        assertThat(reminders(draft))
+                .as("an edit is a decision: the draft's reminders end with it (step 3.7d)")
+                .isEqualTo("1|cancelled|action_decided,2|cancelled|action_decided");
+        assertThat(reminders(replacement.id()))
+                .as("the replacement waits for nobody")
+                .isEmpty();
 
         process(shop, event(shop, "message.received"));
         assertThat(runs(shop))
@@ -220,6 +226,8 @@ class ApprovalEditTests {
         UUID draft = waitingText(shop);
 
         assertRefused(shop, draft, new ClientMessages.Edit.Text(NEW_TEXT), "window_closed");
+
+        assertThat(reminders(draft)).as("a refused edit leaves them running").isEqualTo("1|scheduled|,2|scheduled|");
     }
 
     @Test
@@ -582,6 +590,14 @@ class ApprovalEditTests {
     }
 
     /** type|body|sender type|sender membership or none|status|error code */
+    /** attempt|status|reason of the action's approval reminders, by attempt (empty: none). */
+    private String reminders(UUID action) {
+        return admin.sql("""
+                        select coalesce(string_agg(attempt || '|' || status || '|' || coalesce(reason, ''), ','
+                                                   order by attempt), '')
+                        from northstar.timers where action_id = :id""").param("id", action).query(String.class).single();
+    }
+
     private String messageRow(UUID message) {
         return admin.sql("""
                         select type || '|' || coalesce(body, '') || '|' || sender_type || '|'

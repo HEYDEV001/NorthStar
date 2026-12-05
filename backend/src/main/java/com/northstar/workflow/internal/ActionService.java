@@ -41,6 +41,7 @@ class ActionService implements Actions {
     private final ActionHandlers handlers;
     private final RecipientConsent consent;
     private final Jobs jobs;
+    private final ApprovalReminders reminders;
     private final TransactionTemplate transactions;
     private final TransactionTemplate readOnly;
 
@@ -49,11 +50,13 @@ class ActionService implements Actions {
             ActionHandlers handlers,
             RecipientConsent consent,
             Jobs jobs,
+            ApprovalReminders reminders,
             PlatformTransactionManager transactionManager) {
         this.actions = actions;
         this.handlers = handlers;
         this.consent = consent;
         this.jobs = jobs;
+        this.reminders = reminders;
         this.transactions = new TransactionTemplate(transactionManager);
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
@@ -100,6 +103,11 @@ class ActionService implements Actions {
             Action action =
                     actions.findByIdempotencyKey(request.idempotencyKey()).orElseThrow();
             if (inserted == 1 && Action.PENDING.equals(action.getStatus())) queue(action);
+            // A lead's action that starts waiting for review is reminded at 30 minutes and 2 hours (step 3.7d, W35).
+            if (inserted == 1 && Action.NEEDS_REVIEW.equals(action.getStatus()) && action.getLeadId() != null) {
+                reminders.schedule(
+                        action.getId(), action.getLeadId(), action.view().createdAt());
+            }
             if (inserted == 1 && optedOut) {
                 handlers.reportClosed(
                         action.getId(),
