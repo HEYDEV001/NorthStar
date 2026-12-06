@@ -19,8 +19,8 @@ import java.util.UUID;
  *
  * <p>Runs in the caller's tenant scope: {@link #queueForLead}, {@link #queueText} and {@link #queueTemplate} as the
  * system actor, and refused with {@link com.northstar.contacts.AutomationPausedException} for a conversation whose
- * automation is paused (step 2.9c); {@link #queueStaffReply} and {@link #queueEditForLead} as an admin or staff member
- * (steps 2.9b and 3.7c). Every send for a
+ * automation is paused (step 2.9c); {@link #queueStaffReply}, {@link #queueEditForLead}, {@link #queueRetryForLead} and
+ * {@link #queueResendForLead} as an admin or staff member (steps 2.9b, 3.7c and 3.8b). Every send for a
  * lead goes through {@link #queueForLead} (step 3.5b: the engine's, through workflow's ClientMessages port, and the
  * AI's from Phase 4), so its message names the lead; {@link #queueText} and {@link #queueTemplate} queue a send that
  * names none (the Phase 2 gate's tool). The idempotency key names the send:
@@ -111,6 +111,28 @@ public interface WhatsAppMessages {
      * @see com.northstar.contacts.OutboundMessages#queueStaffEdit for the refusals
      */
     Queued queueEditForLead(UUID originalMessageId, OutboundMessages.Edit edit, ForLead lead);
+
+    /**
+     * {@link #queueForLead} queued by an admin's or a staff member's Retry of the lead's step (step 3.8b,
+     * workflow-spec.md section 10), inside their transaction and under their own access: the same automated message
+     * (sender {@code system}) naming the lead and its send action, with the same message ID for the key, after the
+     * caller has locked the conversation. A conversation the caller may not see is not found (P9, P11).
+     *
+     * @throws com.northstar.contacts.AutomationPausedException if automation is paused for the conversation
+     */
+    Queued queueRetryForLead(UUID conversationId, OutboundContent content, ForLead lead);
+
+    /**
+     * A member's Retry of a failed or cancelled edited send (step 3.8b, workflow-spec.md section 10), an admin's or a
+     * staff member's, inside their transaction: the edit resent as a new staff message from the member who edited it
+     * (not the caller), with its content, in its conversation, naming the lead, and its send action, with the lead,
+     * key, mode, approval, stage entry and step (naming the send it replaces) given. The message ID derives from the
+     * tenant and the key, as for {@link #queueForLead}. A paused conversation does not refuse it; a text to an
+     * opted-out contact under W32's staff reply exception is audited as {@code message.sent_after_opt_out}.
+     *
+     * @see com.northstar.contacts.OutboundMessages#queueStaffResend for the refusals
+     */
+    Queued queueResendForLead(UUID originalMessageId, ForLead lead);
 
     /**
      * Cancels the sends of these messages that have not run yet (pending, waiting for review, or paused), each with

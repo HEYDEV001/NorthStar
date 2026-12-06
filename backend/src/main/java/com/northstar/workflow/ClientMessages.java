@@ -19,12 +19,16 @@ import java.util.UUID;
  *
  * <p>An edit (step 3.7c, section 9) is the exception: {@link #lockForEdit} and {@link #queueEdited} run as the admin
  * or staff member editing a send that waits for review, inside their decision's transaction, and refuse by throwing
- * the API's exceptions, which roll it back.
+ * the API's exceptions, which roll it back. So do a member's Retry and Skip of a stopped step (step 3.8b, section 10):
+ * {@link #lockConversation} and {@link #retry}, as the admin or staff member, in their own transaction.
  */
 public interface ClientMessages {
 
     /** Automation is paused for the lead's conversation (a take over, or Needs Human). */
     String AUTOMATION_PAUSED = "automation_paused";
+
+    /** The step names no message (section 5). */
+    String MESSAGE_MISSING = "message_missing";
 
     /** No template of the business has the message's name and language, or Meta deleted it. */
     String MESSAGE_TEMPLATE_UNKNOWN = "message_template_unknown";
@@ -168,7 +172,7 @@ public interface ClientMessages {
         }
     }
 
-    /** What {@link #lockForEdit} found. */
+    /** What {@link #lockForEdit} or {@link #lockConversation} found. */
     enum EditLock {
         /** The action sends no message: nothing to edit, nothing locked. */
         NOT_A_MESSAGE,
@@ -234,4 +238,30 @@ public interface ClientMessages {
      * @throws com.northstar.api.BadRequestException {@code template_values_mismatch}, {@code template_values_too_large}
      */
     Queued queueEdited(String payloadJson, Replacement replacement, Edit edit);
+
+    /**
+     * Locks, for the caller's Retry or Skip of a step of the conversation's lead (step 3.8b), the conversation's contact
+     * (shared) then the conversation: section 6's order, before the caller locks the lead. Runs as an admin or a staff
+     * member inside their transaction, under their own access: {@link EditLock#HIDDEN}, with nothing locked, for a
+     * conversation they may not see (P9, P11), else {@link EditLock#LOCKED}.
+     */
+    EditLock lockConversation(UUID conversationId);
+
+    /** Whether automation is paused for the conversation (a take over, or Needs Human), read in the caller's scope. */
+    boolean automationPaused(UUID conversationId);
+
+    /**
+     * Queues a member's Retry of a step's send (step 3.8b, section 10) for the send's lead, step and key, as an admin or
+     * a staff member inside their transaction, after {@link #lockForEdit} or {@link #lockConversation}.
+     * {@code replacedPayloadJson} is the payload of the send it replaces (null when the step stopped with none). When
+     * that send's message was a staff message (an edit, step 3.7c), it is resent as it was, from the member who wrote
+     * it, never the step's message; otherwise the step's message is queued as {@link #queue} does by the window, an
+     * automated message. Refusals answer as {@link #queue}'s do ({@value #AUTOMATION_PAUSED}, {@value #MESSAGE_MISSING}
+     * for a null message, the template's codes), except an edit's resend, whose refusals throw. Queueing the same key
+     * again queues nothing more and returns the first send.
+     *
+     * @throws com.northstar.api.ConflictException {@code window_closed} or {@code contact_opted_out} for an edit's resend
+     * @throws com.northstar.api.NotFoundException for a conversation or message the caller may not see (P9, P11)
+     */
+    Result retry(Send send, String replacedPayloadJson, Message message);
 }

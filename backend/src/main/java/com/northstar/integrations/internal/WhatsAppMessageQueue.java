@@ -76,15 +76,31 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
 
     @Override
     public Queued queueForLead(UUID conversationId, OutboundContent content, ForLead lead) {
+        TenantContext context = TenantScope.require();
+        if (!context.isSystem()) throw new IllegalStateException("Sends for a lead are queued by the system actor");
+        return queueAutomatedForLead(context, conversationId, content, lead, false);
+    }
+
+    @Override
+    public Queued queueRetryForLead(UUID conversationId, OutboundContent content, ForLead lead) {
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("A step's send is retried by admins and staff only");
+        }
+        return queueAutomatedForLead(context, conversationId, content, lead, true);
+    }
+
+    /** An automated send for a lead: the system actor's, or a member's Retry (step 3.8b) under their own access. */
+    private Queued queueAutomatedForLead(
+            TenantContext context, UUID conversationId, OutboundContent content, ForLead lead, boolean retry) {
         Objects.requireNonNull(conversationId, "conversationId");
         Objects.requireNonNull(content, "content");
         Objects.requireNonNull(lead, "lead");
-        TenantContext context = TenantScope.require();
-        if (!context.isSystem()) throw new IllegalStateException("Sends for a lead are queued by the system actor");
         UUID messageId = leadMessageIdFor(context.tenantId(), lead.idempotencyKey());
         return transactions.execute(status -> {
-            OutboundMessages.Queued message =
-                    messages.queue(messageId, conversationId, OutboundMessages.Sender.SYSTEM, content, lead.leadId());
+            OutboundMessages.Queued message = retry
+                    ? messages.queueRetry(messageId, conversationId, content, lead.leadId())
+                    : messages.queue(messageId, conversationId, OutboundMessages.Sender.SYSTEM, content, lead.leadId());
             Actions.Created created = actions.create(new NewAction(
                     SEND_TYPE,
                     lead.idempotencyKey(),
@@ -200,6 +216,44 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
             if (message.stored() && message.afterOptOut()) audit.record(SENT_AFTER_OPT_OUT, "messages", messageId);
             log.info(
                     "whatsapp.send.edit_queued message_id={} action_id={} lead_id={} replaces_action_id={} created={}"
+                            + " status={} after_opt_out={}",
+                    messageId,
+                    created.action().id(),
+                    lead.leadId(),
+                    lead.step() == null ? null : lead.step().replaces(),
+                    created.created(),
+                    created.action().status(),
+                    message.afterOptOut());
+            return new Queued(messageId, created.action(), created.created());
+        });
+    }
+
+    @Override
+    public Queued queueResendForLead(UUID originalMessageId, ForLead lead) {
+        Objects.requireNonNull(originalMessageId, "originalMessageId");
+        Objects.requireNonNull(lead, "lead");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("Edits are resent by admins and staff only");
+        }
+        UUID messageId = leadMessageIdFor(context.tenantId(), lead.idempotencyKey());
+        return transactions.execute(status -> {
+            OutboundMessages.StaffReplyQueued message = messages.queueStaffResend(
+                    messageId, originalMessageId, lead.leadId(), WhatsAppSendHandler.WINDOW_SAFETY_MARGIN);
+            Actions.Created created = actions.create(new NewAction(
+                    SEND_TYPE,
+                    lead.idempotencyKey(),
+                    lead.mode(),
+                    lead.approval(),
+                    WhatsAppSendHandler.payloadFor(messageId),
+                    lead.leadId(),
+                    lead.stageEntryId(),
+                    message.recipientContactId(),
+                    lead.step(),
+                    lead.timerId()));
+            if (message.stored() && message.afterOptOut()) audit.record(SENT_AFTER_OPT_OUT, "messages", messageId);
+            log.info(
+                    "whatsapp.send.resend_queued message_id={} action_id={} lead_id={} replaces_action_id={} created={}"
                             + " status={} after_opt_out={}",
                     messageId,
                     created.action().id(),

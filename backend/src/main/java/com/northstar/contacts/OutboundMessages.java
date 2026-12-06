@@ -72,7 +72,8 @@ public interface OutboundMessages {
      * Whether the conversation's 24-hour window is open now (step 3.5b): {@code window_expires_at} more than
      * {@code windowMargin} away on the database's clock, the same test the send makes when it runs; a conversation with
      * no inbound message has none. A plain read, inside the caller's transaction, which holds the conversation's lock
-     * when the answer must stay true until it commits (the engine's).
+     * when the answer must stay true until it commits (the engine's, or since step 3.8b an admin's or a staff member's
+     * Retry, under their own access).
      *
      * @throws com.northstar.api.NotFoundException if the conversation is not visible in the current tenant
      */
@@ -174,6 +175,58 @@ public interface OutboundMessages {
      * @throws com.northstar.api.BadRequestException {@code template_values_mismatch} or {@code template_values_too_large}
      */
     StaffReplyQueued queueStaffEdit(UUID messageId, UUID originalId, Edit edit, UUID leadId, Duration windowMargin);
+
+    /**
+     * Locks a conversation's contact (shared), then the conversation, for an admin's or a staff member's Retry or Skip of
+     * a step of the conversation's lead (step 3.8b), as {@link #lockForStaffEdit} does for a message. Read under the
+     * caller's own access: false, with nothing locked, for a conversation they may not see (a staff member's other
+     * conversations, P11) or another tenant's (P9).
+     */
+    boolean lockConversationForStaff(UUID conversationId);
+
+    /**
+     * {@link #queue(UUID, UUID, Sender, OutboundContent, UUID)} of an automated message (sender {@code system}) for a lead,
+     * queued by an admin's or a staff member's Retry of the lead's step (step 3.8b), inside their transaction and under
+     * their own access, after {@link #lockConversationForStaff} or {@link #lockForStaffEdit}. Everything else is as for
+     * the system actor's: a repeat returns the first, and a paused conversation stores nothing.
+     *
+     * @throws com.northstar.api.NotFoundException if the conversation, or a template message's template, is not visible
+     *     to the caller (P9, P11)
+     * @throws IllegalArgumentException if a template message's values do not match the template's variables
+     * @throws AutomationPausedException if automation is paused for the conversation; nothing is stored
+     */
+    Queued queueRetry(UUID messageId, UUID conversationId, OutboundContent content, UUID leadId);
+
+    /**
+     * The membership a staff message was sent from (step 3.8b: a staff edit's editor) and whether it is a template
+     * message, read under the caller's own access; empty for an automated message, an inbound one, or one the caller
+     * may not see.
+     */
+    Optional<StaffSent> staffSender(UUID messageId);
+
+    /** Who sent a staff message, and whether it is a template message. */
+    record StaffSent(UUID membershipId, boolean template) {
+
+        public StaffSent {
+            Objects.requireNonNull(membershipId, "membershipId");
+        }
+    }
+
+    /**
+     * Queues, under this message ID, a resend of the staff message {@code originalId} for {@code leadId} (step 3.8b: a
+     * member's Retry of a failed edited send), as an admin or a staff member inside their transaction: a new staff
+     * message from the original's own sender, not the caller, with the original's content (its text, or its template
+     * and values), in the original's conversation, naming the lead. Takes the original's contact's shared lock and its
+     * conversation's lock, then decides as {@link #queueStaffEdit} does, with {@code windowMargin} on the database's
+     * clock: a text only inside the window, and to an opted-out contact only inside the window the client opened by
+     * writing after their latest opt-out (W32's staff reply exception, step 2.9b); a template inside or outside the
+     * window, never to an opted-out contact. A paused conversation does not refuse it. Nothing is stored when a check
+     * fails; {@code stored} is false for a repeat.
+     *
+     * @throws com.northstar.api.NotFoundException the original is not a staff message visible to the caller (P9, P11)
+     * @throws com.northstar.api.ConflictException {@code window_closed} or {@code contact_opted_out}
+     */
+    StaffReplyQueued queueStaffResend(UUID messageId, UUID originalId, UUID leadId, Duration windowMargin);
 
     /**
      * The outbound message with this ID as the sender needs it, or empty if the current tenant has none. The window is

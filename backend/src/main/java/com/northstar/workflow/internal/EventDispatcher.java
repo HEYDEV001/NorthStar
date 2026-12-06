@@ -25,7 +25,8 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>First the lead's contact (shared) and conversation are locked, before anything can lock the lead: the lock order
  * every path that touches a contact's conversation, lead, actions and messages follows. Global triggers come next,
  * whatever the lead's stage: a take over moves the lead to Needs Human and a hand back returns it; a member's stage move,
- * or a rejection's move to Needs Human (step 3.7b), is a move already made; an opt-out never changes stage. A step action's result for an earlier stage entry moves
+ * or a rejection's move to Needs Human (step 3.7b), is a move already made; a member's Retry or Skip of a stopped step
+ * (step 3.8b) is already done and follows no exit; an opt-out never changes stage. A step action's result for an earlier stage entry moves
  * nothing. Every other event follows the stage's exits ({@link EngineMoves#followExit}), unless automation is paused
  * for the lead's conversation, when nothing moves.
  *
@@ -120,6 +121,10 @@ class EventDispatcher {
                             moves.toNeedsHuman(leadId, trigger, EngineEvents.StaffActionKind.TAKE_OVER.reason()));
                 }
                 if (HAND_BACK.equals(action)) return EventOutcome.of(moves.handBack(leadId, trigger));
+                // A member's Retry or Skip of a stopped step (step 3.8b): already done, it follows no exit.
+                if (EngineEventsService.RETRY_STEP.equals(action) || EngineEventsService.SKIP_STEP.equals(action)) {
+                    return EventOutcome.MEMBER_STEP;
+                }
             }
             case EngineEventsService.ACTION_SUCCEEDED, EngineEventsService.ACTION_FAILED -> {
                 // A late result never moves a lead that has moved on (section 6).

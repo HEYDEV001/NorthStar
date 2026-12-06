@@ -64,7 +64,10 @@ class TemplateNamesService implements TemplateNames {
         Objects.requireNonNull(name, "name");
         Objects.requireNonNull(values, "values");
         TenantContext context = TenantScope.require();
-        if (!context.isSystem()) throw new IllegalStateException("A step's message is queued by the system actor");
+        // The engine's, or since step 3.8b an admin's or a staff member's Retry of a step's send.
+        if (!context.isSystem() && context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("A step's message is queued by the system actor, admins and staff");
+        }
         Found found = jdbc.sql(FOR_SEND)
                 .param(context.tenantId())
                 .param(name.name())

@@ -163,6 +163,19 @@ class OutboundMessagesService implements OutboundMessages {
             values (?, ?, ?, ?, 'out', 'staff', ?, ?, ?, ?, cast(? as jsonb), 'queued')
             on conflict (id) do nothing""";
 
+    // A staff message's sender (step 3.8b), under the caller's own access (messages_staff_assigned, P11).
+    private static final String STAFF_SENDER = """
+            select sender_membership_id, type from northstar.messages
+            where tenant_id = ? and id = ? and direction = 'out' and sender_type = 'staff'""";
+
+    // A staff message resent by a member's Retry (step 3.8b), under the caller's own access: its sender, its
+    // conversation, and its content as stored (a template's text was rendered when it was queued).
+    private static final String RESEND_ORIGINAL = """
+            select conversation_id, sender_membership_id, type, body, template_id,
+                   template_params::text as template_params
+            from northstar.messages
+            where tenant_id = ? and id = ? and direction = 'out' and sender_type = 'staff'""";
+
     // The stored message's recipient: the contact of the conversation it is in, which for a repeated ID may be the
     // first call's conversation.
     private static final String STORED_RECIPIENT = """
@@ -275,11 +288,27 @@ class OutboundMessagesService implements OutboundMessages {
 
     @Override
     public Queued queue(UUID messageId, UUID conversationId, Sender sender, OutboundContent content, UUID leadId) {
+        return queueAutomated(systemTenant(), messageId, conversationId, sender, content, leadId);
+    }
+
+    @Override
+    public Queued queueRetry(UUID messageId, UUID conversationId, OutboundContent content, UUID leadId) {
+        Objects.requireNonNull(leadId, "leadId");
+        UUID tenant = staffTenant("A step's send is retried by admins and staff only");
+        return queueAutomated(tenant, messageId, conversationId, Sender.SYSTEM, content, leadId);
+    }
+
+    /**
+     * An automated message (the system actor's, or step 3.8b's Retry by a member, under the caller's own access): the
+     * conversation's contact's shared lock, a repeat found first, then the conversation's lock and its pause, then the
+     * message.
+     */
+    private Queued queueAutomated(
+            UUID tenant, UUID messageId, UUID conversationId, Sender sender, OutboundContent content, UUID leadId) {
         Objects.requireNonNull(messageId, "messageId");
         Objects.requireNonNull(conversationId, "conversationId");
         Objects.requireNonNull(sender, "sender");
         Objects.requireNonNull(content, "content");
-        UUID tenant = systemTenant();
         if (jdbc.sql(LOCK_RECIPIENT)
                 .param(tenant)
                 .param(conversationId)
@@ -478,7 +507,7 @@ class OutboundMessagesService implements OutboundMessages {
         if (windowMargin == null || windowMargin.isNegative()) throw new IllegalArgumentException("windowMargin < 0");
         return jdbc.sql(WINDOW_OPEN)
                 .param(Math.toIntExact(windowMargin.toSeconds()))
-                .param(systemTenant())
+                .param(closingTenant())
                 .param(conversationId)
                 .query(Boolean.class)
                 .optional()
@@ -525,6 +554,87 @@ class OutboundMessagesService implements OutboundMessages {
         if (original.isEmpty()) return false;
         lockForStaffWrite(tenant, original.get().conversationId(), Duration.ZERO);
         return true;
+    }
+
+    @Override
+    public boolean lockConversationForStaff(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        UUID tenant = staffTenant("A step is retried or skipped by admins and staff only");
+        try {
+            lockForStaffWrite(tenant, conversationId, Duration.ZERO);
+        } catch (NotFoundException hidden) {
+            return false;
+        }
+        return true;
+    }
+
+    @Override
+    public Optional<StaffSent> staffSender(UUID messageId) {
+        Objects.requireNonNull(messageId, "messageId");
+        UUID tenant = staffTenant("A message's sender is read by admins and staff only");
+        return jdbc.sql(STAFF_SENDER)
+                .param(tenant)
+                .param(messageId)
+                .query((row, n) -> new StaffSent(
+                        row.getObject("sender_membership_id", UUID.class), "template".equals(row.getString("type"))))
+                .optional();
+    }
+
+    @Override
+    public StaffReplyQueued queueStaffResend(UUID messageId, UUID originalId, UUID leadId, Duration windowMargin) {
+        Objects.requireNonNull(messageId, "messageId");
+        Objects.requireNonNull(originalId, "originalId");
+        Objects.requireNonNull(leadId, "leadId");
+        if (windowMargin == null || windowMargin.isNegative()) throw new IllegalArgumentException("windowMargin < 0");
+        UUID tenant = staffTenant("A staff message is resent by admins and staff only");
+        ResendOriginal original = jdbc.sql(RESEND_ORIGINAL)
+                .param(tenant)
+                .param(originalId)
+                .query((row, n) -> new ResendOriginal(
+                        row.getObject("conversation_id", UUID.class),
+                        row.getObject("sender_membership_id", UUID.class),
+                        row.getString("type"),
+                        row.getString("body"),
+                        row.getObject("template_id", UUID.class),
+                        row.getString("template_params")))
+                .optional()
+                .orElseThrow(() -> new NotFoundException("message", originalId));
+        LockedForStaff locked = lockForStaffWrite(tenant, original.conversationId(), windowMargin);
+        ReplyState state = locked.state();
+        if (Boolean.TRUE.equals(jdbc.sql(MESSAGE_EXISTS)
+                .param(tenant)
+                .param(messageId)
+                .query(Boolean.class)
+                .single())) {
+            return new StaffReplyQueued(messageId, locked.recipient(), false, false, false);
+        }
+        if ("text".equals(original.type())) {
+            if (state.optedOut()) {
+                if (!state.replyAfterOptOutOpen()) throw optedOut();
+            } else if (!state.windowOpen()) {
+                throw new ConflictException(
+                        "window_closed", "Outside the 24-hour window only an approved template can be sent");
+            }
+        } else if (state.optedOut()) {
+            throw optedOut();
+        }
+        int inserted = jdbc.sql(INSERT_STAFF_EDIT)
+                .param(messageId)
+                .param(tenant)
+                .param(original.conversationId())
+                .param(leadId)
+                .param(original.senderMembershipId())
+                .param(original.type())
+                .param(original.body())
+                .param(original.templateId())
+                .param(original.templateParams())
+                .update();
+        if (inserted != 1) throw new IllegalStateException("A resend's message was stored meanwhile");
+        jdbc.sql(TOUCH_CONVERSATION)
+                .param(tenant)
+                .param(original.conversationId())
+                .update();
+        return new StaffReplyQueued(messageId, locked.recipient(), true, state.optedOut(), false);
     }
 
     @Override
@@ -855,6 +965,21 @@ class OutboundMessagesService implements OutboundMessages {
     /** A conversation locked for a staff member's message: its contact, and its state. */
     private record LockedForStaff(UUID recipient, ReplyState state) {}
 
+    /** A staff message to resend (step 3.8b): content only, never logged. */
+    private record ResendOriginal(
+            UUID conversationId,
+            UUID senderMembershipId,
+            String type,
+            String body,
+            UUID templateId,
+            String templateParams) {
+
+        @Override
+        public String toString() {
+            return "ResendOriginal[conversationId=" + conversationId + ", type=" + type + "]";
+        }
+    }
+
     /** A template as a staff reply needs it. */
     private record ReplyTemplate(String status, String body, String variables) {}
 
@@ -905,7 +1030,8 @@ class OutboundMessagesService implements OutboundMessages {
 
     /**
      * The tenant of a transaction that closes a send and marks its message failed: the worker's, or since step 2.9b an
-     * admin's or staff member's whose own request closed it. RLS limits a staff member to their own conversations.
+     * admin's or staff member's whose own request closed it; since step 3.8b also one that reads a window for a
+     * member's Retry. RLS limits a staff member to their own conversations.
      */
     private static UUID closingTenant() {
         TenantContext context = TenantScope.require();

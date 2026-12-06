@@ -13,6 +13,8 @@ enum EventOutcome {
     VERSION_UNSUPPORTED,
     OPTED_OUT,
     MEMBER_MOVE,
+    /** A member's Retry or Skip of a stopped step (step 3.8b), already done: nothing moves, then the steps run. */
+    MEMBER_STEP,
     AUTOMATION_PAUSED,
     MOVED,
     UNCHANGED,

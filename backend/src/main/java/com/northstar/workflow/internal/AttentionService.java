@@ -9,6 +9,7 @@ import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.Attention;
+import com.northstar.workflow.MoveReason;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,7 +30,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Acknowledge, in one transaction (the caller's, when there is one): the item read as the caller sees it (404 when
  * there is none of that kind); then, in order, 409 {@code already_acknowledged}, {@code already_handled} and
- * {@code retry_or_skip}; then the acknowledgement, in the caller's name, and its audit entry. Two members acknowledging
+ * {@code retry_or_skip}; then the acknowledgement, in the caller's name, and its audit entry. Retry and Skip (step
+ * 3.8b) are {@link StepResolutionService}'s. Two members acknowledging
  * one item at once store one acknowledgement: the second waits on the first's insert, then finds it (409
  * {@code already_acknowledged}). It locks nothing else, as acknowledging changes no other row, so it takes no part in
  * the engine's lock order.
@@ -44,6 +46,7 @@ class AttentionService implements Attention {
     static final String ACKNOWLEDGED = "attention.acknowledged";
 
     private final AttentionRows rows;
+    private final StepResolutionService resolutions;
     private final WorkflowGraphs graphs;
     private final TenantDirectory tenants;
     private final AuditTrail audit;
@@ -52,11 +55,13 @@ class AttentionService implements Attention {
 
     AttentionService(
             AttentionRows rows,
+            StepResolutionService resolutions,
             WorkflowGraphs graphs,
             TenantDirectory tenants,
             AuditTrail audit,
             PlatformTransactionManager transactionManager) {
         this.rows = rows;
+        this.resolutions = resolutions;
         this.graphs = graphs;
         this.tenants = tenants;
         this.audit = audit;
@@ -139,6 +144,21 @@ class AttentionService implements Attention {
         Objects.requireNonNull(acknowledgementId, "acknowledgementId");
         UUID tenant = member().tenantId();
         return readOnly.execute(status -> rows.acknowledgement(tenant, acknowledgementId));
+    }
+
+    @Override
+    public Resolved retry(Kind kind, UUID id, UUID resolutionId) {
+        return resolutions.retry(kind, id, resolutionId);
+    }
+
+    @Override
+    public Resolved skip(Kind kind, UUID id, MoveReason reason, UUID resolutionId) {
+        return resolutions.skip(kind, id, reason, resolutionId);
+    }
+
+    @Override
+    public Optional<Resolved> resolution(UUID resolutionId) {
+        return resolutions.resolution(resolutionId);
     }
 
     private static Detail detail(AttentionRows.Row row) {

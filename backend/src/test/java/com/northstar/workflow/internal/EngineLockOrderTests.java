@@ -14,6 +14,7 @@ import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Approvals;
+import com.northstar.workflow.Attention;
 import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.NewAction;
@@ -48,7 +49,11 @@ import org.springframework.web.context.request.RequestContextHolder;
  * and an opt-out. Since step 3.7c also a member's edit of the lead's send waiting for review (the send's contact
  * shared and its conversation, then the lead, the action, its replacement and the draft's closing), against the same
  * paths. Since step 3.7d also the decided action's first approval reminder firing (the reminder alone, reading the
- * action), against the decision, which cancels its reminders after the action. Each path takes its locks in the same
+ * action), against the decision, which cancels its reminders after the action. Since step 3.8b also a member's Retry
+ * of a step stopped on its failed send (the send's contact shared and its conversation, then the lead, the run, the
+ * replaced action and its replacement) and a member's Skip of a step stopped with a draft waiting (the lead's
+ * conversation, then the lead, the run and the draft), against the engine, a take over and an opt-out. Each path takes
+ * its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -60,6 +65,7 @@ class EngineLockOrderTests {
     private final ProcessEngineEventHandler job;
     private final FireTimerHandler fireJob;
     private final Approvals approvals;
+    private final Attention attention;
     private final ClientMessages clients;
     private final ConversationControl control;
     private final OutboundCancellation cancellation;
@@ -74,6 +80,7 @@ class EngineLockOrderTests {
             @Autowired ProcessEngineEventHandler job,
             @Autowired FireTimerHandler fireJob,
             @Autowired Approvals approvals,
+            @Autowired Attention attention,
             @Autowired ClientMessages clients,
             @Autowired ConversationControl control,
             @Autowired OutboundCancellation cancellation,
@@ -83,6 +90,7 @@ class EngineLockOrderTests {
         this.job = job;
         this.fireJob = fireJob;
         this.approvals = approvals;
+        this.attention = attention;
         this.clients = clients;
         this.control = control;
         this.cancellation = cancellation;
@@ -388,6 +396,219 @@ class EngineLockOrderTests {
                     .isEqualTo("cancelled");
         }
     }
+
+    @Test
+    void aRetryTheEngineATakeOverAndAnOptOutOnOneLeadNeverDeadlock() throws Exception {
+        // The setup queues the send as the engine does, on this thread: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            Stopped stopped = stoppedClose(ActionMode.AUTOMATIC, ActionApproval.NONE);
+            // Meta refused it for good, and the step stopped on it (as AttentionRetryTests drives it end to end).
+            admin.sql("""
+                            update northstar.actions
+                            set status = 'failed', next_attempt_at = null, last_error_class = 'permanent',
+                                last_error_code = 'invalid_parameter'
+                            where id = :id""").param("id", stopped.action()).update();
+            UUID run = stoppedRun(stopped, StepRunner.ACTION_FAILED);
+            UUID message = message(stopped.tenant(), stopped.lead(), "1 second");
+            TenantContext asOwner = stopped.asOwner();
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = racing(start, stopped, message, () -> {
+                try {
+                    // The send's contact (shared) and conversation, the lead, the run, the actions: section 6's order.
+                    TenantScope.call(
+                            asOwner,
+                            () -> attention.retry(Attention.Kind.FAILED_ACTION, stopped.action(), UUID.randomUUID()));
+                } catch (ApiException refused) {
+                    // Another path got there first (paused, moved or closed the lead): no deadlock.
+                    assertThat(refused.code())
+                            .isIn(
+                                    "automation_paused",
+                                    "lead_closed",
+                                    "lead_changed",
+                                    "step_stale",
+                                    "already_handled",
+                                    "acknowledge_only");
+                }
+            });
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            List<String> retried = admin.sql("select status from northstar.actions where replaces_action_id = :id")
+                    .param("id", stopped.action())
+                    .query(String.class)
+                    .list();
+            assertThat(retried).as("round %d: at most one retry", round).hasSizeLessThanOrEqualTo(1);
+            assertThat(admin.sql("select status from northstar.step_runs where id = :id")
+                            .param("id", run)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: started again with its retry, or left stopped without one", round)
+                    .isIn(retried.isEmpty() ? List.of("stopped") : List.of("started", "finished", "stopped"));
+        }
+    }
+
+    @Test
+    void aSkipTheEngineATakeOverAndAnOptOutOnOneLeadNeverDeadlock() throws Exception {
+        // The setup queues the draft as the engine does, on this thread: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            Stopped stopped = stoppedClose(ActionMode.APPROVAL, ActionApproval.STAFF);
+            // Listed as a stopped step: an earlier action of the step was cancelled, and its draft still waits.
+            UUID run = stoppedRun(stopped, StepRunner.ACTION_CANCELLED);
+            UUID message = message(stopped.tenant(), stopped.lead(), "1 second");
+            TenantContext asOwner = stopped.asOwner();
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = racing(start, stopped, message, () -> {
+                try {
+                    // The lead's conversation, the lead, the run, the step's open actions: section 6's order.
+                    TenantScope.call(
+                            asOwner,
+                            () -> attention.skip(
+                                    Attention.Kind.STOPPED_STEP, run, MoveReason.OTHER, UUID.randomUUID()));
+                } catch (ApiException refused) {
+                    // The engine moved and closed the lead first: no deadlock.
+                    assertThat(refused.code()).isIn("lead_closed", "lead_changed", "step_stale", "already_handled");
+                }
+            });
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            String runStatus = admin.sql("select status from northstar.step_runs where id = :id")
+                    .param("id", run)
+                    .query(String.class)
+                    .single();
+            String draft = admin.sql("select status from northstar.actions where id = :id")
+                    .param("id", stopped.action())
+                    .query(String.class)
+                    .single();
+            assertThat(runStatus + "|" + draft)
+                    .as("round %d: skipped with its draft, or the opt-out cancelled the draft", round)
+                    .isIn("skipped|skipped", "skipped|cancelled", "stopped|cancelled");
+        }
+    }
+
+    /** A lead in Work, whose close step's send was queued in this mode: the business, its lead, the send. */
+    private record Stopped(
+            UUID tenant, UUID ownerUser, UUID contact, UUID conversation, UUID lead, UUID entry, UUID action) {
+
+        TenantContext asOwner() {
+            return new TenantContext(tenant, ownerUser, Role.ADMIN);
+        }
+    }
+
+    private Stopped stoppedClose(ActionMode mode, ActionApproval approval) {
+        TestData.Member owner = data.member("admin");
+        UUID tenant = owner.tenantId();
+        data.approvalMode(tenant, mode == ActionMode.APPROVAL);
+        UUID version = data.workflow(tenant, STEP_CONFIG).versionId();
+        UUID contact = data.contact(tenant);
+        UUID conversation = data.conversation(tenant, contact, null);
+        UUID entry = UUID.randomUUID();
+        UUID lead = admin.sql("""
+                        insert into northstar.leads
+                          (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin, stage_entry_id)
+                        values (:t, :c, :v, :version, 'work', 'direct', :entry) returning id""")
+                .param("t", tenant)
+                .param("c", contact)
+                .param("v", conversation)
+                .param("version", version)
+                .param("entry", entry)
+                .query(UUID.class)
+                .single();
+        UUID action = SystemScope.call(
+                tenant,
+                () -> transactions.execute(status -> ((ClientMessages.Queued) clients.queue(
+                                new ClientMessages.Send(
+                                        lead,
+                                        conversation,
+                                        entry,
+                                        new NewAction.Step(0, "send_thank_you"),
+                                        "step:" + entry + ":0:send_thank_you",
+                                        mode,
+                                        approval),
+                                new ClientMessages.Message("Test text", null),
+                                ClientMessages.Choice.BY_WINDOW))
+                        .action()
+                        .id()));
+        return new Stopped(tenant, owner.userId(), contact, conversation, lead, entry, action);
+    }
+
+    /** The close step's run, stopped for this reason. */
+    private UUID stoppedRun(Stopped stopped, String reason) {
+        return admin.sql("""
+                        insert into northstar.step_runs
+                          (tenant_id, lead_id, stage_entry_id, stage, step_index, step_type, status, reason)
+                        values (:t, :lead, :entry, 'work', 0, 'close', 'stopped', :reason) returning id""")
+                .param("t", stopped.tenant())
+                .param("reason", reason)
+                .param("lead", stopped.lead())
+                .param("entry", stopped.entry())
+                .query(UUID.class)
+                .single();
+    }
+
+    /** The member's path, against the engine's event, a take over and an opt-out's cancellation, all held at start. */
+    private List<Future<?>> racing(CountDownLatch start, Stopped stopped, UUID message, Runnable member) {
+        return List.of(
+                threads.submit(() -> {
+                    start.await(30, TimeUnit.SECONDS);
+                    member.run();
+                    return null;
+                }),
+                threads.submit(() -> {
+                    start.await(30, TimeUnit.SECONDS);
+                    job.run(new ProcessEngineEvent(stopped.tenant(), message));
+                    return null;
+                }),
+                threads.submit(() -> {
+                    start.await(30, TimeUnit.SECONDS);
+                    TenantScope.call(
+                            stopped.asOwner(),
+                            () -> transactions.execute(status -> control.takeOver(stopped.conversation())));
+                    return null;
+                }),
+                threads.submit(() -> {
+                    start.await(30, TimeUnit.SECONDS);
+                    SystemScope.call(
+                            stopped.tenant(),
+                            () -> transactions.execute(status -> {
+                                appJdbc.sql(
+                                                "select id from northstar.contacts where tenant_id = :t and id = :c for update")
+                                        .param("t", stopped.tenant())
+                                        .param("c", stopped.contact())
+                                        .query(UUID.class)
+                                        .single();
+                                return cancellation.cancelForOptedOutContact(stopped.contact());
+                            }));
+                    return null;
+                }));
+    }
+
+    /** Work's close step sends its text, then a message moves the lead on to Completed. */
+    static final String STEP_CONFIG = """
+            {"schema_version": 2, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New"},
+               {"key": "work", "name": "Work", "exits": [{"to": "completed", "on": "message.received"}],
+                "steps": [{"type": "close", "params": {"message": {"text": "Test text"}}}]},
+               {"key": "completed"},
+               {"key": "needs_human"}
+             ]}""";
 
     /** Completed's close step sends its text: inside the window, as the conversations here have one. */
     static final String SEND_CONFIG = """
