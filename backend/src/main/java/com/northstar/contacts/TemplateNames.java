@@ -53,7 +53,8 @@ public interface TemplateNames {
     /**
      * The template of this name and language that Meta has not deleted, if these values fit it as
      * {@link OutboundMessages#queue} requires (one for each variable, in its format; a template Meta has given no body
-     * yet takes any), so queueing it cannot fail on them. As the system actor; locks nothing.
+     * yet takes any), so queueing it cannot fail on them. As the system actor, or (step 3.8b) an admin or a staff member
+     * retrying a step's send; locks nothing.
      */
     ForSend forSend(Name name, TemplateParameters values);
 }

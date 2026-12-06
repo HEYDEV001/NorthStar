@@ -37,6 +37,11 @@ class EngineEventsService implements EngineEvents {
     /** A member's rejection of an action waiting for review that moved its lead to Needs Human (step 3.7b). */
     static final String REJECT = "reject";
 
+    /** A member's Retry and Skip of a stopped step (step 3.8b). */
+    static final String RETRY_STEP = StepResolutionKind.RETRY_STEP.code();
+
+    static final String SKIP_STEP = StepResolutionKind.SKIP_STEP.code();
+
     static final String LEAD_CREATED = "lead.created";
     static final String ACTION_SUCCEEDED = ConfigFormatV2.ACTION_SUCCEEDED;
     static final String ACTION_FAILED = ConfigFormatV2.ACTION_FAILED;
@@ -209,6 +214,46 @@ class EngineEventsService implements EngineEvents {
         if (inserted != 1) throw new IllegalStateException("A stage move was recorded twice");
         queue(tenant, id);
         return id;
+    }
+
+    @Override
+    public void recordStepResolution(UUID eventId, StepResolution event) {
+        Objects.requireNonNull(eventId, "eventId");
+        Objects.requireNonNull(event, "event");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("A step's Retry or Skip is recorded for admins and staff only");
+        }
+
+        // IDs, fixed codes, a number and a time only.
+        ObjectNode payload = json.createObjectNode();
+        payload.put("action", event.kind().code());
+        payload.put("item_kind", event.itemKind());
+        payload.put("item_id", event.itemId().toString());
+        payload.put("stage_entry_id", event.stageEntryId().toString());
+        payload.put("step_index", event.stepIndex());
+        payload.put("membership_id", event.membershipId().toString());
+        payload.put("at", event.at().toString());
+        if (event.actionId() != null) {
+            payload.put("action_id", event.actionId().toString());
+            if (event.replacesActionId() == null) payload.putNull("replaces_action_id");
+            else payload.put("replaces_action_id", event.replacesActionId().toString());
+            payload.put("action_status", event.actionStatus());
+        }
+        if (event.reason() != null) payload.put("reason", event.reason().code());
+
+        UUID tenant = context.tenantId();
+        int inserted = jdbc.sql(INSERT_EVENT_WITH_ID)
+                .param(eventId)
+                .param(tenant)
+                .param(event.leadId())
+                .param(STAFF_ACTION)
+                .param(STAFF_ACTION + ":" + event.kind().code() + ":" + eventId)
+                .param(json.writeValueAsString(payload))
+                .update();
+        // The key names the event's own new ID.
+        if (inserted != 1) throw new IllegalStateException("A step's Retry or Skip was recorded twice");
+        queue(tenant, eventId);
     }
 
     @Override

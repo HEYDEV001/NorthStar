@@ -48,6 +48,10 @@ import org.springframework.stereotype.Component;
  * {@link StageTimers}, counted from the received time of the event being processed. The step waits while the timer is
  * open, stops as {@value #TIMER_CANCELLED} if it is cancelled, and when it fires ({@link #fired}) its send is queued as
  * the step's own, under the step's key; a send that cannot be queued then is the timer's reason, and stops the step.
+ *
+ * <p>A member's Retry (step 3.8b) starts a stopped step again with a new action in its place, which the step then waits
+ * for (a review request too, whatever became of its timer); a member's Skip ends it as skipped, and the run goes on
+ * ({@link StepResolutionService}).
  */
 @Component
 class StepRunner {
@@ -63,7 +67,7 @@ class StepRunner {
     static final String NO_CONVERSATION = "no_conversation";
 
     /** A step's send when the step's config names no message. */
-    static final String MESSAGE_MISSING = "message_missing";
+    static final String MESSAGE_MISSING = ClientMessages.MESSAGE_MISSING;
 
     /** A step whose timer was cancelled (step 3.6c): an opt-out, a take over, or a firing while paused. */
     static final String TIMER_CANCELLED = "timer_cancelled";
@@ -154,11 +158,13 @@ class StepRunner {
             // Started: finished, stopped, or still waiting for its timer (step 3.6c) or its actions.
             TimerState timer = timerState(entry, index, step);
             if (timer.open()) return;
-            if (timer.stops() != null) {
+            List<StepRunRows.StepAction> created = rows.stepActions(entry, index);
+            // A timer that ended without its send stops the step, unless a member's Retry has queued the send since
+            // (step 3.8b): then the send decides.
+            if (timer.stops() != null && created.isEmpty()) {
                 end(leadId, lead, entry, index, step, StepRunRows.STOPPED, timer.stops());
                 return;
             }
-            List<StepRunRows.StepAction> created = rows.stepActions(entry, index);
             Replacements replaced = replaceRefusedTexts(leadId, lead, graph, entry, index, step, created);
             if (replaced.refused() != null) {
                 end(leadId, lead, entry, index, step, StepRunRows.STOPPED, replaced.refused());

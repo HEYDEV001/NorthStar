@@ -9,6 +9,8 @@ import com.northstar.integrations.WhatsAppMessages;
 import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ClientMessages;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 import org.springframework.stereotype.Component;
 
 /**
@@ -23,6 +25,10 @@ import org.springframework.stereotype.Component;
  * <p>An edit (step 3.7c) runs as the member editing, in their decision's transaction: the message's contact and
  * conversation locked first, then a staff message through {@link WhatsAppMessages#queueEditForLead}, whose refusals
  * throw.
+ *
+ * <p>A Retry (step 3.8b) runs as the member retrying, in their own transaction, after they locked the conversation: the
+ * step's message by the window as above, queued through {@link WhatsAppMessages#queueRetryForLead}; or, for a send
+ * that was an edit, the edit resent from its editor through {@link WhatsAppMessages#queueResendForLead}.
  */
 @Component
 class ClientMessagesAdapter implements ClientMessages {
@@ -53,7 +59,40 @@ class ClientMessagesAdapter implements ClientMessages {
         }
         // The engine already holds the conversation's lock, so this holds until it commits.
         if (conversations.automationPaused(send.conversationId())) return new Refused(AUTOMATION_PAUSED);
+        return queueMessage(send, message, choice, false);
+    }
 
+    @Override
+    public Result retry(Send send, String replacedPayloadJson, Message message) {
+        Objects.requireNonNull(send, "send");
+        // The caller already holds the conversation's lock, so this holds until it commits.
+        if (conversations.automationPaused(send.conversationId())) return new Refused(AUTOMATION_PAUSED);
+        if (replacedPayloadJson != null) {
+            UUID original = WhatsAppSendHandler.messageId(replacedPayloadJson);
+            Optional<OutboundMessages.StaffSent> edited = outbound.staffSender(original);
+            if (edited.isPresent()) {
+                // An edit is resent as it was, from its editor: never the step's own message (decided 6 Dec 2026).
+                WhatsAppMessages.Queued queued = messages.queueResendForLead(original, forLead(send));
+                return new Queued(queued.action(), edited.get().template(), queued.created());
+            }
+        }
+        if (message == null) return new Refused(MESSAGE_MISSING);
+        return queueMessage(send, message, Choice.BY_WINDOW, true);
+    }
+
+    @Override
+    public EditLock lockConversation(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        return outbound.lockConversationForStaff(conversationId) ? EditLock.LOCKED : EditLock.HIDDEN;
+    }
+
+    @Override
+    public boolean automationPaused(UUID conversationId) {
+        return conversations.automationPaused(Objects.requireNonNull(conversationId, "conversationId"));
+    }
+
+    /** The message queued by the choice: the engine's, or a member's Retry (step 3.8b). */
+    private Result queueMessage(Send send, Message message, Choice choice, boolean retry) {
         boolean template = useTemplate(send, message, choice);
         OutboundContent content;
         if (template) {
@@ -68,18 +107,21 @@ class ClientMessagesAdapter implements ClientMessages {
         } else {
             content = new OutboundContent.Text(message.text());
         }
-        WhatsAppMessages.Queued queued = messages.queueForLead(
-                send.conversationId(),
-                content,
-                new WhatsAppMessages.ForLead(
-                        send.leadId(),
-                        send.idempotencyKey(),
-                        send.mode(),
-                        send.approval(),
-                        send.stageEntryId(),
-                        send.step(),
-                        send.timerId()));
+        WhatsAppMessages.Queued queued = retry
+                ? messages.queueRetryForLead(send.conversationId(), content, forLead(send))
+                : messages.queueForLead(send.conversationId(), content, forLead(send));
         return new Queued(queued.action(), template, queued.created());
+    }
+
+    private static WhatsAppMessages.ForLead forLead(Send send) {
+        return new WhatsAppMessages.ForLead(
+                send.leadId(),
+                send.idempotencyKey(),
+                send.mode(),
+                send.approval(),
+                send.stageEntryId(),
+                send.step(),
+                send.timerId());
     }
 
     /**

@@ -69,6 +69,70 @@ public interface EngineEvents {
     UUID recordRejection(UUID actionId, StageMove move);
 
     /**
+     * Records {@code staff.action} for a member's Retry or Skip of a stopped step (step 3.8b, workflow-spec.md section
+     * 10), on the lead, with this ID, under the dedupe key {@code staff.action:<retry_step or skip_step>:<the ID>}: each
+     * is its member's own request, which its Idempotency-Key answers when repeated. The engine processes it as
+     * {@code member_step}: already done, it moves nothing, then runs the lead's steps. Only an admin or a staff member
+     * records one, for a lead they can see.
+     */
+    void recordStepResolution(UUID eventId, StepResolution event);
+
+    /**
+     * A member's Retry or Skip of a stopped step (step 3.8b): what they did, the needs-attention item they did it on
+     * (its kind's code and ID), the lead, the step (its stage entry and index), the member and the time; for a Retry the
+     * new action, the one it replaces (null for a step stopped with none) and the new action's status then; for a Skip
+     * the reason, a fixed move reason.
+     */
+    record StepResolution(
+            StepResolutionKind kind,
+            String itemKind,
+            UUID itemId,
+            UUID leadId,
+            UUID stageEntryId,
+            int stepIndex,
+            UUID membershipId,
+            Instant at,
+            UUID actionId,
+            UUID replacesActionId,
+            String actionStatus,
+            MoveReason reason) {
+
+        private static final Pattern CODE = Pattern.compile("[a-z][a-z0-9_]{0,63}");
+
+        public StepResolution {
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(itemId, "itemId");
+            Objects.requireNonNull(leadId, "leadId");
+            Objects.requireNonNull(stageEntryId, "stageEntryId");
+            Objects.requireNonNull(membershipId, "membershipId");
+            Objects.requireNonNull(at, "at");
+            if (itemKind == null || !CODE.matcher(itemKind).matches()) {
+                throw new IllegalArgumentException("An item's kind is a fixed code");
+            }
+            if (stepIndex < 0 || stepIndex > 9) throw new IllegalArgumentException("A stage has at most 10 steps");
+            boolean retry = kind == StepResolutionKind.RETRY_STEP;
+            if (retry != (actionId != null) || retry != (actionStatus != null) || retry == (reason != null)) {
+                throw new IllegalArgumentException("A Retry names its new action and its status, a Skip its reason");
+            }
+            if (!retry && replacesActionId != null) throw new IllegalArgumentException("A Skip replaces no action");
+            if (actionStatus != null && !CODE.matcher(actionStatus).matches()) {
+                throw new IllegalArgumentException("An action's status is a fixed code");
+            }
+        }
+    }
+
+    /** What a member did to a stopped step (step 3.8b): the {@code staff.action} event's action. */
+    enum StepResolutionKind {
+        RETRY_STEP,
+        SKIP_STEP;
+
+        /** The action as recorded, e.g. {@code retry_step}. */
+        public String code() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /**
      * Records {@code lead.created} for a lead a member entered by hand (step 3.4a, workflow-spec.md section 6), in the
      * transaction that enters it, under the dedupe key {@code lead.created:<lead>}, so the engine sees it. An inbound
      * lead records none: its first {@code message.received} says it opened. Only an admin or a staff member records

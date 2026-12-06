@@ -179,6 +179,14 @@ How step 2.6a sends (decided 21 Nov 2026):
   Nothing is queued for a paused conversation, a lead with no conversation, a template the business does not have, or
   values that do not match, and the step stops with that code. Sends with no lead stay as they were: `queueText` and
   `queueTemplate` (the Phase 2 gate's tool) and staff replies name none.
+- **A retried send** (step 3.8b; `workflow-spec.md` section 10). A member's Retry of a stopped step queues its send in
+  the member's own transaction, through the same port: the step's message chosen by the window as above, an automated
+  message (sender `system`) naming the lead, through `WhatsAppMessages.queueRetryForLead`, which an admin or a staff
+  member calls where `queueForLead` is the system actor's, under the same locks taken first (the conversation of the
+  send retried, or the lead's; a staff member's is one assigned to them, else 404, P11). A send that was an edit is
+  resent as that edit (`queueResendForLead`): a staff message from the editor's membership with the edited text or
+  template values, the window and consent decided as for the edit, never the step's draft. A paused conversation
+  queues neither.
 - **Delivery statuses of a lead's send** (step 3.5b). `message.status` is recorded on the message's lead, so the engine
   processes it with the lead's other events; one for a message with no lead has none and closes as `no_lead`.
 - **Template status,** read when the send runs (W34; step 2.6a, by status since step 2.8c). Approved sends. Paused

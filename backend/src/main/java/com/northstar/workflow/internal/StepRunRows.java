@@ -57,6 +57,30 @@ class StepRunRows {
               (tenant_id, lead_id, contact_id, type, actor_type, summary, data, occurred_at)
             values (?, ?, ?, 'step', 'system', ?, cast(? as jsonb), clock_timestamp())""";
 
+    // A member's Retry or Skip (step 3.8b): the run, locked after the lead.
+    private static final String LOCK_RUN = """
+            select id, stage, step_type, status from northstar.step_runs
+            where tenant_id = ? and stage_entry_id = ? and step_index = ?
+            for no key update""";
+
+    private static final String RESTART_RUN = """
+            update northstar.step_runs set status = 'started', reason = null
+            where tenant_id = ? and stage_entry_id = ? and step_index = ? and status = 'stopped'""";
+
+    private static final String SKIP_STOPPED_RUN = """
+            update northstar.step_runs set status = 'skipped', reason = ?
+            where tenant_id = ? and stage_entry_id = ? and step_index = ? and status = 'stopped'""";
+
+    // A member's own step row (step 3.8b): the member as actor (timeline_events_actor_own), their event as ref.
+    private static final String INSERT_MEMBER_TIMELINE_ROW = """
+            insert into northstar.timeline_events
+              (tenant_id, lead_id, contact_id, type, actor_type, actor_membership_id, ref_table, ref_id, summary, data,
+               occurred_at)
+            values (?, ?, ?, 'step', 'staff', ?, 'events', ?, ?, cast(? as jsonb), clock_timestamp())""";
+
+    /** A step's run as a member's Retry or Skip locks it (step 3.8b): its ID, stage, type and status. */
+    record Run(UUID id, String stage, String type, String status) {}
+
     /** A step action that has succeeded: its ID and its name. */
     record SucceededAction(UUID actionId, String action) {}
 
@@ -103,6 +127,41 @@ class StepRunRows {
     boolean endRun(UUID stageEntryId, int index, String status, String reason) {
         return jdbc.sql(END_RUN)
                         .param(status)
+                        .param(reason)
+                        .param(tenant())
+                        .param(stageEntryId)
+                        .param(index)
+                        .update()
+                == 1;
+    }
+
+    /** The step's run in the entry, locked until the caller's transaction ends (step 3.8b); empty if it has none. */
+    Optional<Run> lockRun(UUID stageEntryId, int index) {
+        return jdbc.sql(LOCK_RUN)
+                .param(tenant())
+                .param(stageEntryId)
+                .param(index)
+                .query((row, n) -> new Run(
+                        row.getObject("id", UUID.class),
+                        row.getString("stage"),
+                        row.getString("step_type"),
+                        row.getString("status")))
+                .optional();
+    }
+
+    /** Starts a stopped run again, its reason cleared (a member's Retry, step 3.8b); false if it was not stopped. */
+    boolean restartRun(UUID stageEntryId, int index) {
+        return jdbc.sql(RESTART_RUN)
+                        .param(tenant())
+                        .param(stageEntryId)
+                        .param(index)
+                        .update()
+                == 1;
+    }
+
+    /** Ends a stopped run as skipped with this reason (a member's Skip, step 3.8b); false if it was not stopped. */
+    boolean skipStoppedRun(UUID stageEntryId, int index, String reason) {
+        return jdbc.sql(SKIP_STOPPED_RUN)
                         .param(reason)
                         .param(tenant())
                         .param(stageEntryId)
@@ -168,6 +227,41 @@ class StepRunRows {
                 .param(tenant())
                 .param(leadId)
                 .param(contactId)
+                .param(summary)
+                .param(json.writeValueAsString(data))
+                .update();
+    }
+
+    /**
+     * A member's {@code step} row on the lead's timeline (step 3.8b, data-model.md section 10): their Retry
+     * ({@code retried}) or Skip ({@code skipped}) of the step, with the member as actor and their {@code staff.action}
+     * event as ref. data: the step, and the reason and these more fields (IDs and fixed codes; a null value is written
+     * as null).
+     */
+    void memberTimeline(
+            UUID leadId,
+            UUID contactId,
+            String summary,
+            Run run,
+            UUID stageEntryId,
+            int index,
+            String reason,
+            Map<String, String> more,
+            UUID membershipId,
+            UUID eventId) {
+        ObjectNode data = json.createObjectNode();
+        data.put("stage", run.stage());
+        data.put("stage_entry_id", stageEntryId.toString());
+        data.put("step_index", index);
+        data.put("step_type", run.type());
+        if (reason != null) data.put("reason", reason);
+        more.forEach(data::put);
+        jdbc.sql(INSERT_MEMBER_TIMELINE_ROW)
+                .param(tenant())
+                .param(leadId)
+                .param(contactId)
+                .param(membershipId)
+                .param(eventId)
                 .param(summary)
                 .param(json.writeValueAsString(data))
                 .update();

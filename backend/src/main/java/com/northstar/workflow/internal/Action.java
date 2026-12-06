@@ -31,6 +31,10 @@ public class Action {
     static final String NEEDS_REVIEW = "needs_review";
     static final String PAUSED = "paused";
     static final String CANCELLED = "cancelled";
+    static final String SKIPPED = "skipped";
+
+    /** The code a skipped action closes with (step 3.8b): a member skipped its step. */
+    static final String STEP_SKIPPED = "step_skipped";
 
     /** The decisions on an action that waited for review (step 3.7b). */
     static final String APPROVED = "approved";
@@ -224,6 +228,19 @@ public class Action {
     void cancel(String reason) {
         status = CANCELLED;
         cancelReason = reason;
+        nextAttemptAt = null;
+        leaseExpiresAt = null;
+    }
+
+    /**
+     * A member skipped its step (step 3.8b) while it was still open (pending, waiting for review, or paused): it never
+     * runs, and nothing changes it afterwards. Its decision fields stay as they were, and it has no cancel reason.
+     */
+    void skip() {
+        if (!PENDING.equals(status) && !NEEDS_REVIEW.equals(status) && !PAUSED.equals(status)) {
+            throw new IllegalStateException("Only an open action is skipped");
+        }
+        status = SKIPPED;
         nextAttemptAt = null;
         leaseExpiresAt = null;
     }

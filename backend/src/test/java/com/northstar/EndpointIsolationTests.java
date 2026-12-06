@@ -51,7 +51,8 @@ class EndpointIsolationTests {
             "PublishWorkflowRequest", "{\"draftHash\": \"" + "0".repeat(64) + "\"}",
             "MoveStageRequest", "{\"to\": \"qualifying\", \"expectedVersion\": 0, \"reason\": \"client_request\"}",
             "RejectRequest", "{\"reason\": \"other\"}",
-            "EditRequest", "{\"text\": \"Test edited text\"}");
+            "EditRequest", "{\"text\": \"Test edited text\"}",
+            "SkipRequest", "{\"reason\": \"other\"}");
 
     /**
      * A value for each path variable that is not an ID (step 3.1b: a workflow's version number; step 3.8a: an item's

@@ -91,6 +91,44 @@ final class AttentionResponses {
         }
     }
 
+    /**
+     * A Retry or Skip (step 3.8b): its ID, the item, what it did ({@code retried} or {@code skipped}), the lead and the
+     * step; for a Retry the new action, the one it replaced (null for a step stopped with none) and the new action's
+     * status then ({@code pending}, or {@code needs_review}); for a Skip the reason; the member and the time.
+     */
+    record ResolvedResponse(
+            UUID resolutionId,
+            String kind,
+            UUID id,
+            String outcome,
+            UUID leadId,
+            UUID stageEntryId,
+            int stepIndex,
+            UUID actionId,
+            UUID replacesActionId,
+            String actionStatus,
+            String reason,
+            UUID resolvedBy,
+            Instant resolvedAt) {
+
+        static ResolvedResponse of(Attention.Resolved resolved) {
+            return new ResolvedResponse(
+                    resolved.resolutionId(),
+                    resolved.kind().code(),
+                    resolved.id(),
+                    resolved.outcome().code(),
+                    resolved.leadId(),
+                    resolved.stageEntryId(),
+                    resolved.stepIndex(),
+                    resolved.actionId(),
+                    resolved.replacesActionId(),
+                    resolved.actionStatus(),
+                    resolved.reason() == null ? null : resolved.reason().code(),
+                    resolved.membershipId(),
+                    resolved.at());
+        }
+    }
+
     private static Object detailOf(Attention.Detail detail) {
         return switch (detail) {
             case Attention.FailedAction failed ->

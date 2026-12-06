@@ -3,6 +3,7 @@ package com.northstar.workflow;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -25,6 +26,14 @@ import java.util.UUID;
  * kind; 403 {@code no_active_membership}; 409 {@code retry_or_skip} (resolved by Retry or Skip, not acknowledged),
  * {@code already_acknowledged}, {@code already_handled} (no longer listed: replaced, skipped, or a stopped step of an
  * entry the lead has left).
+ *
+ * <p>Retry and Skip (step 3.8b) act on an item resolved by them: its step (the failed action's, or the stopped one).
+ * Refusals (API exceptions, nothing changed): 404 as for Acknowledge, and for a staff member's lead whose conversation
+ * is another member's (P11); 403 {@code no_active_membership}; 409 {@code acknowledge_only}, {@code already_handled}
+ * (the step no longer stops there), {@code lead_closed}, {@code step_stale} (the lead has left the step's entry),
+ * {@code lead_changed} (the lead was given its first conversation meanwhile); and for Retry 409
+ * {@code automation_paused}, {@code contact_opted_out}, {@code step_refused} (with {@code details.reason}, a section 5
+ * code) and, for an edited send, {@code window_closed}.
  */
 public interface Attention {
 
@@ -46,6 +55,23 @@ public interface Attention {
 
     /** An acknowledgement as the caller may see it (an admin: any; staff: their own leads'). */
     Optional<Acknowledged> acknowledgement(UUID acknowledgementId);
+
+    /**
+     * Retries the item's step (step 3.8b, workflow-spec.md section 10): a new action in place of the one that failed or
+     * was cancelled (or the step's send, for a step stopped with none), which waits for review unless the caller may
+     * approve it, and the step started again; recorded as the {@code staff.action} event {@code resolutionId} (the ID
+     * the caller claimed its request key with), an audit entry and a timeline row.
+     */
+    Resolved retry(Kind kind, UUID id, UUID resolutionId);
+
+    /**
+     * Skips the item's step (step 3.8b) with the caller's reason: its open actions skipped, the step ended as skipped
+     * ({@code staff_skipped}) and the run going on; recorded as {@link #retry} is.
+     */
+    Resolved skip(Kind kind, UUID id, MoveReason reason, UUID resolutionId);
+
+    /** A Retry or Skip as the caller may see it (an admin: any; staff: their own leads'), by its event's ID. */
+    Optional<Resolved> resolution(UUID resolutionId);
 
     /** An item's kind, as its fixed code; the item's ID is its row in the table the kind names. */
     enum Kind {
@@ -213,6 +239,50 @@ public interface Attention {
     }
 
     /** An acknowledgement: its ID, the item's kind and ID, the member who acknowledged it, and when. */
+    /** What a Retry or Skip did (step 3.8b). */
+    enum Outcome {
+        RETRIED,
+        SKIPPED;
+
+        /** The code as sent, e.g. {@code retried}. */
+        public String code() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /**
+     * A Retry or Skip (step 3.8b): its ID (its {@code staff.action} event's), the item, what it did, the lead and the
+     * step (its stage entry and index), for a Retry the new action, the one it replaced (null for a step stopped with
+     * none) and the new action's status then ({@code pending}, or {@code needs_review}), for a Skip the reason, and the
+     * member and the time.
+     */
+    record Resolved(
+            UUID resolutionId,
+            Kind kind,
+            UUID id,
+            Outcome outcome,
+            UUID leadId,
+            UUID stageEntryId,
+            int stepIndex,
+            UUID actionId,
+            UUID replacesActionId,
+            String actionStatus,
+            MoveReason reason,
+            UUID membershipId,
+            Instant at) {
+
+        public Resolved {
+            Objects.requireNonNull(resolutionId, "resolutionId");
+            Objects.requireNonNull(kind, "kind");
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(outcome, "outcome");
+            Objects.requireNonNull(leadId, "leadId");
+            Objects.requireNonNull(stageEntryId, "stageEntryId");
+            Objects.requireNonNull(membershipId, "membershipId");
+            Objects.requireNonNull(at, "at");
+        }
+    }
+
     record Acknowledged(UUID acknowledgementId, Kind kind, UUID id, UUID membershipId, Instant at) {
 
         public Acknowledged {
