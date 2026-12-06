@@ -385,8 +385,8 @@ How step 2.7 applies statuses (decided 21 Nov 2026):
 - **A failure after sending** sets `error_code` from Meta's code through the error table (section 2, Meta's error
   codes): the table's code, `meta_<code>` for an unlisted one, `delivery_failed` when Meta sends none; the class does
   not apply, as nothing is retried. The send action stays `succeeded`, as finished actions are never reopened; the
-  failure shows on the message (inbox, step 2.9) and as `message.status` `failed` with its code (for Failed Actions,
-  step 3.8), and a WARN line `webhook.status_failed` with IDs and the code.
+  failure shows on the message (inbox, step 2.9) and as `message.status` `failed` with its code (listed as needing
+  attention, step 3.8a), and a WARN line `webhook.status_failed` with IDs and the code.
 - **A status before its message** (Meta's webhook beating 2.6a's commit of the ID, or a send we never stored) is not
   dropped: the row stays unprocessed with the retryable code `message_not_found_yet` and the sweep retries it on its
   ladder (section 1); still unmatched at 24 hours, it is closed with that code and the ERROR line
@@ -508,7 +508,7 @@ if this table and the code differ.
 - **Category webhooks.** `template_category_update` with `previous_category` is a change Meta made: the template's
   `category` becomes `new_category`, and the change is flagged for the admin (step 3.5b, decided 2 Dec 2026): the
   category it had and Meta's time for the change (`previous_category`, `category_changed_at`), with a WARN
-  `whatsapp.template.category_changed`. Its sends go on as before; step 3.8 shows the flag with Failed Actions, and
+  `whatsapp.template.category_changed`. Its sends go on as before; step 3.8a lists the flag as needing attention, for admins, until acknowledged, and
   pricing by category is 8.4. A sync that reads another category than the one stored flags it the same way; a first
   category (a template that had none) is not a change. With `correct_category` and `category_update_timestamp` it is a notice that Meta will move the template from
   `new_category` (its current one, despite the name) to `correct_category` in 24 hours: logged only. A category not of
@@ -529,8 +529,8 @@ if this table and the code differ.
     keeping their time and attempts; a send waiting for review keeps waiting, and is blocked if it runs while paused;
   - rejected, disabled, deleted or archived: pending, waiting-for-review and paused sends (auth pauses included) fail
     permanently with the template's code (`template_rejected`, `template_disabled`, `template_deleted`,
-    `template_archived`), each message `failed` with it through the send's closing hook, each alerted and listed on
-    Failed Actions;
+    `template_archived`), each message `failed` with it through the send's closing hook, each alerted and listed as
+    needing attention (step 3.8a);
   - draft or submitted: nothing; a send fails as `template_not_approved` when it runs.
   The sends are found by their queued messages (`messages_queued_by_template`). A send processing an attempt is left
   to it: it reads the status when it runs. Lock order: the template, its queued messages' contacts (shared, in ID
@@ -728,6 +728,11 @@ Staging and production never share credentials, and staging uses only provider t
   but a reminder is only an `approval` timeline row and an entry in the list of waiting actions: nobody is notified
   until Phase 8's notifications (WhatsApp to staff, or email), whose wording needs approving. In approval mode a quote
   or payment link nobody approves never goes out (noted 5 Dec 2026).
+- [ ] **Before any live tenant traffic:** make final-failure alerts reach an admin. From step 3.8a an action or an
+  engine event that fails for good, and a step that stops without a failed action, is an ERROR log line
+  (`action.failed`, `engine.event_failed`, `step.stopped`) and an item on the needs-attention list (`workflow-spec.md`
+  section 10), but nobody is notified until Phase 8's notifications, whose wording needs approving. A failed quote
+  send or payment link nobody looks for leaves the lead waiting (noted 6 Dec 2026).
 - [ ] **Launch blocker to check:** inbound messages without a phone number in `from`. We understand Meta has announced
   WhatsApp usernames, which may mean a message whose sender is not identified by a phone number. Step 2.4b fails such a
   message permanently as `contact_phone_invalid` (P4 assumes every WhatsApp lead has a phone); confirm against Meta's

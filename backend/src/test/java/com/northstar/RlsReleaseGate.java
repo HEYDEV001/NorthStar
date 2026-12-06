@@ -91,6 +91,8 @@ record RlsReleaseGate(
                     Map.entry("northstar.step_runs", Set.of(staffSeeStepRunsOfAssignedLeads())),
                     // Step 3.6a: a lead's timers follow their lead, as its step runs do.
                     Map.entry("northstar.timers", Set.of(staffSeeTimersOfAssignedLeads())),
+                    // Step 3.8a: an acknowledgement follows its lead, and a member acknowledges only as themselves.
+                    Map.entry("northstar.attention_acknowledgements", acknowledgementPolicies()),
                     // Step 3.3: a lead's timeline follows its lead, and a member writes rows only in their own name.
                     Map.entry("northstar.timeline_events", timelinePolicies()),
                     Map.entry("northstar.contacts", staffContactPolicies()),
@@ -111,7 +113,8 @@ record RlsReleaseGate(
                     "northstar.lead_score_history",
                     "northstar.credit_notes",
                     "northstar.contact_sources",
-                    "northstar.request_keys"),
+                    "northstar.request_keys",
+                    "northstar.attention_acknowledgements"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
             // updatable. Each list is filled in by the migration that creates the table.
             Map.of(
@@ -321,6 +324,23 @@ record RlsReleaseGate(
                 + " WHERE ((l.tenant_id = timers.tenant_id) AND (l.id = timers.lead_id) AND"
                 + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
         return restrictivePolicy("timers_staff_assigned", "ALL", assigned, assigned);
+    }
+
+    /**
+     * The restrictive policies on attention_acknowledgements (step 3.8a): staff see and write only the rows of leads
+     * assigned to them (a lead-less row is for admins and the system actor), and an admin or a staff member inserts one
+     * only in their own name.
+     */
+    private static Set<String> acknowledgementPolicies() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+                + " WHERE ((l.tenant_id = attention_acknowledgements.tenant_id) AND (l.id ="
+                + " attention_acknowledgements.lead_id) AND (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP
+                + "))))))";
+        String own = "((current_setting('app.role'::text, true) = ANY (ARRAY['admin'::text, 'staff'::text])) AND"
+                + " (membership_id = " + MY_ACTIVE_MEMBERSHIP + "))";
+        return Set.of(
+                restrictivePolicy("attention_acknowledgements_staff_assigned", "ALL", assigned, assigned),
+                restrictivePolicy("attention_acknowledgements_member_own", "INSERT", null, own));
     }
 
     /**
