@@ -49,6 +49,9 @@ public interface RequestKeys {
     /** Editing an action waiting for review (step 3.7c): the record is the action edited. */
     String ACTION_EDIT = "action.edit";
 
+    /** Acknowledging an item that needs attention (step 3.8a): the record is the acknowledgement. */
+    String ATTENTION_ACKNOWLEDGE = "attention.acknowledge";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is

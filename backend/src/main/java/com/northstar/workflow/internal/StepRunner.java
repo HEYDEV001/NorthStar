@@ -416,6 +416,18 @@ class StepRunner {
             String reason) {
         if (!rows.endRun(entry, index, status, reason)) return;
         rows.timeline(leadId, lead.contactId(), status, lead.stage(), entry, index, step.type(), reason);
+        if (StepRunRows.STOPPED.equals(status) && !ACTION_FAILED.equals(reason)) {
+            // The alert of a step that stopped without a failed action (step 3.8a, section 10): an ERROR line until
+            // notifications land; a failed action has its own (action.failed).
+            log.error(
+                    "step.stopped lead_id={} stage_entry_id={} step_index={} step_type={} reason={}",
+                    leadId,
+                    entry,
+                    index,
+                    step.type(),
+                    reason);
+            return;
+        }
         log.info(
                 "step.{} lead_id={} stage_entry_id={} step_index={} step_type={}{}",
                 status,

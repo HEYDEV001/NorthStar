@@ -177,6 +177,22 @@ final class TenantFixtures {
                                                     side.tenantId(),
                                                     seed.data().workflowVersion(side.tenantId()),
                                                     side.staffMembership())))),
+            // Step 3.8a: the staff member's acknowledgement of an item of their own lead, which is how staff see one.
+            Map.entry(
+                    "northstar.attention_acknowledgements",
+                    (side, seed) -> seed.returningId(
+                            """
+                    insert into northstar.attention_acknowledgements (tenant_id, kind, ref_id, lead_id, membership_id)
+                    values (:t, 'event_failed', gen_random_uuid(), :lead, :m) returning id""",
+                            Map.of(
+                                    "t", side.tenantId(),
+                                    "m", side.staffMembership(),
+                                    "lead",
+                                            seed.data()
+                                                    .lead(
+                                                            side.tenantId(),
+                                                            seed.data().workflowVersion(side.tenantId()),
+                                                            side.staffMembership())))),
             // Step 2.10: the staff member's own key, which is how staff see one.
             Map.entry(
                     "northstar.request_keys",

@@ -38,8 +38,11 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
 @Import(TestcontainersConfiguration.class)
 class EndpointIsolationTests {
 
-    /** Path variables whose table is not simply the variable without "Id", plus "s". None yet. */
-    private static final Map<String, String> TABLE_FOR_VARIABLE = Map.of();
+    /**
+     * Path variables whose table is not simply the variable without "Id", plus "s": a needs-attention item (step 3.8a)
+     * is a row of the table its kind names, here an engine event (the kind in {@link #SAMPLE_PATH_VALUES}).
+     */
+    private static final Map<String, String> TABLE_FOR_VARIABLE = Map.of("itemId", "northstar.events");
 
     /** A valid body per request body type, so validation passes and the lookup is what is tested. */
     private static final Map<String, String> SAMPLE_BODIES = Map.of(
@@ -51,10 +54,10 @@ class EndpointIsolationTests {
             "EditRequest", "{\"text\": \"Test edited text\"}");
 
     /**
-     * A value for each path variable that is not an ID (step 3.1b: a workflow's version number), so the lookup is what
-     * is tested and not the variable's conversion.
+     * A value for each path variable that is not an ID (step 3.1b: a workflow's version number; step 3.8a: an item's
+     * kind), so the lookup is what is tested and not the variable's conversion.
      */
-    private static final Map<String, String> SAMPLE_PATH_VALUES = Map.of("version", "1");
+    private static final Map<String, String> SAMPLE_PATH_VALUES = Map.of("version", "1", "kind", "event_failed");
 
     private final RequestMappingHandlerMapping mappings;
     private final MockMvcTester mvc;

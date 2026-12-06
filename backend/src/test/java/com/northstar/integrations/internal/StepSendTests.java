@@ -229,7 +229,7 @@ class StepSendTests {
     // W34
 
     @Test
-    void W34_aTemplateNotApprovedWhenTheSendRunsFailsItVisiblyAndStopsTheStep() {
+    void W34_aTemplateNotApprovedWhenTheSendRunsFailsItVisiblyAndStopsTheStep(CapturedOutput output) {
         Shop shop = shop(templateOnly(), false);
         admin.sql("update northstar.message_templates set status = 'submitted' where tenant_id = :t")
                 .param("t", shop.tenant())
@@ -240,6 +240,10 @@ class StepSendTests {
 
         assertThat(action(send)).isEqualTo("failed|permanent|template_not_approved");
         assertThat(runs(shop)).containsExactly("0|close|stopped|action_failed");
+        assertThat(lineOf(output, "step.stopped lead_id=" + shop.lead()))
+                .as("a step stopped by its failed action: that action's alert, not the step's (step 3.8a)")
+                .contains("INFO")
+                .doesNotContain("ERROR");
     }
 
     // Nothing queued
@@ -266,10 +270,22 @@ class StepSendTests {
         enterCompletedQueuingNothing(tooLarge);
         assertThat(runs(tooLarge)).containsExactly("0|close|stopped|template_values_too_large");
 
+        assertThat(lineOf(output, "step.stopped lead_id=" + lead))
+                .as("the alert of a step stopped without a failed action (step 3.8a)")
+                .contains("ERROR")
+                .contains("reason=no_conversation");
         assertThat(output)
                 .contains("step.send_refused lead_id=" + unknown.lead())
                 .doesNotContain(TEXT)
                 .doesNotContain("x".repeat(100));
+    }
+
+    /** The one log line that contains this text. */
+    private static String lineOf(CapturedOutput output, String text) {
+        List<String> lines =
+                output.getAll().lines().filter(line -> line.contains(text)).toList();
+        assertThat(lines).as(text).hasSize(1);
+        return lines.getFirst();
     }
 
     @Test
