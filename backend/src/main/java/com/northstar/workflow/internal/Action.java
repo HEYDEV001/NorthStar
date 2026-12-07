@@ -2,6 +2,7 @@ package com.northstar.workflow.internal;
 
 import com.northstar.workflow.ActionView;
 import com.northstar.workflow.FailureClass;
+import com.northstar.workflow.HeldAutomation;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -35,6 +36,9 @@ public class Action {
 
     /** The code a skipped action closes with (step 3.8b): a member skipped its step. */
     static final String STEP_SKIPPED = "step_skipped";
+
+    /** Why an action is paused while the business's automation is paused (step 3.8c). */
+    static final String AUTOMATION_HELD = HeldAutomation.AUTOMATION_HELD;
 
     /** The decisions on an action that waited for review (step 3.7b). */
     static final String APPROVED = "approved";
@@ -178,6 +182,21 @@ public class Action {
         status = PAUSED;
         lastErrorClass = FailureClass.BLOCKED.databaseValue();
         lastErrorCode = code;
+    }
+
+    /**
+     * Held at its claim while the business's automation is paused (step 3.8c): paused as blocked
+     * {@value #AUTOMATION_HELD}, keeping its attempts and the time it was due (none for an attempt taken over after its
+     * lease ran out, which then resumes at once); released by {@link #unblock}.
+     */
+    void hold() {
+        if (!PENDING.equals(status) && !PROCESSING.equals(status)) {
+            throw new IllegalStateException("Only an action being claimed is held");
+        }
+        status = PAUSED;
+        leaseExpiresAt = null;
+        lastErrorClass = FailureClass.BLOCKED.databaseValue();
+        lastErrorCode = AUTOMATION_HELD;
     }
 
     /**

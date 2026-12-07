@@ -32,7 +32,7 @@ class TimerRows {
 
     private static final String COLUMNS = """
             id, lead_id, stage_entry_id, type, timer_key, attempt, step_index, step_action, action_id, started_at, due_at,
-            fire_at, job_id, status, reason""";
+            fire_at, job_id, status, reason, fired_at, held_since""";
 
     private static final String INSERT = """
             insert into northstar.timers
@@ -97,10 +97,24 @@ class TimerRows {
             update northstar.timers set status = 'cancelled', reason = ?
             where tenant_id = ? and lead_id = ? and status in ('scheduled', 'fired') and type = any (?)""";
 
-    // The sweep's: scheduled timers whose job seems lost, oldest first (timers_scheduled_due).
+    // The sweep's: scheduled timers whose job seems lost, oldest first (timers_scheduled_due), but none of these types
+    // (a paused business's held timers, step 3.8c).
     private static final String DUE = """
             select id from northstar.timers
             where tenant_id = ? and status = 'scheduled' and fire_at < now() - cast(? as interval)
+              and not (type = any (?))
+            order by fire_at, id
+            limit ?""";
+
+    // A timer held while the business's automation is paused (step 3.8c): when it was due to fire, the first time only.
+    private static final String HOLD = """
+            update northstar.timers set held_since = coalesce(held_since, ?)
+            where tenant_id = ? and id = ? and status = 'scheduled'""";
+
+    // What a release queues (step 3.8c): scheduled timers of these types past their fire time, oldest first.
+    private static final String PAST_DUE_OF_TYPES = """
+            select id from northstar.timers
+            where tenant_id = ? and status = 'scheduled' and fire_at <= now() and type = any (?)
             order by fire_at, id
             limit ?""";
 
@@ -111,7 +125,8 @@ class TimerRows {
 
     /**
      * A timer as stored; stepIndex and stepAction only on a step's timer (step 3.6c), actionId only on an approval
-     * reminder (step 3.7d, which has no stageEntryId), reason only when it has one.
+     * reminder (step 3.7d, which has no stageEntryId), reason only when it has one, firedAt once it fired, heldSince only
+     * on one the business's paused automation held (step 3.8c).
      */
     record Timer(
             UUID id,
@@ -128,7 +143,9 @@ class TimerRows {
             Instant fireAt,
             UUID jobId,
             String status,
-            String reason) {
+            String reason,
+            Instant firedAt,
+            Instant heldSince) {
 
         /** Whether it is a step's timer (step 3.6c), whose firing queues its step's send. */
         boolean isStepTimer() {
@@ -327,11 +344,35 @@ class TimerRows {
                 .update();
     }
 
-    /** Scheduled timers more than {@code grace} past their fire time, oldest first. */
-    List<UUID> due(Duration grace, int limit) {
+    /** Scheduled timers more than {@code grace} past their fire time, oldest first, but none of these types. */
+    List<UUID> due(Duration grace, List<String> skipTypes, int limit) {
         return jdbc.sql(DUE)
                 .param(tenant())
                 .param(grace.toString())
+                .param(skipTypes.toArray(String[]::new))
+                .param(limit)
+                .query(UUID.class)
+                .list();
+    }
+
+    /**
+     * Holds a scheduled timer (step 3.8c): records {@code dueToFire}, when it was due to fire, unless it was held before.
+     * The timer stays scheduled.
+     */
+    boolean hold(UUID timerId, Instant dueToFire) {
+        return jdbc.sql(HOLD)
+                        .param(utc(dueToFire))
+                        .param(tenant())
+                        .param(timerId)
+                        .update()
+                == 1;
+    }
+
+    /** Scheduled timers of these types past their fire time, oldest first (step 3.8c: what a release queues). */
+    List<UUID> pastDueOfTypes(List<String> types, int limit) {
+        return jdbc.sql(PAST_DUE_OF_TYPES)
+                .param(tenant())
+                .param(types.toArray(String[]::new))
                 .param(limit)
                 .query(UUID.class)
                 .list();
@@ -371,7 +412,13 @@ class TimerRows {
                 row.getObject("fire_at", OffsetDateTime.class).toInstant(),
                 row.getObject("job_id", UUID.class),
                 row.getString("status"),
-                row.getString("reason"));
+                row.getString("reason"),
+                instant(row.getObject("fired_at", OffsetDateTime.class)),
+                instant(row.getObject("held_since", OffsetDateTime.class)));
+    }
+
+    private static Instant instant(OffsetDateTime at) {
+        return at == null ? null : at.toInstant();
     }
 
     private static OffsetDateTime utc(Instant instant) {

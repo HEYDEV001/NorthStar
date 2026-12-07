@@ -2,6 +2,7 @@ package com.northstar.workflow.internal;
 
 import com.northstar.jobs.Jobs;
 import com.northstar.jobs.TenantJobHandler;
+import com.northstar.tenancy.AutomationSwitch;
 import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.tenancy.TenantSettings;
@@ -20,7 +21,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * later of the timer's own time and now, so a job that runs late or a setting changed since still waits: the timer then
  * moves to their end, with a job of its own. Otherwise the timer is fired and {@code timer.fired} recorded on its lead,
  * which the engine processes in order with the lead's other events; an approval reminder (step 3.7d) records none, and
- * is acted on here ({@link ApprovalReminders#fire}). A job naming a timer its tenant does not have is a
+ * is acted on here ({@link ApprovalReminders#fire}). While the business's automation is paused (step 3.8c), a timer that
+ * messages the client ({@link StageTimers#CLIENT_FACING}) is held instead: it stays scheduled, records when it was due
+ * to fire (the first time), and fires when a resume queues it again; an approval reminder still fires. A job naming a timer its tenant does not have is a
  * bug, and it fails loudly (P9), as does one without a tenant (P10, {@link TenantJobHandler}). Logs carry IDs and codes.
  */
 @Component
@@ -31,6 +34,7 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
     private final TimerRows rows;
     private final ApprovalReminders reminders;
     private final TenantSettings settings;
+    private final AutomationSwitch automation;
     private final EngineEventsService events;
     private final Jobs jobs;
     private final TransactionTemplate transactions;
@@ -40,6 +44,7 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
             TimerRows rows,
             ApprovalReminders reminders,
             TenantSettings settings,
+            AutomationSwitch automation,
             EngineEventsService events,
             Jobs jobs,
             PlatformTransactionManager transactionManager) {
@@ -47,6 +52,7 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
         this.rows = rows;
         this.reminders = reminders;
         this.settings = settings;
+        this.automation = automation;
         this.events = events;
         this.jobs = jobs;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -65,6 +71,11 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
         }
         if (!TimerRows.SCHEDULED.equals(timer.status())) {
             log.info("timer.fire_skipped timer_id={} status={}", timerId, timer.status());
+            return;
+        }
+        if (StageTimers.CLIENT_FACING.contains(timer.type()) && automation.held()) {
+            rows.hold(timerId, timer.fireAt());
+            log.info("timer.held timer_id={} lead_id={} type={}", timerId, timer.leadId(), timer.type());
             return;
         }
         Instant now = Instant.now();

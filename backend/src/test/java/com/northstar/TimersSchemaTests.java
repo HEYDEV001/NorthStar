@@ -182,7 +182,7 @@ class TimersSchemaTests {
                         "job_id",
                         "status");
         assertThat(appUserColumns("northstar.timers", "UPDATE"))
-                .containsExactlyInAnyOrder("status", "reason", "fire_at", "job_id", "fired_at");
+                .containsExactlyInAnyOrder("status", "reason", "fire_at", "job_id", "fired_at", "held_since");
         assertThat(admin.sql("select has_table_privilege('app_user', 'northstar.timers', 'DELETE')")
                         .query(Boolean.class)
                         .single())

@@ -125,6 +125,16 @@ class WhatsAppSendHandler implements ActionHandler {
         return ActionRecipient.CONTACT;
     }
 
+    /**
+     * A send is automated unless its message is a member's own (step 3.8c): a staff reply, an edited send or its resend
+     * goes on while the business's automation is paused; a message the system or the AI wrote is held. Read as the
+     * claim's system actor; a message it cannot find counts as automated, and is then held rather than sent.
+     */
+    @Override
+    public boolean automated(String payloadJson) {
+        return messages.staffSender(messageId(payloadJson)).isEmpty();
+    }
+
     /** WhatsApp send (workflow-spec.md section 10): 6 attempts over 81.5 minutes. */
     @Override
     public RetryPolicy retryPolicy() {

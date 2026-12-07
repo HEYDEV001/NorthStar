@@ -106,6 +106,28 @@ interface ActionRepository extends JpaRepository<Action, UUID> {
             @Param("field") String field,
             @Param("values") Collection<String> values);
 
+    /**
+     * The tenant's actions held by its paused automation (step 3.8c, {@link com.northstar.workflow.HeldAutomation}), at
+     * most {@code limit}, locked in ID order; one another transaction holds a lock on is skipped (skip locked), so a
+     * release never waits on another path's order, and the action sweep releases it later. Native SQL for the lock
+     * clause; the tenant is bound explicitly, and RLS checks it again (actions_held).
+     */
+    @Query(nativeQuery = true, value = """
+            select * from northstar.actions
+            where tenant_id = :tenantId and status = 'paused' and last_error_class = 'blocked'
+              and last_error_code = 'automation_held'
+            order by id
+            limit :limit
+            for update skip locked""")
+    List<Action> findHeldLocked(@Param("tenantId") UUID tenantId, @Param("limit") int limit);
+
+    /** How many of the tenant's actions its paused automation holds (step 3.8c, actions_held). */
+    @Query(nativeQuery = true, value = """
+            select count(*) from northstar.actions
+            where tenant_id = :tenantId and status = 'paused' and last_error_class = 'blocked'
+              and last_error_code = 'automation_held'""")
+    long countHeld(@Param("tenantId") UUID tenantId);
+
     /** As {@link #findDependentsLocked}, for the ones paused as blocked with this code. Values must not be empty. */
     @Query(nativeQuery = true, value = """
             select * from northstar.actions

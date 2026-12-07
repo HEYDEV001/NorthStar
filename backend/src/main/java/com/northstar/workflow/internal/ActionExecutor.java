@@ -1,6 +1,7 @@
 package com.northstar.workflow.internal;
 
 import com.northstar.jobs.Jobs;
+import com.northstar.tenancy.AutomationSwitch;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionAlerts;
@@ -9,6 +10,7 @@ import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.ActionRequest;
 import com.northstar.workflow.ClosedAction;
 import com.northstar.workflow.FailureClass;
+import com.northstar.workflow.HeldAutomation;
 import com.northstar.workflow.OutboundCancellation;
 import com.northstar.workflow.RecipientConsent;
 import java.time.Instant;
@@ -39,7 +41,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       or cancelled action included, is left alone, so running the same job twice performs the side effect once. A
  *       due action whose recipient has opted out is cancelled instead ({@value OutboundCancellation#CONTACT_OPTED_OUT},
  *       step 2.5, W32), and its handler is never called, unless it is the one exception {@link RecipientConsent}
- *       allows (step 2.9b: a staff member's reply after the client wrote again).
+ *       allows (step 2.9b: a staff member's reply after the client wrote again). While the business's automation is
+ *       paused (step 3.8c), a due action its handler calls {@link ActionHandler#automated} is held instead: paused as
+ *       blocked {@value HeldAutomation#AUTOMATION_HELD}, keeping its attempts and time, and its handler is not called;
+ *       a resume releases it. Consent decides first, so an opted-out client's send is cancelled, not held.
  *   <li>Call the handler outside any transaction, on its own thread, for at most its timeout.
  *   <li>Record the outcome, in a second short transaction, only if the action is still on this attempt.
  * </ol>
@@ -65,6 +70,7 @@ class ActionExecutor implements DisposableBean {
     private final ActionRepository actions;
     private final ActionHandlers handlers;
     private final RecipientConsent consent;
+    private final AutomationSwitch automation;
     private final ActionAlerts alerts;
     private final Jobs jobs;
     private final StepOutcomes stepOutcomes;
@@ -76,6 +82,7 @@ class ActionExecutor implements DisposableBean {
             ActionRepository actions,
             ActionHandlers handlers,
             RecipientConsent consent,
+            AutomationSwitch automation,
             ActionAlerts alerts,
             Jobs jobs,
             StepOutcomes stepOutcomes,
@@ -83,6 +90,7 @@ class ActionExecutor implements DisposableBean {
         this.actions = actions;
         this.handlers = handlers;
         this.consent = consent;
+        this.automation = automation;
         this.alerts = alerts;
         this.jobs = jobs;
         this.stepOutcomes = stepOutcomes;
@@ -178,6 +186,12 @@ class ActionExecutor implements DisposableBean {
                 finalFailure(action, FailureClass.RETRYABLE, "lease_expired");
                 return null;
             }
+        }
+        // The switch is read without a lock: a resume committing meanwhile is caught by the action sweep (step 3.8c).
+        if (automation.held() && handler.get().automated(action.getPayload())) {
+            action.hold();
+            log.info("action.held action_id={} type={} attempts={}", actionId, action.getType(), action.getAttempts());
+            return null;
         }
         action.claim(now, now.plus(handlers.lease()));
         ActionRequest request = new ActionRequest(
