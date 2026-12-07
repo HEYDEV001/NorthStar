@@ -58,6 +58,12 @@ public interface RequestKeys {
     /** Skipping a stopped step (step 3.8b): the record is the Skip's {@code staff.action} event. */
     String STEP_SKIP = "step.skip";
 
+    /** Pausing the business's automation (step 3.8c): the record is the business. */
+    String AUTOMATION_PAUSE = "automation.pause";
+
+    /** Resuming the business's automation (step 3.8c): the record is the business. */
+    String AUTOMATION_RESUME = "automation.resume";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is

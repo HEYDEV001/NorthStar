@@ -571,7 +571,7 @@ class OutboundMessagesService implements OutboundMessages {
     @Override
     public Optional<StaffSent> staffSender(UUID messageId) {
         Objects.requireNonNull(messageId, "messageId");
-        UUID tenant = staffTenant("A message's sender is read by admins and staff only");
+        UUID tenant = closingTenant();
         return jdbc.sql(STAFF_SENDER)
                 .param(tenant)
                 .param(messageId)

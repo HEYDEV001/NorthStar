@@ -200,7 +200,8 @@ public interface OutboundMessages {
     /**
      * The membership a staff message was sent from (step 3.8b: a staff edit's editor) and whether it is a template
      * message, read under the caller's own access; empty for an automated message, an inbound one, or one the caller
-     * may not see.
+     * may not see. Admins and staff, and since step 3.8c the system actor (a claim asks whether a send is a member's own
+     * message, which the business's paused automation does not hold).
      */
     Optional<StaffSent> staffSender(UUID messageId);
 

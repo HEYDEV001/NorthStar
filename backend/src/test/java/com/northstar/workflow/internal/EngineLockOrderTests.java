@@ -8,6 +8,7 @@ import com.northstar.TestcontainersConfiguration;
 import com.northstar.api.ApiException;
 import com.northstar.contacts.ConversationControl;
 import com.northstar.jobs.SystemScope;
+import com.northstar.tenancy.AutomationSwitch;
 import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
@@ -16,6 +17,7 @@ import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Approvals;
 import com.northstar.workflow.Attention;
 import com.northstar.workflow.ClientMessages;
+import com.northstar.workflow.HeldAutomation;
 import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.NewAction;
 import com.northstar.workflow.OutboundCancellation;
@@ -52,8 +54,9 @@ import org.springframework.web.context.request.RequestContextHolder;
  * action), against the decision, which cancels its reminders after the action. Since step 3.8b also a member's Retry
  * of a step stopped on its failed send (the send's contact shared and its conversation, then the lead, the run, the
  * replaced action and its replacement) and a member's Skip of a step stopped with a draft waiting (the lead's
- * conversation, then the lead, the run and the draft), against the engine, a take over and an opt-out. Each path takes
- * its locks in the same
+ * conversation, then the lead, the run and the draft), against the engine, a take over and an opt-out. Since step 3.8c
+ * also a resume of the business's automation (its row, then its held actions, skipping any locked), against the engine,
+ * a take over, an opt-out and a claim of the held send. Each path takes its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -66,6 +69,9 @@ class EngineLockOrderTests {
     private final FireTimerHandler fireJob;
     private final Approvals approvals;
     private final Attention attention;
+    private final AutomationSwitch automation;
+    private final HeldAutomation held;
+    private final ExecuteActionHandler executeAction;
     private final ClientMessages clients;
     private final ConversationControl control;
     private final OutboundCancellation cancellation;
@@ -81,6 +87,9 @@ class EngineLockOrderTests {
             @Autowired FireTimerHandler fireJob,
             @Autowired Approvals approvals,
             @Autowired Attention attention,
+            @Autowired AutomationSwitch automation,
+            @Autowired HeldAutomation held,
+            @Autowired ExecuteActionHandler executeAction,
             @Autowired ClientMessages clients,
             @Autowired ConversationControl control,
             @Autowired OutboundCancellation cancellation,
@@ -91,6 +100,9 @@ class EngineLockOrderTests {
         this.fireJob = fireJob;
         this.approvals = approvals;
         this.attention = attention;
+        this.automation = automation;
+        this.held = held;
+        this.executeAction = executeAction;
         this.clients = clients;
         this.control = control;
         this.cancellation = cancellation;
@@ -499,6 +511,72 @@ class EngineLockOrderTests {
             assertThat(runStatus + "|" + draft)
                     .as("round %d: skipped with its draft, or the opt-out cancelled the draft", round)
                     .isIn("skipped|skipped", "skipped|cancelled", "stopped|cancelled");
+        }
+    }
+
+    @Test
+    void aResumeTheEngineATakeOverAnOptOutAndAClaimOnOneBusinessNeverDeadlock() throws Exception {
+        // The setup queues and claims the send as the engine and the worker do, on this thread: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            Stopped stopped = stoppedClose(ActionMode.AUTOMATIC, ActionApproval.NONE);
+            TenantContext asOwner = stopped.asOwner();
+            TenantScope.call(asOwner, () -> transactions.execute(status -> automation.pause()));
+            executeAction.run(new ExecuteAction(stopped.tenant(), stopped.action()));
+            assertThat(admin.sql("select last_error_code from northstar.actions where id = :id")
+                            .param("id", stopped.action())
+                            .query(String.class)
+                            .single())
+                    .as("round %d: held at its claim", round)
+                    .isEqualTo(HeldAutomation.AUTOMATION_HELD);
+            UUID message = message(stopped.tenant(), stopped.lead(), "1 second");
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = new java.util.ArrayList<>(racing(
+                    start,
+                    stopped,
+                    message,
+                    () ->
+                            // The business's row, then its held actions in ID order, skipping a locked one (section 6).
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> transactions.execute(status -> {
+                                        automation.resume();
+                                        return held.release();
+                                    }))));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                // The contact (shared), then the action: a claim, which the WhatsApp handler pauses here (not
+                // connected) once released.
+                executeAction.run(new ExecuteAction(stopped.tenant(), stopped.action()));
+                return null;
+            }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            assertThat(admin.sql("select automation_paused_at is null from northstar.tenants where id = :t")
+                            .param("t", stopped.tenant())
+                            .query(Boolean.class)
+                            .single())
+                    .as("round %d: resumed", round)
+                    .isTrue();
+            assertThat(admin.sql("""
+                                    select status || '|' || coalesce(last_error_code, cancel_reason, '')
+                                    from northstar.actions where id = :id""")
+                            .param("id", stopped.action())
+                            .query(String.class)
+                            .single())
+                    .as(
+                            "round %d: released, cancelled, paused by its own attempt, or held by a claim that read the"
+                                    + " switch first (which the action sweep releases): never left processing",
+                            round)
+                    .matches("pending\\|.*|cancelled\\|.*|paused\\|(integration_not_connected|automation_held)");
         }
     }
 

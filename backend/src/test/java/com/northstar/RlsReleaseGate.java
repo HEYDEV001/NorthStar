@@ -144,9 +144,10 @@ record RlsReleaseGate(
                     // A step's run is started or skipped once, and a started one ends once (step 3.5a).
                     "northstar.step_runs",
                     Set.of("status", "reason"),
-                    // A timer moves on once in status, with its reason; quiet hours move its time and job (step 3.6a).
+                    // A timer moves on once in status, with its reason; quiet hours move its time and job (step 3.6a);
+                    // the business's paused automation records when it held it, once (step 3.8c).
                     "northstar.timers",
-                    Set.of("status", "reason", "fire_at", "job_id", "fired_at"),
+                    Set.of("status", "reason", "fire_at", "job_id", "fired_at", "held_since"),
                     // provider_message_id, media_path, delivered_at and read_at are set once (messages_set_once,
                     // NSM01); status only moves forward (messages_status_forward, NSM02, step 2.7).
                     "northstar.messages",
@@ -181,7 +182,10 @@ record RlsReleaseGate(
                                     "state_code",
                                     "billing_address",
                                     "approval_mode",
-                                    "quiet_hours"),
+                                    "quiet_hours",
+                                    // The business's automation switch (step 3.8c), set by an admin's pause and resume.
+                                    "automation_paused_at",
+                                    "automation_paused_by_membership_id"),
                     "northstar.user_profiles", Set.of("full_name", "phone", "avatar_path"),
                     "northstar.integrations",
                             Set.of(

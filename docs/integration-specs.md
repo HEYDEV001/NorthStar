@@ -187,6 +187,10 @@ How step 2.6a sends (decided 21 Nov 2026):
   resent as that edit (`queueResendForLead`): a staff message from the editor's membership with the edited text or
   template values, the window and consent decided as for the edit, never the step's draft. A paused conversation
   queues neither.
+- **A held send** (step 3.8c; `workflow-spec.md` sections 10 and 13). While the business's automation is paused, a send
+  of a message the system or the AI wrote is held when the worker claims it (paused as blocked `automation_held`), and
+  Meta is not called; its message stays `queued`. A staff member's message (a reply, an edited send, a resend) is not
+  held. Resuming releases the held sends at the later of their time and now, and each is then read and sent as above.
 - **Delivery statuses of a lead's send** (step 3.5b). `message.status` is recorded on the message's lead, so the engine
   processes it with the lead's other events; one for a message with no lead has none and closes as `no_lead`.
 - **Template status,** read when the send runs (W34; step 2.6a, by status since step 2.8c). Approved sends. Paused
@@ -724,8 +728,9 @@ Staging and production never share credentials, and staging uses only provider t
   2026).
 - [ ] **Before any live tenant traffic:** a send resumed after a long pause must not fail on its first retryable error.
   The retry window (`workflow-spec.md` section 10, 81.5 minutes for a WhatsApp send) counts from when the action first
-  became runnable (created, or approved), so a send that waited longer than that, paused for auth (step 2.6a) or for a
-  paused template (step 2.8c), fails for good at its first retryable error after it resumes. Fix before launch, which
+  became runnable (created, or approved), so a send that waited longer than that, paused for auth (step 2.6a), for a
+  paused template (step 2.8c) or held by the business's kill switch (step 3.8c, `workflow-spec.md` section 13; and the
+  platform's from step 3.8d), fails for good at its first retryable error after it resumes. Fix before launch, which
   needs a column for when the action last became runnable and a section 10 change (noted 22 Nov 2026).
 - [ ] **Before any live tenant traffic:** tell staff when a lead enters Needs Human. From step 3.5a a lead entering
   Needs Human pauses automation for its conversation and sets the inbox flag (`conversations.needs_human`), but nobody

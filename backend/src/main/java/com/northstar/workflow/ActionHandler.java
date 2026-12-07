@@ -24,6 +24,17 @@ public interface ActionHandler {
      */
     ActionRecipient recipient();
 
+    /**
+     * Whether this action reaches a client automatically (step 3.8c, workflow-spec.md section 13), so the business's
+     * paused automation holds it at its claim: by default every action of a {@link ActionRecipient#CONTACT} type. A type
+     * whose actions can also carry a member's own message says which ones are not automated (a WhatsApp send of a staff
+     * member's reply or edit). Called inside the claim's transaction as the system actor, after the recipient's consent
+     * was read; it may read, never write, lock another action or call a provider.
+     */
+    default boolean automated(String payloadJson) {
+        return recipient() == ActionRecipient.CONTACT;
+    }
+
     RetryPolicy retryPolicy();
 
     Duration timeout();

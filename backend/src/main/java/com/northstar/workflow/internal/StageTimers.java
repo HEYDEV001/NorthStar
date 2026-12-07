@@ -37,7 +37,10 @@ import org.springframework.stereotype.Component;
  * {@value #MESSAGE_MISSING}; a send that cannot be queued is done with the port's reason. After the last attempt, a
  * follow-up whose {@code after_last} is {@code lost} or {@code needs_human} schedules a final firing (attempt
  * {@code max_attempts + 1}) {@code after_last_hours} after its start, which sends nothing and moves the lead with the
- * reason {@code client_unresponsive}, unless an exit moved it first.
+ * reason {@code client_unresponsive}, unless an exit moved it first. An attempt held across the business's paused
+ * automation (step 3.8c) carries the time held forward: the next attempt, or the final firing, is due its hours after
+ * the start plus how late the held attempt fired (its firing minus when it was due to fire as it was held), plus what
+ * earlier attempts carried ({@link #carried}). Without a pause nothing is carried.
  *
  * <p>A step's timer (step 3.6c, the review request's) is scheduled here as the step runner asks ({@link #scheduleStep}),
  * with the same quiet hours, and fired by the runner, which queues the step's send. Logs carry IDs, types and codes only.
@@ -219,9 +222,10 @@ class StageTimers {
                 timer.attempt(),
                 reason == null ? "" : " reason=" + reason);
         String base = timer.key().substring(0, timer.key().lastIndexOf(':'));
+        Duration carried = carried(timer, followUp.hoursOf(timer.attempt()));
         if (timer.attempt() < followUp.maxAttempts()) {
             int next = timer.attempt() + 1;
-            schedule(leadId, timer.stageEntryId(), base, next, timer.startedAt(), followUp.hoursOf(next));
+            schedule(leadId, timer.stageEntryId(), base, next, timer.startedAt(), followUp.hoursOf(next), carried);
         } else if (followUp.hasFinalFiring()) {
             schedule(
                     leadId,
@@ -229,8 +233,25 @@ class StageTimers {
                     base,
                     timer.attempt() + 1,
                     timer.startedAt(),
-                    followUp.afterLastHours());
+                    followUp.afterLastHours(),
+                    carried);
         }
+    }
+
+    /**
+     * The time a follow-up's next firing carries forward (step 3.8c): what this attempt carried already (its due time
+     * past its own hours after the start), plus, if the business's paused automation held it, how late it fired (from
+     * when it was due to fire as it was held). Zero for an attempt never held after none was.
+     */
+    static Duration carried(TimerRows.Timer timer, int hours) {
+        Duration before = Duration.between(timer.startedAt(), timer.dueAt()).minusHours(hours);
+        Duration carried = before.isNegative() ? Duration.ZERO : before;
+        if (timer.heldSince() != null
+                && timer.firedAt() != null
+                && timer.firedAt().isAfter(timer.heldSince())) {
+            carried = carried.plus(Duration.between(timer.heldSince(), timer.firedAt()));
+        }
+        return carried;
     }
 
     /** Queues the attempt's message for the lead; returns why nothing was queued, or null. */
@@ -282,8 +303,22 @@ class StageTimers {
 
     /** Schedules a follow-up's firing: due its hours after the start, fired at the next time outside quiet hours. */
     private void schedule(UUID leadId, UUID entry, String keyBase, int attempt, Instant start, int hours) {
+        schedule(leadId, entry, keyBase, attempt, start, hours, Duration.ZERO);
+    }
+
+    /** As above, due later by the time carried forward from attempts held across a pause (step 3.8c). */
+    private void schedule(
+            UUID leadId, UUID entry, String keyBase, int attempt, Instant start, int hours, Duration carried) {
         schedule(
-                leadId, entry, FOLLOW_UP, keyBase + ":" + attempt, attempt, null, null, start, Duration.ofHours(hours));
+                leadId,
+                entry,
+                FOLLOW_UP,
+                keyBase + ":" + attempt,
+                attempt,
+                null,
+                null,
+                start,
+                Duration.ofHours(hours).plus(carried));
     }
 
     private void schedule(
