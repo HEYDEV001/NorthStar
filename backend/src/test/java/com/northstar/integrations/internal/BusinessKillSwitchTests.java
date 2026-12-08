@@ -296,7 +296,7 @@ class BusinessKillSwitchTests {
 
         assertThat(whatsApp.sent(messageOf(send))).hasSize(1);
         AutomationSwitch.State state = asOwner(running, () -> transactions.execute(status -> automation.state()));
-        assertThat(state).isEqualTo(new AutomationSwitch.State(false, null, null));
+        assertThat(state).isEqualTo(new AutomationSwitch.State(false, null, null, false));
         HeldAutomation.Released released = asOwner(running, () -> transactions.execute(status -> held.release()));
         assertThat(released).isEqualTo(new HeldAutomation.Released(0, 0));
         assertThat(actionState(heldSend))

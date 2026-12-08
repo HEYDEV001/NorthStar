@@ -58,7 +58,8 @@ prints one `PASS` or `FAIL` line per check, then a summary line. It checks:
 - `migrator` and `app_admin` have `BYPASSRLS`; `app_user`, `jobrunr_user` and `secrets_user` do not;
 - no Northstar role is a superuser or can create roles or databases;
 - `migrator`, `app_user`, `jobrunr_user` and `secrets_user` can log in, `app_admin` not yet;
-- `app_user`, `jobrunr_user` and `secrets_user` are members of no other role, and `postgres` can act as `migrator`;
+- `app_user`, `jobrunr_user` and `secrets_user` are members of no other role, and `postgres` can act as `migrator`
+  and, since step 3.8d, as `app_admin` (to flip the platform's automation switch, `docs/staging-runbook.md`);
 - `migrator` owns all four schemas; `jobrunr_user` and `secrets_user` cannot reach `northstar`, and `app_user` cannot
   reach `jobrunr`, `secrets` or `ingest`;
 - the two findings from the local image that Phase 1 relies on: `migrator` cannot use schema `auth` (so `user_profiles`

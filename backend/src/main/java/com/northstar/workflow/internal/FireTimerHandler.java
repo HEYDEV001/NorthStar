@@ -21,7 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * later of the timer's own time and now, so a job that runs late or a setting changed since still waits: the timer then
  * moves to their end, with a job of its own. Otherwise the timer is fired and {@code timer.fired} recorded on its lead,
  * which the engine processes in order with the lead's other events; an approval reminder (step 3.7d) records none, and
- * is acted on here ({@link ApprovalReminders#fire}). While the business's automation is paused (step 3.8c), a timer that
+ * is acted on here ({@link ApprovalReminders#fire}). While the business's or the platform's automation is paused (steps 3.8c, 3.8d), a timer that
  * messages the client ({@link StageTimers#CLIENT_FACING}) is held instead: it stays scheduled, records when it was due
  * to fire (the first time), and fires when a resume queues it again; an approval reminder still fires. A job naming a timer its tenant does not have is a
  * bug, and it fails loudly (P9), as does one without a tenant (P10, {@link TenantJobHandler}). Logs carry IDs and codes.

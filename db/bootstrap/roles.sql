@@ -30,6 +30,9 @@ alter role secrets_user nocreatedb nocreaterole nobypassrls; -- the worker's cre
 
 -- postgres can act as migrator, so it can hand over the schema below and operators can run fixes as migrator.
 grant migrator to postgres;
+-- postgres can act as app_admin, so an operator can pause and resume every business's automation with
+-- northstar.set_platform_automation, which only app_admin may execute (step 3.8d, docs/staging-runbook.md).
+grant app_admin to postgres;
 
 -- migrator owns the northstar schema and everything in it, so every environment has the same owner and the same
 -- default privileges. Tables left owned by another role (a database first migrated as postgres) move to migrator.

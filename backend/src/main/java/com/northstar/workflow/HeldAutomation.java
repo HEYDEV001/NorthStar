@@ -1,7 +1,8 @@
 package com.northstar.workflow;
 
 /**
- * What the business's paused automation holds (step 3.8c, workflow-spec.md sections 8, 10 and 13), and its release.
+ * What the business's paused automation holds (step 3.8c, workflow-spec.md sections 8, 10 and 13), or the platform's
+ * (step 3.8d), and its release.
  * While {@link com.northstar.tenancy.AutomationSwitch#held} says so, the action executor holds an automated action that
  * messages a client at its claim (paused as blocked {@value #AUTOMATION_HELD}), and a timer's job holds a timer that
  * messages the client when it falls due (left scheduled). Every method runs inside the caller's transaction (none is

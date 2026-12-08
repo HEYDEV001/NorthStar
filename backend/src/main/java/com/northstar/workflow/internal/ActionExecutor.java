@@ -41,8 +41,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       or cancelled action included, is left alone, so running the same job twice performs the side effect once. A
  *       due action whose recipient has opted out is cancelled instead ({@value OutboundCancellation#CONTACT_OPTED_OUT},
  *       step 2.5, W32), and its handler is never called, unless it is the one exception {@link RecipientConsent}
- *       allows (step 2.9b: a staff member's reply after the client wrote again). While the business's automation is
- *       paused (step 3.8c), a due action its handler calls {@link ActionHandler#automated} is held instead: paused as
+ *       allows (step 2.9b: a staff member's reply after the client wrote again). While the business's automation or
+ *       the platform's is paused (steps 3.8c and 3.8d), a due action its handler calls {@link ActionHandler#automated} is held instead: paused as
  *       blocked {@value HeldAutomation#AUTOMATION_HELD}, keeping its attempts and time, and its handler is not called;
  *       a resume releases it. Consent decides first, so an opted-out client's send is cancelled, not held.
  *   <li>Call the handler outside any transaction, on its own thread, for at most its timeout.

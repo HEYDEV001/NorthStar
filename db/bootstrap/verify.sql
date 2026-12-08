@@ -59,7 +59,9 @@ with checks (n, ok, description) as (
     -- Step 2.8a: the exclusion constraint "one tenant per WABA" needs btree_gist, which roles.sql installs.
     (27, exists (select from pg_extension e join pg_namespace n on n.oid = e.extnamespace
                  where e.extname = 'btree_gist' and n.nspname = 'extensions'),
-         'btree_gist is installed in schema extensions')
+         'btree_gist is installed in schema extensions'),
+    -- Step 3.8d: the platform's automation switch is flipped as app_admin (docs/staging-runbook.md).
+    (28, pg_has_role('postgres', 'app_admin', 'MEMBER'), 'postgres can act as app_admin')
 ),
 results as (
   select n, case when ok is true then 'PASS' else 'FAIL' end as result, description from checks
