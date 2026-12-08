@@ -107,9 +107,11 @@ class LeadIsolationTests {
                         "staff",
                         "assigned_membership_id = '" + shop.colleagueMembership() + "'",
                         shop.mine()))
-                .as("handing their own lead to someone else")
+                .as(
+                        "handing their own lead to someone else: since step 3.9a the trigger leads_admin_only_changes (NSL02)"
+                                + " refuses it before the row-level security check would")
                 .rootCause()
-                .hasMessageContaining("row-level security");
+                .hasMessageContaining("Only an admin reassigns a lead");
         assertThatThrownBy(() -> insertAs(shop, staff, "staff", null))
                 .as("creating an unassigned lead")
                 .rootCause()

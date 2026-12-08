@@ -17,10 +17,13 @@ import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Approvals;
 import com.northstar.workflow.Attention;
 import com.northstar.workflow.ClientMessages;
+import com.northstar.workflow.DeleteReason;
 import com.northstar.workflow.HeldAutomation;
+import com.northstar.workflow.LeadAdministration;
 import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.NewAction;
 import com.northstar.workflow.OutboundCancellation;
+import com.northstar.workflow.ReassignReason;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.util.List;
@@ -56,7 +59,10 @@ import org.springframework.web.context.request.RequestContextHolder;
  * replaced action and its replacement) and a member's Skip of a step stopped with a draft waiting (the lead's
  * conversation, then the lead, the run and the draft), against the engine, a take over and an opt-out. Since step 3.8c
  * also a resume of the business's automation (its row, then its held actions, skipping any locked), against the engine,
- * a take over, an opt-out and a claim of the held send. Each path takes its locks in the same
+ * a take over, an opt-out and a claim of the held send. Since step 3.9a also an admin's reassignment of the lead (the new
+ * assignee's membership shared, the contact shared, the conversation, the lead) and an admin's deletion of it (the
+ * contact shared, the conversation, the lead, its timers, its actions and their messages), against the engine, a take
+ * over, an opt-out and, for the deletion, a decision on the lead's draft. Each path takes its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -75,6 +81,7 @@ class EngineLockOrderTests {
     private final ClientMessages clients;
     private final ConversationControl control;
     private final OutboundCancellation cancellation;
+    private final LeadAdministration leads;
     private final TransactionTemplate transactions;
     private final JdbcClient appJdbc;
     private final PostgresAdmin postgres;
@@ -93,6 +100,7 @@ class EngineLockOrderTests {
             @Autowired ClientMessages clients,
             @Autowired ConversationControl control,
             @Autowired OutboundCancellation cancellation,
+            @Autowired LeadAdministration leads,
             @Autowired PlatformTransactionManager transactionManager,
             @Autowired JdbcClient appJdbc,
             @Autowired PostgresAdmin postgres) {
@@ -106,6 +114,7 @@ class EngineLockOrderTests {
         this.clients = clients;
         this.control = control;
         this.cancellation = cancellation;
+        this.leads = leads;
         this.transactions = new TransactionTemplate(transactionManager);
         this.appJdbc = appJdbc;
         this.postgres = postgres;
@@ -577,6 +586,109 @@ class EngineLockOrderTests {
                                     + " switch first (which the action sweep releases): never left processing",
                             round)
                     .matches("pending\\|.*|cancelled\\|.*|paused\\|(integration_not_connected|automation_held)");
+        }
+    }
+
+    @Test
+    void aReassignmentTheEngineATakeOverAndAnOptOutOnOneLeadNeverDeadlock() throws Exception {
+        // The setup queues the draft as the engine does, on this thread: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            Stopped stopped = stoppedClose(ActionMode.APPROVAL, ActionApproval.STAFF);
+            UUID staff = data.membership(stopped.tenant(), data.user(), "staff", "active");
+            UUID message = message(stopped.tenant(), stopped.lead(), "1 second");
+            TenantContext asOwner = stopped.asOwner();
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = racing(start, stopped, message, () -> {
+                try {
+                    // The membership (shared), the contact (shared), the conversation, the lead: section 6's order.
+                    TenantScope.call(
+                            asOwner,
+                            () -> transactions.execute(status ->
+                                    leads.reassign(stopped.lead(), staff, ReassignReason.WORKLOAD, UUID.randomUUID())));
+                } catch (ApiException refused) {
+                    // The engine moved the lead on to Completed first: no deadlock.
+                    assertThat(refused.code()).isEqualTo("lead_closed");
+                }
+            });
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            String lead = admin.sql("""
+                            select coalesce(l.assigned_membership_id::text, '') || '|'
+                                   || coalesce(c.assigned_membership_id::text, '') || '|' || (l.closed_at is null)
+                            from northstar.leads l join northstar.conversations c on c.id = l.conversation_id
+                            where l.id = :id""")
+                    .param("id", stopped.lead())
+                    .query(String.class)
+                    .single();
+            assertThat(lead)
+                    .as("round %d: the lead and its conversation reassigned together, or closed first", round)
+                    .isIn(staff + "|" + staff + "|true", staff + "|" + staff + "|false", "||false");
+        }
+    }
+
+    @Test
+    void aDeletionTheEngineATakeOverAnOptOutAndADecisionOnOneLeadNeverDeadlock() throws Exception {
+        // The setup queues the draft as the engine does, on this thread: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            Stopped stopped = stoppedClose(ActionMode.APPROVAL, ActionApproval.STAFF);
+            UUID message = message(stopped.tenant(), stopped.lead(), "1 second");
+            TenantContext asOwner = stopped.asOwner();
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = new java.util.ArrayList<>(racing(
+                    start,
+                    stopped,
+                    message,
+                    () ->
+                            // The contact (shared), the conversation, the lead, its timers, its actions: section 6.
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> transactions.execute(status -> {
+                                        leads.delete(stopped.lead(), DeleteReason.TEST_OR_SPAM);
+                                        return null;
+                                    }))));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                try {
+                    // The lead, then the action: section 9's order.
+                    TenantScope.call(asOwner, () -> approvals.approve(stopped.action()));
+                } catch (ApiException refused) {
+                    // The deletion or the opt-out got there first: no deadlock.
+                    assertThat(refused.code()).isIn("already_decided", "not_found");
+                }
+                return null;
+            }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            assertThat(admin.sql("select deleted_at is not null from northstar.leads where id = :id")
+                            .param("id", stopped.lead())
+                            .query(Boolean.class)
+                            .single())
+                    .as("round %d: deleted", round)
+                    .isTrue();
+            assertThat(admin.sql("select status from northstar.actions where id = :id")
+                            .param("id", stopped.action())
+                            .query(String.class)
+                            .single())
+                    .as("round %d: the draft, approved or not, never left to message the client", round)
+                    .isEqualTo("cancelled");
         }
     }
 

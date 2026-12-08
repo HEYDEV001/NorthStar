@@ -741,6 +741,10 @@ Staging and production never share credentials, and staging uses only provider t
   but a reminder is only an `approval` timeline row and an entry in the list of waiting actions: nobody is notified
   until Phase 8's notifications (WhatsApp to staff, or email), whose wording needs approving. In approval mode a quote
   or payment link nobody approves never goes out (noted 5 Dec 2026).
+- [ ] **Before any live tenant traffic:** tell both members when a lead is reassigned (P5). From step 3.9a an admin's
+  reassignment moves the lead and its conversation and writes a `reassigned` timeline row (`workflow-spec.md` section
+  3), but neither the previous nor the new assignee is notified until Phase 8's notifications, whose wording needs
+  approving: a new assignee who is not told may leave the lead unanswered (noted 8 Dec 2026).
 - [ ] **Before any live tenant traffic:** make final-failure alerts reach an admin. From step 3.8a an action or an
   engine event that fails for good, and a step that stops without a failed action, is an ERROR log line
   (`action.failed`, `engine.event_failed`, `step.stopped`) and an item on the needs-attention list (`workflow-spec.md`

@@ -33,7 +33,8 @@ import org.springframework.web.bind.annotation.RestController;
  * {@code assignee_not_active}.
  *
  * <p>A stage move needs one too ({@link LeadStageMoves}): 200 with the lead after the move, and with the lead as it is
- * now for a repeat. The timeline is newest first and paged by an opaque cursor: {@code limit} 1 to
+ * now for a repeat. An admin reassigns a lead (200 with the lead) and deletes one (204), each with a key too
+ * ({@link LeadAdministrationRequests}, step 3.9a). The timeline is newest first and paged by an opaque cursor: {@code limit} 1 to
  * {@value Timeline#MAX_PAGE} (50 by default), {@code cursor} the previous page's {@code nextCursor}.
  */
 @RestController
@@ -44,11 +45,14 @@ class LeadController {
     private final ManualLeadEntry entry;
     private final LeadStageMoves moves;
     private final LeadReads reads;
+    private final LeadAdministrationRequests administration;
 
-    LeadController(ManualLeadEntry entry, LeadStageMoves moves, LeadReads reads) {
+    LeadController(
+            ManualLeadEntry entry, LeadStageMoves moves, LeadReads reads, LeadAdministrationRequests administration) {
         this.entry = entry;
         this.moves = moves;
         this.reads = reads;
+        this.administration = administration;
     }
 
     @PostMapping("/leads")
@@ -72,6 +76,23 @@ class LeadController {
             @RequestHeader(name = IdempotencyKeyHeader.NAME, required = false) String idempotencyKey,
             @Valid @RequestBody MoveStageRequest request) {
         return moves.move(leadId, request, idempotencyKey).lead();
+    }
+
+    @PostMapping("/leads/{leadId}/reassign")
+    LeadResponse reassign(
+            @PathVariable UUID leadId,
+            @RequestHeader(name = IdempotencyKeyHeader.NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody ReassignRequest request) {
+        return administration.reassign(leadId, request, idempotencyKey);
+    }
+
+    @PostMapping("/leads/{leadId}/delete")
+    ResponseEntity<Void> delete(
+            @PathVariable UUID leadId,
+            @RequestHeader(name = IdempotencyKeyHeader.NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody DeleteLeadRequest request) {
+        administration.delete(leadId, request, idempotencyKey);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/leads/{leadId}/timeline")

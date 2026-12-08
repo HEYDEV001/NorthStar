@@ -32,4 +32,9 @@ class LeadConversationsAdapter implements LeadConversations {
     public void leaveNeedsHuman(UUID conversationId) {
         conversations.clearNeedsHuman(conversationId);
     }
+
+    @Override
+    public void reassign(UUID conversationId, UUID membershipId) {
+        conversations.reassign(conversationId, membershipId);
+    }
 }

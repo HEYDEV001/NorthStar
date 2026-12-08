@@ -64,6 +64,12 @@ public interface RequestKeys {
     /** Resuming the business's automation (step 3.8c): the record is the business. */
     String AUTOMATION_RESUME = "automation.resume";
 
+    /** An admin reassigning a lead (step 3.9a): the record is the reassignment's timeline row. */
+    String LEAD_REASSIGN = "lead.reassign";
+
+    /** An admin deleting a lead (step 3.9a): the record is the lead. */
+    String LEAD_DELETE = "lead.delete";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is
