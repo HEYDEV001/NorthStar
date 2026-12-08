@@ -3,6 +3,7 @@ package com.northstar.crm.internal;
 import com.northstar.contacts.ManualContacts;
 import com.northstar.crm.internal.LeadResponses.LeadResponse;
 import com.northstar.workflow.LeadEntry;
+import com.northstar.workflow.LeadTimers;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -16,15 +17,18 @@ class LeadViews {
 
     private final LeadEntry leads;
     private final ManualContacts contacts;
+    private final LeadTimers timers;
 
-    LeadViews(LeadEntry leads, ManualContacts contacts) {
+    LeadViews(LeadEntry leads, ManualContacts contacts, LeadTimers timers) {
         this.leads = leads;
         this.contacts = contacts;
+        this.timers = timers;
     }
 
-    /** The lead and its contact, or empty for one the caller cannot see, a deleted one or none. */
+    /** The lead, its contact and its scheduled timers, or empty for one the caller cannot see, a deleted one or none. */
     Optional<LeadResponse> lead(UUID leadId) {
         return leads.lead(leadId)
-                .flatMap(lead -> contacts.contact(lead.contactId()).map(contact -> LeadResponse.of(lead, contact)));
+                .flatMap(lead -> contacts.contact(lead.contactId())
+                        .map(contact -> LeadResponse.of(lead, contact, timers.open(lead.id()))));
     }
 }

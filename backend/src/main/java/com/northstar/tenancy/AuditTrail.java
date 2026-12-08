@@ -13,4 +13,7 @@ public interface AuditTrail {
 
     /** An entry recording a change between two fixed codes, as {"from", "to"} metadata. */
     void recordChange(String action, String targetTable, UUID targetId, String from, String to);
+
+    /** {@link #recordChange} with the fixed reason code it was made for, as {"from", "to", "reason"} metadata. */
+    void recordChange(String action, String targetTable, UUID targetId, String from, String to, String reason);
 }

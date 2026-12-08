@@ -2,6 +2,7 @@ package com.northstar.workflow.internal;
 
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ClosedAction;
+import com.northstar.workflow.LeadAdministration;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -24,6 +25,9 @@ class LeadActionCancellation {
 
     /** The cancel reason of a closed lead's actions. */
     static final String LEAD_CLOSED = "lead_closed";
+
+    /** The cancel reason of a deleted lead's actions (step 3.9a). */
+    static final String LEAD_DELETED = LeadAdministration.LEAD_DELETED_REASON;
 
     /** The cancel reason of an action left waiting for review in a stage entry the lead has left (step 3.7b). */
     static final String STAGE_CHANGED = "stage_changed";
@@ -64,6 +68,14 @@ class LeadActionCancellation {
     /** Cancels the lead's client-facing actions that have not run yet; returns how many. */
     int cancelForClosedLead(UUID leadId) {
         return cancel(CANCEL, leadId, LEAD_CLOSED);
+    }
+
+    /**
+     * Cancels the client-facing actions that have not run yet of a lead just deleted (step 3.9a), as
+     * {@value #LEAD_DELETED}; returns how many. Each is reported to its handler as {@link #cancelForClosedLead}'s are.
+     */
+    int cancelForDeletedLead(UUID leadId) {
+        return cancel(CANCEL, leadId, LEAD_DELETED);
     }
 
     /**

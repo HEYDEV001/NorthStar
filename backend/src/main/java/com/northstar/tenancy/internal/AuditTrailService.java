@@ -26,6 +26,11 @@ class AuditTrailService implements AuditTrail {
         auditLog.save(AuditLogEntry.change(actor(), action, targetTable, targetId, from, to));
     }
 
+    @Override
+    public void recordChange(String action, String targetTable, UUID targetId, String from, String to, String reason) {
+        auditLog.save(AuditLogEntry.change(actor(), action, targetTable, targetId, from, to, reason));
+    }
+
     /**
      * The system and webhook actors have no profile, so their entries name no user (actor_user_id references
      * user_profiles).

@@ -1,6 +1,7 @@
 package com.northstar.workflow.internal;
 
 import com.northstar.tenancy.TenantScope;
+import com.northstar.workflow.LeadTimers;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -96,6 +97,17 @@ class TimerRows {
     private static final String CANCEL_OF_TYPES = """
             update northstar.timers set status = 'cancelled', reason = ?
             where tenant_id = ? and lead_id = ? and status in ('scheduled', 'fired') and type = any (?)""";
+
+    // Every open timer of a deleted lead (step 3.9a; timers_open_by_lead), its approval reminders included.
+    private static final String CANCEL_FOR_LEAD = """
+            update northstar.timers set status = 'cancelled', reason = ?
+            where tenant_id = ? and lead_id = ? and status in ('scheduled', 'fired')""";
+
+    // The lead's timers still to fire, as its page shows them (step 3.9a; timers_open_by_lead).
+    private static final String SCHEDULED_OF_LEAD = """
+            select id, type, attempt, due_at, fire_at, held_since from northstar.timers
+            where tenant_id = ? and lead_id = ? and status = 'scheduled'
+            order by fire_at, id""";
 
     // The sweep's: scheduled timers whose job seems lost, oldest first (timers_scheduled_due), but none of these types
     // (a paused business's held timers, step 3.8c).
@@ -342,6 +354,30 @@ class TimerRows {
                 .param(Objects.requireNonNull(leadId, "leadId"))
                 .param(types.toArray(String[]::new))
                 .update();
+    }
+
+    /** Cancels every open timer of the lead, approval reminders included (step 3.9a: a deletion); returns how many. */
+    int cancelForLead(UUID leadId, String reason) {
+        return jdbc.sql(CANCEL_FOR_LEAD)
+                .param(Objects.requireNonNull(reason, "reason"))
+                .param(tenant())
+                .param(Objects.requireNonNull(leadId, "leadId"))
+                .update();
+    }
+
+    /** The lead's scheduled timers, by fire time, then ID, as the caller may see them (step 3.9a). */
+    List<LeadTimers.OpenTimer> scheduledOf(UUID leadId) {
+        return jdbc.sql(SCHEDULED_OF_LEAD)
+                .param(tenant())
+                .param(Objects.requireNonNull(leadId, "leadId"))
+                .query((row, n) -> new LeadTimers.OpenTimer(
+                        row.getObject("id", UUID.class),
+                        row.getString("type"),
+                        row.getInt("attempt"),
+                        row.getObject("due_at", OffsetDateTime.class).toInstant(),
+                        row.getObject("fire_at", OffsetDateTime.class).toInstant(),
+                        instant(row.getObject("held_since", OffsetDateTime.class))))
+                .list();
     }
 
     /** Scheduled timers more than {@code grace} past their fire time, oldest first, but none of these types. */

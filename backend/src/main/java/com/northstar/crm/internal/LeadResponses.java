@@ -2,6 +2,7 @@ package com.northstar.crm.internal;
 
 import com.northstar.contacts.ManualContacts.ContactView;
 import com.northstar.workflow.LeadEntry.LeadView;
+import com.northstar.workflow.LeadTimers;
 import com.northstar.workflow.Timeline;
 import java.time.Instant;
 import java.util.List;
@@ -21,7 +22,8 @@ final class LeadResponses {
     /**
      * A lead and its contact (steps 2.10 and 3.3b). conversationId stays null until the client writes (step 2.4b links
      * it then); previousStage is set only in Needs Human, closedAt only in a closing stage; the stage names come from the
-     * lead's own version, null for a version the engine cannot run.
+     * lead's own version, null for a version the engine cannot run. openTimers are its scheduled timers, by fire time
+     * (step 3.9a).
      */
     record LeadResponse(
             UUID id,
@@ -37,9 +39,10 @@ final class LeadResponses {
             UUID assignedMembershipId,
             UUID conversationId,
             Instant createdAt,
-            ContactResponse contact) {
+            ContactResponse contact,
+            List<OpenTimerResponse> openTimers) {
 
-        static LeadResponse of(LeadView lead, ContactView contact) {
+        static LeadResponse of(LeadView lead, ContactView contact, List<LeadTimers.OpenTimer> timers) {
             return new LeadResponse(
                     lead.id(),
                     lead.stage(),
@@ -54,7 +57,20 @@ final class LeadResponses {
                     lead.assignedMembershipId(),
                     lead.conversationId(),
                     lead.createdAt(),
-                    ContactResponse.of(contact));
+                    ContactResponse.of(contact),
+                    timers.stream().map(OpenTimerResponse::of).toList());
+        }
+    }
+
+    /**
+     * A timer of the lead still to fire (step 3.9a): its type and attempt, when it is due and when it will fire, and
+     * since when the business's paused automation has held it (null unless held).
+     */
+    record OpenTimerResponse(UUID id, String type, int attempt, Instant dueAt, Instant fireAt, Instant heldSince) {
+
+        static OpenTimerResponse of(LeadTimers.OpenTimer timer) {
+            return new OpenTimerResponse(
+                    timer.id(), timer.type(), timer.attempt(), timer.dueAt(), timer.fireAt(), timer.heldSince());
         }
     }
 

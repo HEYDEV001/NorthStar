@@ -52,7 +52,9 @@ class EndpointIsolationTests {
             "MoveStageRequest", "{\"to\": \"qualifying\", \"expectedVersion\": 0, \"reason\": \"client_request\"}",
             "RejectRequest", "{\"reason\": \"other\"}",
             "EditRequest", "{\"text\": \"Test edited text\"}",
-            "SkipRequest", "{\"reason\": \"other\"}");
+            "SkipRequest", "{\"reason\": \"other\"}",
+            "ReassignRequest", "{\"membershipId\": \"" + UUID.randomUUID() + "\", \"reason\": \"workload\"}",
+            "DeleteLeadRequest", "{\"reason\": \"other\"}");
 
     /**
      * A value for each path variable that is not an ID (step 3.1b: a workflow's version number; step 3.8a: an item's

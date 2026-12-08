@@ -71,7 +71,8 @@ public interface ConversationControl {
     /**
      * Takes the contact's shared lock, then the conversation's, for the engine before it locks the lead (step 3.5a): the
      * order every path that touches a contact's conversation, lead, actions and messages follows. conversationId may be
-     * null (a lead entered by hand before the client writes), when only the contact is locked. System actor only.
+     * null (a lead entered by hand before the client writes), when only the contact is locked. The system actor, or an
+     * admin reassigning or deleting the lead (step 3.9a).
      */
     void lockForEngine(UUID contactId, UUID conversationId);
 
@@ -84,8 +85,15 @@ public interface ConversationControl {
 
     /**
      * The conversation's lead left Needs Human: clears the inbox flag and resumes automation, unless a member has the
-     * conversation taken over, whose take over keeps it paused. False if the flag was not set. System actor only, after
-     * {@link #lockForEngine}.
+     * conversation taken over, whose take over keeps it paused. False if the flag was not set. The system actor, or an
+     * admin deleting the lead (step 3.9a), after {@link #lockForEngine}.
      */
     boolean clearNeedsHuman(UUID conversationId);
+
+    /**
+     * The conversation's lead was reassigned (step 3.9a, P5): the conversation gets the same assignee, so the previous
+     * one no longer sees it. A take over is kept as it is. False if it had that assignee already. Admin only, after
+     * {@link #lockForEngine}, with the membership checked active by the caller.
+     */
+    boolean reassign(UUID conversationId, UUID membershipId);
 }

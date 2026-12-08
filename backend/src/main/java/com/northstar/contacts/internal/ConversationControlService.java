@@ -69,6 +69,11 @@ class ConversationControlService implements ConversationControl {
             set needs_human = false, automation_paused = (taken_over_at is not null)
             where tenant_id = ? and id = ? and needs_human""";
 
+    private static final String REASSIGN = """
+            update northstar.conversations
+            set assigned_membership_id = ?
+            where tenant_id = ? and id = ? and assigned_membership_id is distinct from ?""";
+
     private static final String HAND_BACK = """
             update northstar.conversations
             set automation_paused = false, taken_over_by_membership_id = null, taken_over_at = null
@@ -167,7 +172,7 @@ class ConversationControlService implements ConversationControl {
     @Override
     public void lockForEngine(UUID contactId, UUID conversationId) {
         Objects.requireNonNull(contactId, "contactId");
-        UUID tenant = systemTenant();
+        UUID tenant = systemOrAdminTenant();
         jdbc.sql(LOCK_ENGINE_CONTACT)
                 .param(tenant)
                 .param(contactId)
@@ -198,8 +203,23 @@ class ConversationControlService implements ConversationControl {
     public boolean clearNeedsHuman(UUID conversationId) {
         Objects.requireNonNull(conversationId, "conversationId");
         return jdbc.sql(CLEAR_NEEDS_HUMAN)
-                        .param(systemTenant())
+                        .param(systemOrAdminTenant())
                         .param(conversationId)
+                        .update()
+                == 1;
+    }
+
+    @Override
+    public boolean reassign(UUID conversationId, UUID membershipId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        Objects.requireNonNull(membershipId, "membershipId");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN) throw new IllegalStateException("Only an admin reassigns a conversation");
+        return jdbc.sql(REASSIGN)
+                        .param(membershipId)
+                        .param(context.tenantId())
+                        .param(conversationId)
+                        .param(membershipId)
                         .update()
                 == 1;
     }
@@ -207,6 +227,14 @@ class ConversationControlService implements ConversationControl {
     private static UUID systemTenant() {
         TenantContext context = TenantScope.require();
         if (!context.isSystem()) throw new IllegalStateException("The engine locks and flags as the system actor");
+        return context.tenantId();
+    }
+
+    private static UUID systemOrAdminTenant() {
+        TenantContext context = TenantScope.require();
+        if (!context.isSystem() && context.role() != Role.ADMIN) {
+            throw new IllegalStateException("The engine's locks and flags are the system actor's or an admin's");
+        }
         return context.tenantId();
     }
 

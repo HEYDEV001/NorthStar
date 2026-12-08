@@ -66,6 +66,15 @@ public class AuditLogEntry {
         return entry;
     }
 
+    /** {@link #change} with the fixed reason code the change was made for (step 3.9a: a lead's deletion). */
+    static AuditLogEntry change(
+            UUID actorUserId, String action, String targetTable, UUID targetId, String from, String to, String reason) {
+        AuditLogEntry entry = new AuditLogEntry(actorUserId, action, targetTable, targetId);
+        entry.metadata = "{\"from\": \"" + code(from) + "\", \"to\": \"" + code(to) + "\", \"reason\": \""
+                + code(reason) + "\"}";
+        return entry;
+    }
+
     private static String code(String value) {
         if (!value.matches("[a-z_]{1,40}")) throw new IllegalArgumentException("Audit metadata takes fixed codes only");
         return value;

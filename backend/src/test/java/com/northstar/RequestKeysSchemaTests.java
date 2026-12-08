@@ -126,7 +126,7 @@ class RequestKeysSchemaTests {
         Team team = team();
         record Bad(String operation, String key, String hash) {}
         for (Bad bad : List.of(
-                new Bad("lead.delete", "k", HASH),
+                new Bad("lead.archive", "k", HASH),
                 new Bad("lead.create", "", HASH),
                 new Bad("lead.create", "k".repeat(101), HASH),
                 new Bad("lead.create", "has space", HASH),
