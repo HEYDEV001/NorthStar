@@ -67,6 +67,7 @@ class LeadAdministrationService implements LeadAdministration {
     private final JdbcClient jdbc;
     private final LeadConversations conversations;
     private final TimerRows timers;
+    private final TaskRows tasks;
     private final LeadActionCancellation actions;
     private final TenantDirectory tenants;
     private final AuditTrail audit;
@@ -76,6 +77,7 @@ class LeadAdministrationService implements LeadAdministration {
             JdbcClient jdbc,
             LeadConversations conversations,
             TimerRows timers,
+            TaskRows tasks,
             LeadActionCancellation actions,
             TenantDirectory tenants,
             AuditTrail audit,
@@ -83,6 +85,7 @@ class LeadAdministrationService implements LeadAdministration {
         this.jdbc = jdbc;
         this.conversations = conversations;
         this.timers = timers;
+        this.tasks = tasks;
         this.actions = actions;
         this.tenants = tenants;
         this.audit = audit;
@@ -126,6 +129,8 @@ class LeadAdministrationService implements LeadAdministration {
                 .update();
         if (updated != 1) throw new IllegalStateException("A lead locked for reassignment is there");
         if (lead.conversationId() != null) conversations.reassign(lead.conversationId(), membershipId);
+        // The previous assignee's open tasks follow the lead (step 3.9b); an admin's stay theirs.
+        int tasksMoved = lead.assignee() == null ? 0 : tasks.moveOpen(leadId, lead.assignee(), membershipId);
 
         ObjectNode data = json.createObjectNode();
         if (lead.assignee() == null) {
@@ -144,11 +149,12 @@ class LeadAdministrationService implements LeadAdministration {
                 .param(json.writeValueAsString(data))
                 .update();
         log.info(
-                "lead.reassigned lead_id={} from={} to={} reason={} actor_membership_id={}",
+                "lead.reassigned lead_id={} from={} to={} reason={} tasks_moved={} actor_membership_id={}",
                 leadId,
                 lead.assignee(),
                 membershipId,
                 reason.code(),
+                tasksMoved,
                 me);
         return true;
     }
@@ -162,7 +168,8 @@ class LeadAdministrationService implements LeadAdministration {
         LeadRef lead = lockLead(tenant, leadId, find(tenant, leadId, "delete"), "delete");
         int updated = jdbc.sql(DELETE).param(tenant).param(leadId).update();
         if (updated != 1) throw new IllegalStateException("A lead locked for deletion is there");
-        // Timers before actions, in the lock order (section 6).
+        // Tasks, then timers, then actions, in the lock order (section 6). A deletion's tasks get no timeline row.
+        int tasksCancelled = tasks.cancelOpenOf(leadId, LEAD_DELETED_REASON).size();
         int timersCancelled = timers.cancelForLead(leadId, LEAD_DELETED_REASON);
         int actionsCancelled = actions.cancelForDeletedLead(leadId);
         if (ConfigFormatV1.NEEDS_HUMAN.equals(lead.stage()) && lead.conversationId() != null) {
@@ -170,9 +177,11 @@ class LeadAdministrationService implements LeadAdministration {
         }
         audit.recordChange(LEAD_DELETED, "leads", leadId, "active", "deleted", reason.code());
         log.info(
-                "lead.deleted lead_id={} reason={} timers_cancelled={} actions_cancelled={} actor_membership_id={}",
+                "lead.deleted lead_id={} reason={} tasks_cancelled={} timers_cancelled={} actions_cancelled={}"
+                        + " actor_membership_id={}",
                 leadId,
                 reason.code(),
+                tasksCancelled,
                 timersCancelled,
                 actionsCancelled,
                 me);

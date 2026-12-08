@@ -527,6 +527,11 @@ class WhatsAppSyncTests {
             }
 
             @Override
+            public java.util.Optional<com.northstar.tenancy.Role> lockActiveMemberRole(UUID membershipId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
             public List<UUID> tenantsWithDueActions() {
                 throw new UnsupportedOperationException();
             }

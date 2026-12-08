@@ -45,16 +45,20 @@ class EndpointIsolationTests {
     private static final Map<String, String> TABLE_FOR_VARIABLE = Map.of("itemId", "northstar.events");
 
     /** A valid body per request body type, so validation passes and the lookup is what is tested. */
-    private static final Map<String, String> SAMPLE_BODIES = Map.of(
-            "ChangeRoleRequest", "{\"role\": \"staff\"}",
-            "StaffReplyRequest", "{\"type\": \"text\", \"text\": \"Hello\"}",
-            "PublishWorkflowRequest", "{\"draftHash\": \"" + "0".repeat(64) + "\"}",
-            "MoveStageRequest", "{\"to\": \"qualifying\", \"expectedVersion\": 0, \"reason\": \"client_request\"}",
-            "RejectRequest", "{\"reason\": \"other\"}",
-            "EditRequest", "{\"text\": \"Test edited text\"}",
-            "SkipRequest", "{\"reason\": \"other\"}",
-            "ReassignRequest", "{\"membershipId\": \"" + UUID.randomUUID() + "\", \"reason\": \"workload\"}",
-            "DeleteLeadRequest", "{\"reason\": \"other\"}");
+    private static final Map<String, String> SAMPLE_BODIES = Map.ofEntries(
+            Map.entry("ChangeRoleRequest", "{\"role\": \"staff\"}"),
+            Map.entry("StaffReplyRequest", "{\"type\": \"text\", \"text\": \"Hello\"}"),
+            Map.entry("PublishWorkflowRequest", "{\"draftHash\": \"" + "0".repeat(64) + "\"}"),
+            Map.entry(
+                    "MoveStageRequest",
+                    "{\"to\": \"qualifying\", \"expectedVersion\": 0, \"reason\": \"client_request\"}"),
+            Map.entry("RejectRequest", "{\"reason\": \"other\"}"),
+            Map.entry("EditRequest", "{\"text\": \"Test edited text\"}"),
+            Map.entry("SkipRequest", "{\"reason\": \"other\"}"),
+            Map.entry("ReassignRequest", "{\"membershipId\": \"" + UUID.randomUUID() + "\", \"reason\": \"workload\"}"),
+            Map.entry("DeleteLeadRequest", "{\"reason\": \"other\"}"),
+            Map.entry("CreateNoteRequest", "{\"kind\": \"note\", \"body\": \"Test note\"}"),
+            Map.entry("CreateTaskRequest", "{\"title\": \"Test task\"}"));
 
     /**
      * A value for each path variable that is not an ID (step 3.1b: a workflow's version number; step 3.8a: an item's

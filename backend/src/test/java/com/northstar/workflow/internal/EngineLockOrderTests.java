@@ -20,6 +20,7 @@ import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.DeleteReason;
 import com.northstar.workflow.HeldAutomation;
 import com.northstar.workflow.LeadAdministration;
+import com.northstar.workflow.LeadTasks;
 import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.NewAction;
 import com.northstar.workflow.OutboundCancellation;
@@ -62,8 +63,10 @@ import org.springframework.web.context.request.RequestContextHolder;
  * a take over, an opt-out and a claim of the held send. Since step 3.9a also an admin's reassignment of the lead (the new
  * assignee's membership shared, the contact shared, the conversation, the lead) and an admin's deletion of it (the
  * contact shared, the conversation, the lead, its timers, its actions and their messages), against the engine, a take
- * over, an opt-out and, for the deletion, a decision on the lead's draft. Each path takes its locks in the same
- * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
+ * over, an opt-out and, for the deletion, a decision on the lead's draft. Since step 3.9b also a member's task change
+ * (the lead, then an owner's membership shared, then the task), against a reassignment that moves the lead's open
+ * tasks, a deletion and the engine's move to Lost that both cancel them, a take over and an opt-out. Each path takes
+ * its locks in the same order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
 @Import({TestcontainersConfiguration.class, FakeStepExecutors.class})
@@ -82,6 +85,7 @@ class EngineLockOrderTests {
     private final ConversationControl control;
     private final OutboundCancellation cancellation;
     private final LeadAdministration leads;
+    private final LeadTasks tasks;
     private final TransactionTemplate transactions;
     private final JdbcClient appJdbc;
     private final PostgresAdmin postgres;
@@ -101,6 +105,7 @@ class EngineLockOrderTests {
             @Autowired ConversationControl control,
             @Autowired OutboundCancellation cancellation,
             @Autowired LeadAdministration leads,
+            @Autowired LeadTasks tasks,
             @Autowired PlatformTransactionManager transactionManager,
             @Autowired JdbcClient appJdbc,
             @Autowired PostgresAdmin postgres) {
@@ -115,6 +120,7 @@ class EngineLockOrderTests {
         this.control = control;
         this.cancellation = cancellation;
         this.leads = leads;
+        this.tasks = tasks;
         this.transactions = new TransactionTemplate(transactionManager);
         this.appJdbc = appJdbc;
         this.postgres = postgres;
@@ -692,6 +698,104 @@ class EngineLockOrderTests {
         }
     }
 
+    @Test
+    void aTaskChangeAReassignmentADeletionTheEngineATakeOverAndAnOptOutOnOneLeadNeverDeadlock() throws Exception {
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, TASK_CONFIG).versionId();
+            UUID assignee = data.membership(tenant, data.user(), "staff", "active");
+            UUID next = data.membership(tenant, data.user(), "staff", "active");
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, assignee);
+            UUID lead = admin.sql("""
+                            insert into northstar.leads
+                              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin,
+                               stage_entry_id, assigned_membership_id)
+                            values (:t, :c, :v, :version, 'work', 'direct', gen_random_uuid(), :a) returning id""")
+                    .param("t", tenant)
+                    .param("c", contact)
+                    .param("v", conversation)
+                    .param("version", version)
+                    .param("a", assignee)
+                    .query(UUID.class)
+                    .single();
+            Stopped stopped = new Stopped(tenant, owner.userId(), contact, conversation, lead, null, null);
+            TenantContext asOwner = stopped.asOwner();
+            UUID owners = TenantScope.call(
+                    asOwner,
+                    () -> transactions.execute(status -> tasks.open(lead, "Approve", null, null, UUID.randomUUID())
+                            .id()));
+            TenantScope.call(
+                    asOwner,
+                    () -> transactions.execute(status -> tasks.open(lead, "Call", null, assignee, UUID.randomUUID())));
+            UUID message = message(tenant, lead, "1 second");
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = new java.util.ArrayList<>(racing(start, stopped, message, () -> {
+                try {
+                    // The lead, then the task: section 6's order.
+                    TenantScope.call(asOwner, () -> transactions.execute(status -> tasks.complete(owners)));
+                } catch (ApiException refused) {
+                    // The deletion or the move to Lost cancelled it first: no deadlock.
+                    assertThat(refused.code()).isIn("not_found", "task_closed");
+                }
+            }));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                try {
+                    // The lead, then the owner's membership (shared), then the new task.
+                    TenantScope.call(
+                            asOwner,
+                            () -> transactions.execute(
+                                    status -> tasks.open(lead, "Visit", null, assignee, UUID.randomUUID())));
+                } catch (ApiException refused) {
+                    assertThat(refused.code()).isIn("not_found", "lead_closed", "owner_cannot_see_lead");
+                }
+                return null;
+            }));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                try {
+                    // The membership (shared), the contact (shared), the conversation, the lead, its open tasks.
+                    TenantScope.call(
+                            asOwner,
+                            () -> transactions.execute(
+                                    status -> leads.reassign(lead, next, ReassignReason.WORKLOAD, UUID.randomUUID())));
+                } catch (ApiException refused) {
+                    assertThat(refused.code()).isIn("not_found", "lead_closed");
+                }
+                return null;
+            }));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                // The contact (shared), the conversation, the lead, its open tasks, then its timers and actions.
+                TenantScope.call(
+                        asOwner,
+                        () -> transactions.execute(status -> {
+                            leads.delete(lead, DeleteReason.TEST_OR_SPAM);
+                            return null;
+                        }));
+                return null;
+            }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            assertThat(admin.sql("""
+                                    select status || '|' || coalesce(cancel_reason, '') from northstar.tasks
+                                    where lead_id = :lead and status <> 'done'""").param("lead", lead).query(String.class).list())
+                    .as("round %d: no task left open on a deleted lead", round)
+                    .allMatch(task -> task.equals("cancelled|lead_deleted") || task.equals("cancelled|lead_closed"));
+        }
+    }
+
     /** A lead in Work, whose close step's send was queued in this mode: the business, its lead, the send. */
     private record Stopped(
             UUID tenant, UUID ownerUser, UUID contact, UUID conversation, UUID lead, UUID entry, UUID action) {
@@ -797,6 +901,16 @@ class EngineLockOrderTests {
                {"key": "work", "name": "Work", "exits": [{"to": "completed", "on": "message.received"}],
                 "steps": [{"type": "close", "params": {"message": {"text": "Test text"}}}]},
                {"key": "completed"},
+               {"key": "needs_human"}
+             ]}""";
+
+    /** A message moves the lead from Work to Lost, which cancels its open tasks (step 3.9b). */
+    static final String TASK_CONFIG = """
+            {"schema_version": 2, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New"},
+               {"key": "work", "name": "Work", "exits": [{"to": "lost", "on": "message.received"}]},
+               {"key": "lost"},
                {"key": "needs_human"}
              ]}""";
 

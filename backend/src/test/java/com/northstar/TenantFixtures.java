@@ -177,6 +177,38 @@ final class TenantFixtures {
                                                     side.tenantId(),
                                                     seed.data().workflowVersion(side.tenantId()),
                                                     side.staffMembership())))),
+            // Step 3.9b: the staff member's note on their own lead, which is how staff see one.
+            Map.entry(
+                    "northstar.notes",
+                    (side, seed) -> seed.returningId(
+                            """
+                    insert into northstar.notes (tenant_id, lead_id, kind, body, author_membership_id)
+                    values (:t, :lead, 'note', 'Fixture note', :m) returning id""",
+                            Map.of(
+                                    "t", side.tenantId(),
+                                    "m", side.staffMembership(),
+                                    "lead",
+                                            seed.data()
+                                                    .lead(
+                                                            side.tenantId(),
+                                                            seed.data().workflowVersion(side.tenantId()),
+                                                            side.staffMembership())))),
+            // Step 3.9b: the staff member's task on their own lead, which is how staff see one.
+            Map.entry(
+                    "northstar.tasks",
+                    (side, seed) -> seed.returningId(
+                            """
+                    insert into northstar.tasks (tenant_id, lead_id, title, owner_membership_id, created_by_membership_id)
+                    values (:t, :lead, 'Fixture task', :m, :m) returning id""",
+                            Map.of(
+                                    "t", side.tenantId(),
+                                    "m", side.staffMembership(),
+                                    "lead",
+                                            seed.data()
+                                                    .lead(
+                                                            side.tenantId(),
+                                                            seed.data().workflowVersion(side.tenantId()),
+                                                            side.staffMembership())))),
             // Step 3.8a: the staff member's acknowledgement of an item of their own lead, which is how staff see one.
             Map.entry(
                     "northstar.attention_acknowledgements",

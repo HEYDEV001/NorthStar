@@ -27,7 +27,8 @@ import tools.jackson.databind.json.JsonMapper;
  * An admin's reassignment (P5) and soft deletion (P6) of a lead, and the lead's open timers on its page (step 3.9a,
  * workflow-spec.md sections 3 and 8), through the real login path against Postgres with RLS on: what each changes and
  * cancels, every refusal with its code and in order, the Idempotency-Key (P21), and who may do it to which lead (P9,
- * P11).
+ * P11). Since step 3.9b, the lead's open tasks: the previous assignee's move with a reassignment, and every one is
+ * cancelled with a deletion.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -192,6 +193,32 @@ class LeadAdministrationApiTests {
     }
 
     @Test
+    void P5_aReassignmentMovesThePreviousAssigneesOpenTasksAndNoOthers() {
+        Team team = team();
+        Lead lead = lead(team, team.staff(), "work");
+        UUID staffs = task(team.staffUser(), lead.id(), null);
+        UUID admins = task(team.adminUser(), lead.id(), null);
+        UUID done = task(team.staffUser(), lead.id(), null);
+        assertThat(post(team.staffUser(), "/api/v1/tasks/" + done + "/complete", "{}", key()))
+                .hasStatus(200);
+        long rows = rowCount(lead.id(), "task");
+
+        json(reassign(team.adminUser(), lead.id(), team.colleague(), "member_left", key()), 200);
+
+        assertThat(taskState(staffs)).isEqualTo("open|" + team.colleague());
+        assertThat(taskState(admins)).as("an admin's task stays theirs").isEqualTo("open|" + team.adminMembership());
+        assertThat(taskState(done)).as("a closed task keeps its owner").isEqualTo("done|" + team.staff());
+        assertThat(rowCount(lead.id(), "task"))
+                .as("no task row: the reassigned row says it")
+                .isEqualTo(rows);
+        assertThat(json(post(team.colleagueUser(), "/api/v1/tasks/" + staffs + "/complete", "{}", key()), 200)
+                        .get("status")
+                        .stringValue())
+                .as("the new assignee owns it now")
+                .isEqualTo("done");
+    }
+
+    @Test
     void reassignRefusalsAnswerWithTheirCodeInOrderAndKeepNoKey() {
         Team team = team();
         Lead lead = lead(team, team.staff(), "work");
@@ -328,6 +355,28 @@ class LeadAdministrationApiTests {
         assertThat(next.get("contact").get("id").stringValue())
                 .isEqualTo(lead.contact().toString());
         assertThat(next.get("id").stringValue()).isNotEqualTo(lead.id().toString());
+    }
+
+    @Test
+    void P6_deletingALeadCancelsItsOpenTasksWithNoTimelineRow() {
+        Team team = team();
+        Lead lead = lead(team, team.staff(), "work");
+        UUID open = task(team.staffUser(), lead.id(), null);
+        UUID admins = task(team.adminUser(), lead.id(), null);
+        UUID done = task(team.staffUser(), lead.id(), null);
+        assertThat(post(team.staffUser(), "/api/v1/tasks/" + done + "/complete", "{}", key()))
+                .hasStatus(200);
+        long rows = rowCount(lead.id(), null);
+
+        assertThat(delete(team.adminUser(), lead.id(), "duplicate_lead", key())).hasStatus(204);
+
+        assertThat(taskState(open)).isEqualTo("cancelled|" + team.staff() + "|lead_deleted");
+        assertThat(taskState(admins)).isEqualTo("cancelled|" + team.adminMembership() + "|lead_deleted");
+        assertThat(taskState(done)).isEqualTo("done|" + team.staff());
+        assertThat(rowCount(lead.id(), null)).as("no timeline row").isEqualTo(rows);
+        assertThat(post(team.adminUser(), "/api/v1/tasks/" + admins + "/complete", "{}", key()))
+                .as("gone with its lead")
+                .hasStatus(404);
     }
 
     @Test
@@ -545,6 +594,23 @@ class LeadAdministrationApiTests {
                 .param("minutes", minutes)
                 .query(UUID.class)
                 .single();
+    }
+
+    /** An open task on the lead, opened through the API by this member (owner null: themselves). */
+    private UUID task(UUID user, UUID lead, UUID owner) {
+        String body = owner == null
+                ? "{\"title\": \"Call back\"}"
+                : "{\"title\": \"Call back\", \"ownerMembershipId\": \"" + owner + "\"}";
+        return UUID.fromString(json(post(user, "/api/v1/leads/" + lead + "/tasks", body, key()), 201)
+                .get("id")
+                .stringValue());
+    }
+
+    /** status|owner, then |cancel reason when it has one, for a task. */
+    private String taskState(UUID task) {
+        return admin.sql("""
+                        select status || '|' || owner_membership_id || coalesce('|' || cancel_reason, '')
+                        from northstar.tasks where id = :id""").param("id", task).query(String.class).single();
     }
 
     /** status|reason, for a timer. */
