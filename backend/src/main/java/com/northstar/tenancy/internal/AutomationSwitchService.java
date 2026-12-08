@@ -18,7 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * {@link AutomationSwitch} (step 3.8c). Native SQL on the business's own row, with the tenant bound from the scope (RLS
- * shows each tenant only its own row, and lets only an admin update it). MANDATORY: it runs inside the caller's
+ * shows each tenant only its own row, and lets only an admin update it), read with the platform's one row (step 3.8d,
+ * readable by every app_user caller, written by no app role). MANDATORY: it runs inside the caller's
  * transaction, so a resume's release commits with the switch. A pause or resume locks the row first, so two at once
  * are one after the other and the second finds what the first left. Logs carry IDs and codes only.
  */
@@ -28,10 +29,13 @@ class AutomationSwitchService implements AutomationSwitch {
 
     private static final Logger log = LoggerFactory.getLogger(AutomationSwitchService.class);
 
+    // The platform's switch is read in a sub-select, so the lock below takes the business's row only.
     private static final String READ = """
-            select automation_paused_at, automation_paused_by_membership_id from northstar.tenants where id = ?""";
+            select t.automation_paused_at, t.automation_paused_by_membership_id,
+                   exists (select from northstar.platform_automation p where p.paused_at is not null) as platform_paused
+            from northstar.tenants t where t.id = ?""";
 
-    private static final String LOCK = READ + " for update";
+    private static final String LOCK = READ + " for update of t";
 
     private static final String PAUSE = """
             update northstar.tenants set automation_paused_at = now(), automation_paused_by_membership_id = ?
@@ -53,7 +57,7 @@ class AutomationSwitchService implements AutomationSwitch {
 
     @Override
     public boolean held() {
-        return read(READ, tenant()).paused();
+        return read(READ, tenant()).held();
     }
 
     @Override
@@ -98,7 +102,10 @@ class AutomationSwitchService implements AutomationSwitch {
                 .query((row, n) -> {
                     OffsetDateTime at = row.getObject("automation_paused_at", OffsetDateTime.class);
                     UUID by = row.getObject("automation_paused_by_membership_id", UUID.class);
-                    return at == null ? new State(false, null, null) : new State(true, at.toInstant(), by);
+                    boolean platform = row.getBoolean("platform_paused");
+                    return at == null
+                            ? new State(false, null, null, platform)
+                            : new State(true, at.toInstant(), by, platform);
                 })
                 .optional()
                 .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));

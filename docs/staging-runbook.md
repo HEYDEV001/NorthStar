@@ -327,6 +327,96 @@ settings and Verify and save. Clear the clipboard.
 **`postgres` password.** Supabase → Project Settings → Database → Reset database password, generated as above. Nothing
 in DigitalOcean or GitHub uses it.
 
+## Pausing all automation (emergency)
+
+The platform-wide kill switch (step 3.8d, `workflow-spec.md` section 13). While it is paused, no business's automated
+message reaches a client: sends the system or the AI wrote are held when the worker picks them up, and follow-up and
+review-request timers are held when they fall due. Everything else goes on: inbound messages, the engine's stage moves,
+staff replies, invite emails and approval reminders. Nothing is cancelled, and resuming lets everything held go, each
+once. Until step 8.3 builds the operator screen, this psql procedure is the only way to flip it; it is the same on
+production.
+
+**Who may run it.** Only a Northstar operator who holds the environment's `postgres` password (Secrets): the people
+who run `db/bootstrap`. Pause at once, without waiting for anyone, when automated messages must stop for every business
+(for example a bug sending wrong or repeated messages, or Meta warning about the number's quality); tell the team after.
+Resume only once the cause is fixed. Never use it for one business: that is the business admin's own switch
+(`POST /api/v1/business/automation/pause`). Every change records who ran it and why, so type your own name and a reason
+with no client data in it (no names, numbers or message text).
+
+**Once per environment, before the first use** (and after any `roles.sql` change): run `roles.sql` and `verify.sql`
+again (`db/bootstrap/README.md`, Commands (hosted)). Since step 3.8d `roles.sql` grants `app_admin` to `postgres`, which
+the commands below need, and `verify.sql` check 28 says so.
+
+**Open a session as `postgres`** through the session pooler, from any directory (psql asks for the password; type it at
+the prompt):
+
+```
+docker run --rm -it postgres:17-alpine \
+  psql "host=<session-pooler-host> port=5432 dbname=postgres user=postgres.<project-ref> sslmode=require" \
+  -v ON_ERROR_STOP=1
+```
+
+**Pause:**
+
+```
+set role app_admin;
+select * from northstar.set_platform_automation(true, '<your name>', '<why>');
+```
+
+**Resume:**
+
+```
+set role app_admin;
+select * from northstar.set_platform_automation(false, '<your name>', '<why it is safe again>');
+```
+
+psql commits each statement as it runs; do not type `begin`. The answer has one row: `platform_paused` (`t` paused,
+`f` running), `platform_paused_at`, and `changed`. `changed` is `f` when the switch was already as asked (someone else
+flipped it first): nothing was changed or recorded. `permission denied for function set_platform_automation` means
+`roles.sql` has not been run since step 3.8d (above); `ERROR` with SQL state 22023 means the name or the reason was blank
+or too long (100 and 500 characters).
+
+**Check that it took effect,** in the same session (still `app_admin`, which reads every business but never message
+text):
+
+1. The switch and its history:
+
+   ```
+   select paused_at from northstar.platform_automation;
+   select changed_at, from_state, to_state, operator, reason, database_login
+   from northstar.platform_automation_changes order by changed_at desc limit 3;
+   ```
+
+   After a pause, `paused_at` is set and the newest change is `running` → `paused` with your name; after a resume,
+   `paused_at` is empty and the newest change is `paused` → `running`.
+2. **While paused,** no automated message has gone out since the pause (a send already being made at that moment is
+   not recalled, so one or two in its first seconds are possible), and held sends build up as they fall due:
+
+   ```
+   select count(*) from northstar.messages m, northstar.platform_automation p
+   where m.direction = 'out' and m.sender_type in ('system', 'ai') and m.sent_at > p.paused_at + interval '30 seconds';
+   select count(*) from northstar.actions where status = 'paused' and last_error_code = 'automation_held';
+   ```
+
+   The first must be 0. In the worker's runtime logs (App → Runtime Logs → `worker`), `action.held` and `timer.held`
+   lines appear as sends and timers fall due.
+3. **After a resume,** within two minutes nothing is held any more in a business that is not paused by its own admin:
+
+   ```
+   select count(*) from northstar.actions a join northstar.tenants t on t.id = a.tenant_id
+   where a.status = 'paused' and a.last_error_code = 'automation_held' and t.automation_paused_at is null;
+   select count(*) from northstar.timers r join northstar.tenants t on t.id = r.tenant_id
+   where r.status = 'scheduled' and r.held_since is not null and r.fire_at < now() - interval '3 minutes'
+     and t.automation_paused_at is null;
+   ```
+
+   Both must be 0 (a released timer in the business's quiet hours is moved to their end, so it is no longer past its
+   time). The worker logs `automation.released ... at=sweep` for each business it released. If either count stays above
+   0 for more than five minutes, check that the worker is running: its timer sweep logs a `timer.swept` line every
+   minute.
+
+End the session with `\q`.
+
 ## Later
 
 - **Frontend phase:** `NORTHSTAR_APP_URL` becomes the staging frontend's address; Supabase Auth's Site URL and Redirect

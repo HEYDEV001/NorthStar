@@ -3,6 +3,7 @@ package com.northstar.crm.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.northstar.PlatformSwitch;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestTokens;
@@ -11,6 +12,7 @@ import com.northstar.api.LogContext;
 import com.northstar.tenancy.MissingTenantContextException;
 import java.util.List;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,7 +29,8 @@ import tools.jackson.databind.json.JsonMapper;
  * The business's automation switch through the API (step 3.8c, workflow-spec.md section 13) and the real login path,
  * against Postgres with RLS on: what each endpoint answers and records; staff see it and get 403 {@code admin_only}
  * for a change, with nothing changed; the Idempotency-Key (P21: required, and a repeat changes nothing again); a resume
- * releasing the business's held actions in its own transaction; one business's switch never touching another's (P9);
+ * releasing the business's held actions in its own transaction, and nothing while the platform's switch is paused
+ * (step 3.8d), which both roles see as {@code platformPaused}; one business's switch never touching another's (P9);
  * and no tenant context (P10). What is held, and the sends, are {@code BusinessKillSwitchTests}' and
  * {@code HeldTimersTests}'.
  */
@@ -42,6 +45,7 @@ class BusinessAutomationApiTests {
     private final MockMvcTester mvc;
     private final TestTokens tokens;
     private final BusinessAutomation automation;
+    private final PostgresAdmin postgres;
     private final TestData data;
     private final JdbcClient admin;
 
@@ -53,8 +57,14 @@ class BusinessAutomationApiTests {
         this.mvc = mvc;
         this.tokens = tokens;
         this.automation = automation;
+        this.postgres = postgres;
         this.data = new TestData(postgres);
         this.admin = postgres.jdbc();
+    }
+
+    @AfterEach
+    void platformRuns() {
+        PlatformSwitch.reset(postgres);
     }
 
     @Test
@@ -66,6 +76,7 @@ class BusinessAutomationApiTests {
         assertThat(running.get("paused").booleanValue()).isFalse();
         assertThat(running.get("pausedAt").isNull()).isTrue();
         assertThat(running.get("pausedBy").isNull()).isTrue();
+        assertThat(running.get("platformPaused").booleanValue()).isFalse();
 
         JsonNode paused = json(post(team.ownerUser(), "pause", key()), 200);
         assertThat(paused.get("paused").booleanValue()).isTrue();
@@ -87,6 +98,34 @@ class BusinessAutomationApiTests {
                 .containsExactly(
                         "business.automation_paused|running|paused|" + team.ownerUser() + "|" + team.tenant(),
                         "business.automation_resumed|paused|running|" + team.ownerUser() + "|" + team.tenant());
+    }
+
+    @Test
+    void bothRolesSeeThePlatformsPauseAndAnAdminsResumeThenReleasesNothing() {
+        Team team = team();
+        UUID heldAction = heldAction(team.tenant());
+        PlatformSwitch.set(postgres, true);
+
+        JsonNode seenByStaff = json(get(team.staffUser()), 200);
+        assertThat(seenByStaff.get("paused").booleanValue())
+                .as("the business's own switch")
+                .isFalse();
+        assertThat(seenByStaff.get("platformPaused").booleanValue()).isTrue();
+        assertThat(seenByStaff.get("heldSends").intValue()).isOne();
+
+        json(post(team.ownerUser(), "pause", key()), 200);
+        JsonNode resumed = json(post(team.ownerUser(), "resume", key()), 200);
+
+        assertThat(resumed.get("paused").booleanValue()).isFalse();
+        assertThat(resumed.get("platformPaused").booleanValue()).isTrue();
+        assertThat(resumed.get("heldSends").intValue())
+                .as("held by the platform: the resume released nothing")
+                .isOne();
+        assertThat(actionStatus(heldAction)).isEqualTo("paused");
+
+        PlatformSwitch.set(postgres, false);
+        assertThat(json(get(team.ownerUser()), 200).get("platformPaused").booleanValue())
+                .isFalse();
     }
 
     @Test

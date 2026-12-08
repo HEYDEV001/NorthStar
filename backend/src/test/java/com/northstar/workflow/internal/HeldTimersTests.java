@@ -2,6 +2,7 @@ package com.northstar.workflow.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.northstar.PlatformSwitch;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
@@ -24,6 +25,7 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -39,7 +41,8 @@ import org.springframework.web.context.request.RequestContextHolder;
  * through the engine, against Postgres with RLS on: a follow-up that falls due while paused is held (left scheduled,
  * with the time it was due) while an approval reminder still fires; the timer sweep leaves it alone until a resume
  * queues it; fired after the resume, it carries the time held forward to the next attempt and the final firing, adding
- * up across attempts; without a pause nothing is carried. Times are real, with the business's quiet hours set away
+ * up across attempts; without a pause nothing is carried; a follow-up held by the platform's switch (step 3.8d) is
+ * fired by the timer sweep once the platform resumes, as nothing queues it. Times are real, with the business's quiet hours set away
  * from now so they never move a firing here. Texts are neutral test values.
  */
 @SpringBootTest
@@ -67,6 +70,7 @@ class HeldTimersTests {
     private final HeldAutomation held;
     private final ClientMessages clients;
     private final TransactionTemplate transactions;
+    private final PostgresAdmin postgres;
     private final TestData data;
     private final JdbcClient admin;
 
@@ -86,6 +90,7 @@ class HeldTimersTests {
         this.held = held;
         this.clients = clients;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.postgres = postgres;
         this.data = new TestData(postgres);
         this.admin = postgres.jdbc();
     }
@@ -94,6 +99,11 @@ class HeldTimersTests {
     @BeforeEach
     void runLikeAWorkerThread() {
         RequestContextHolder.resetRequestAttributes();
+    }
+
+    @AfterEach
+    void platformRuns() {
+        PlatformSwitch.reset(postgres);
     }
 
     @Test
@@ -138,6 +148,37 @@ class HeldTimersTests {
         assertThat(fireJobs(first)).as("queued by the resume").isEqualTo(before + 1);
         fireAndProcess(shop, first);
         assertThat(status(first)).isEqualTo("done|");
+    }
+
+    @Test
+    void aFollowUpHeldByThePlatformIsFiredByTheTimerSweepOnceThePlatformResumes() {
+        Shop shop = shop();
+        Lead lead = lead(shop);
+        UUID first = startFollowUp(shop, lead);
+        PlatformSwitch.set(postgres, true);
+
+        fire(shop, first);
+        assertThat(timer(first))
+                .as("held as the business's own switch holds it")
+                .isEqualTo("scheduled|held");
+        long before = fireJobs(first);
+        tenantSweeper.run(new SweepTenantTimers(shop.tenant()));
+        assertThat(fireJobs(first))
+                .as("swept while the platform is paused: left alone")
+                .isEqualTo(before);
+
+        PlatformSwitch.set(postgres, false);
+        tenantSweeper.run(new SweepTenantTimers(shop.tenant()));
+
+        assertThat(fireJobs(first))
+                .as("queued by the sweep, as nothing else queues it")
+                .isEqualTo(before + 1);
+        fireAndProcess(shop, first);
+        assertThat(status(first)).isEqualTo("done|");
+        UUID second = openTimer(lead);
+        assertThat(dueAfterStart(second))
+                .as("the time held carried forward, as for the business's own pause")
+                .isGreaterThan(Duration.ofHours(24));
     }
 
     @Test

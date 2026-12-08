@@ -73,8 +73,10 @@ class HeldAutomationService implements HeldAutomation {
 
     /**
      * The action sweep's backstop (step 3.8c): releases the held actions of a running business, the ones a resume found
-     * locked or a claim held just after it; nothing while the business is paused. The timer sweep needs none: once the
-     * business runs, it fires a held timer whose job is past its time like any other. The system actor. Returns how many.
+     * locked or a claim held just after it; nothing while the business or the platform is paused. It is also how the
+     * platform's resume (step 3.8d), which queues nothing, releases each business's held actions. The timer sweep needs
+     * none: once the business runs, it fires a held timer whose job is past its time like any other. The system actor.
+     * Returns how many.
      */
     int releaseHeldActions() {
         TenantContext context = TenantScope.require();

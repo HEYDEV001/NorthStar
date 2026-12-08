@@ -23,7 +23,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * one transaction: the key claimed (the record is the business), the switch set, and on a resume what was held released
  * ({@link HeldAutomation#release}), so the release commits with the switch or not at all. A repeat of the same request
  * changes nothing again and answers with the switch as it is then. Neither request has a body, so its hash is its
- * operation alone and a key is never reused with another request; the claim's {@code Reused} answer stays a 422.
+ * operation alone and a key is never reused with another request; the claim's {@code Reused} answer stays a 422. The
+ * answer also says whether the platform's switch is paused (step 3.8d), which holds the business whatever its own says
+ * and which no endpoint here changes.
  *
  * <p>Logs carry IDs and codes only, never the key.
  */
@@ -32,8 +34,11 @@ class BusinessAutomation {
 
     private static final Logger log = LoggerFactory.getLogger(BusinessAutomation.class);
 
-    /** The switch as the API answers it: paused or running, since when and by whom, and how many sends are held. */
-    record AutomationResponse(boolean paused, Instant pausedAt, UUID pausedBy, int heldSends) {}
+    /**
+     * The switch as the API answers it: the business's own, paused or running, since when and by whom; whether the
+     * platform's is paused; and how many sends are held, by either.
+     */
+    record AutomationResponse(boolean paused, Instant pausedAt, UUID pausedBy, boolean platformPaused, int heldSends) {}
 
     private final AutomationSwitch automation;
     private final HeldAutomation held;
@@ -94,7 +99,12 @@ class BusinessAutomation {
 
     private AutomationResponse view() {
         AutomationSwitch.State state = automation.state();
-        return new AutomationResponse(state.paused(), state.pausedAt(), state.pausedByMembershipId(), held.heldSends());
+        return new AutomationResponse(
+                state.paused(),
+                state.pausedAt(),
+                state.pausedByMembershipId(),
+                state.platformPaused(),
+                held.heldSends());
     }
 
     private static UUID admin() {

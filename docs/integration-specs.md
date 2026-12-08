@@ -729,8 +729,8 @@ Staging and production never share credentials, and staging uses only provider t
 - [ ] **Before any live tenant traffic:** a send resumed after a long pause must not fail on its first retryable error.
   The retry window (`workflow-spec.md` section 10, 81.5 minutes for a WhatsApp send) counts from when the action first
   became runnable (created, or approved), so a send that waited longer than that, paused for auth (step 2.6a), for a
-  paused template (step 2.8c) or held by the business's kill switch (step 3.8c, `workflow-spec.md` section 13; and the
-  platform's from step 3.8d), fails for good at its first retryable error after it resumes. Fix before launch, which
+  paused template (step 2.8c) or held by the business's kill switch (step 3.8c, `workflow-spec.md` section 13) or the
+  platform's (step 3.8d), fails for good at its first retryable error after it resumes. Fix before launch, which
   needs a column for when the action last became runnable and a section 10 change (noted 22 Nov 2026).
 - [ ] **Before any live tenant traffic:** tell staff when a lead enters Needs Human. From step 3.5a a lead entering
   Needs Human pauses automation for its conversation and sets the inbox flag (`conversations.needs_human`), but nobody

@@ -31,16 +31,22 @@ record RlsReleaseGate(
             // Platform-wide tables with no tenant_id, each with its exact RLS policies (see policy(...) for the
             // format). An empty set means no policies: the app roles have no access. plans joins when created.
             // JobRunr's tables have no RLS; only jobrunr_user may use them (see isolatedSchemas below). Unrouted
-            // webhooks have no tenant; only app_admin may read them (see adminReadSchemas below).
-            Map.of(
-                    "northstar.flyway_schema_history", Set.of(),
-                    "ingest.unrouted_webhooks", Set.of(),
-                    "jobrunr.jobrunr_migrations", Set.of(),
-                    "jobrunr.jobrunr_jobs", Set.of(),
-                    "jobrunr.jobrunr_recurring_jobs", Set.of(),
-                    "jobrunr.jobrunr_backgroundjobservers", Set.of(),
-                    "jobrunr.jobrunr_metadata", Set.of(),
-                    "northstar.tenants",
+            // webhooks have no tenant; only app_admin may read them (see adminReadSchemas below). The platform's
+            // automation switch (step 3.8d): every app_user caller reads its one row; its history has no policy.
+            Map.ofEntries(
+                    Map.entry("northstar.flyway_schema_history", Set.of()),
+                    Map.entry("ingest.unrouted_webhooks", Set.of()),
+                    Map.entry("jobrunr.jobrunr_migrations", Set.of()),
+                    Map.entry("jobrunr.jobrunr_jobs", Set.of()),
+                    Map.entry("jobrunr.jobrunr_recurring_jobs", Set.of()),
+                    Map.entry("jobrunr.jobrunr_backgroundjobservers", Set.of()),
+                    Map.entry("jobrunr.jobrunr_metadata", Set.of()),
+                    Map.entry(
+                            "northstar.platform_automation",
+                            Set.of(policy("platform_automation_read", "SELECT", "true", null))),
+                    Map.entry("northstar.platform_automation_changes", Set.of()),
+                    Map.entry(
+                            "northstar.tenants",
                             Set.of(
                                     policy(
                                             "tenant_select",
@@ -58,8 +64,9 @@ record RlsReleaseGate(
                                             "((id = (current_setting('app.tenant_id'::text, true))::uuid)"
                                                     + " AND (current_setting('app.role'::text, true) = 'admin'::text))",
                                             "((id = (current_setting('app.tenant_id'::text, true))::uuid)"
-                                                    + " AND (current_setting('app.role'::text, true) = 'admin'::text))")),
-                    "northstar.user_profiles",
+                                                    + " AND (current_setting('app.role'::text, true) = 'admin'::text))"))),
+                    Map.entry(
+                            "northstar.user_profiles",
                             Set.of(
                                     policy(
                                             "profile_select",
@@ -78,7 +85,7 @@ record RlsReleaseGate(
                                             "profile_update",
                                             "UPDATE",
                                             "(id = (current_setting('app.user_id'::text, true))::uuid)",
-                                            "(id = (current_setting('app.user_id'::text, true))::uuid)"))),
+                                            "(id = (current_setting('app.user_id'::text, true))::uuid)")))),
             // Policies on tenant tables besides tenant_isolation. Each must be restrictive and match exactly.
             Map.ofEntries(
                     Map.entry("northstar.memberships", adminOnlyWrites("memberships")),
@@ -114,7 +121,9 @@ record RlsReleaseGate(
                     "northstar.credit_notes",
                     "northstar.contact_sources",
                     "northstar.request_keys",
-                    "northstar.attention_acknowledgements"),
+                    "northstar.attention_acknowledgements",
+                    // Step 3.8d: written only by northstar.set_platform_automation; app_user has no privilege at all.
+                    "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
             // updatable. Each list is filled in by the migration that creates the table.
             Map.of(
@@ -187,6 +196,9 @@ record RlsReleaseGate(
                                     "automation_paused_at",
                                     "automation_paused_by_membership_id"),
                     "northstar.user_profiles", Set.of("full_name", "phone", "avatar_path"),
+                    // Step 3.8d: app_user only reads the platform's switch; northstar.set_platform_automation writes
+                    // it.
+                    "northstar.platform_automation", Set.of(),
                     "northstar.integrations",
                             Set.of(
                                     "status",
@@ -227,7 +239,7 @@ record RlsReleaseGate(
                                     "approved_at",
                                     "meta_updated_at")),
             // SECURITY DEFINER functions, as "schema.name(argument types)". Each must also pin search_path and be
-            // executable by app_user only.
+            // executable by app_user only, but set_platform_automation by app_admin only (its own test checks each).
             Set.of(
                     "northstar.current_membership()",
                     "northstar.slug_is_taken(candidate text)",
@@ -244,7 +256,9 @@ record RlsReleaseGate(
                     "northstar.contact_for_new_lead(p_phone text)",
                     "northstar.lead_contact_is_repeat_customer(p_lead_id uuid)",
                     "northstar.park_unknown_account(p_provider text, p_provider_event_id text, p_routing_key text,"
-                            + " p_body_bytes integer, p_payload jsonb)"),
+                            + " p_body_bytes integer, p_payload jsonb)",
+                    // Step 3.8d: the one function only app_admin executes (PlatformAutomationTests).
+                    "northstar.set_platform_automation(p_paused boolean, p_operator text, p_reason text)"),
             // Schemas that belong to one login role: no other app or browser role may use the schema or anything in
             // it, and that role may use no other scanned schema. A tenant table in one has its tenant_isolation policy
             // for that role instead of app_user.
