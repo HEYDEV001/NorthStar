@@ -35,6 +35,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 class TenantDirectoryService implements TenantDirectory {
 
     // Row locks also apply the update policy, which is admin-only on memberships: a staff member's lock finds nothing.
+    private static final String LOCK_ACTIVE_MEMBER_ROLE = """
+            select role from northstar.memberships
+            where tenant_id = ? and id = ? and status = 'active'
+            for share""";
+
     private static final String LOCK_ACTIVE_MEMBERSHIP = """
             select id from northstar.memberships
             where tenant_id = ? and id = ? and status = 'active'
@@ -88,6 +93,19 @@ class TenantDirectoryService implements TenantDirectory {
                 .query(UUID.class)
                 .optional()
                 .isPresent();
+    }
+
+    @Override
+    public Optional<Role> lockActiveMemberRole(UUID membershipId) {
+        Objects.requireNonNull(membershipId, "membershipId");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN) throw new IllegalStateException("Only admins lock another membership");
+        return jdbc.sql(LOCK_ACTIVE_MEMBER_ROLE)
+                .param(context.tenantId())
+                .param(membershipId)
+                .query(String.class)
+                .optional()
+                .map(Role::fromDatabaseValue);
     }
 
     @Override

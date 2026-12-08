@@ -3,6 +3,7 @@ package com.northstar.workflow.internal;
 import static com.northstar.workflow.internal.ConfigFormatV1.NEEDS_HUMAN;
 
 import com.northstar.workflow.LeadConversations;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -14,7 +15,8 @@ import org.springframework.stereotype.Component;
  * move: at once for its own moves, and from the {@code staff.action} event for a member's. Entering Needs Human sets the
  * conversation's inbox flag and pauses its automation; leaving it clears the flag and resumes automation unless a member
  * has the conversation taken over. A lead with no conversation has nothing to flag. Entering Junk, Lost or Cancelled
- * cancels the lead's actions that would still message the client; entering Completed does not.
+ * cancels the lead's actions that would still message the client, and since step 3.9b its open tasks (each with
+ * a {@code task} timeline row); entering Completed does neither.
  *
  * <p>Each effect is checked against the lead as it now is, so a member's move processed after a later move changes
  * nothing that move did not leave in place. Logs carry IDs and stage keys only.
@@ -28,12 +30,17 @@ class StageEffects {
     static final Set<String> CANCELS_CLIENT_SENDS =
             Set.of(ConfigFormatV1.JUNK, ConfigFormatV1.LOST, ConfigFormatV1.CANCELLED);
 
+    /** The cancel reason of a closing lead's open tasks (step 3.9b), as of its client sends. */
+    static final String LEAD_CLOSED = LeadActionCancellation.LEAD_CLOSED;
+
     private final LeadConversations conversations;
     private final LeadActionCancellation cancellation;
+    private final TaskRows tasks;
 
-    StageEffects(LeadConversations conversations, LeadActionCancellation cancellation) {
+    StageEffects(LeadConversations conversations, LeadActionCancellation cancellation, TaskRows tasks) {
         this.conversations = conversations;
         this.cancellation = cancellation;
+        this.tasks = tasks;
     }
 
     /** The lead moved from {@code from} to {@code to} and is now as {@code now} says. */
@@ -49,6 +56,26 @@ class StageEffects {
         }
         // Junk, Lost and Cancelled only: a completed lead's last sends still go out (section 3, corrected in 3.6a).
         if (CANCELS_CLIENT_SENDS.contains(to) && to.equals(now.stage())) {
+            // Its open tasks first (step 3.9b): they come before its actions in the lock order (section 6).
+            List<TaskRows.Cancelled> tasksCancelled = tasks.cancelOpenOf(leadId, LEAD_CLOSED);
+            for (TaskRows.Cancelled task : tasksCancelled) {
+                tasks.timeline(
+                        leadId,
+                        now.contactId(),
+                        task.id(),
+                        StageChanges.Actor.of("system"),
+                        TaskRows.CANCELLED,
+                        task.ownerMembershipId(),
+                        null,
+                        LEAD_CLOSED);
+            }
+            if (!tasksCancelled.isEmpty()) {
+                log.info(
+                        "lead.closed_tasks_cancelled lead_id={} stage={} cancelled={}",
+                        leadId,
+                        to,
+                        tasksCancelled.size());
+            }
             int cancelled = cancellation.cancelForClosedLead(leadId);
             if (cancelled > 0) {
                 log.info("lead.closed_actions_cancelled lead_id={} stage={} cancelled={}", leadId, to, cancelled);

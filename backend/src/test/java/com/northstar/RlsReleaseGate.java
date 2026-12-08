@@ -100,6 +100,11 @@ record RlsReleaseGate(
                     Map.entry("northstar.timers", Set.of(staffSeeTimersOfAssignedLeads())),
                     // Step 3.8a: an acknowledgement follows its lead, and a member acknowledges only as themselves.
                     Map.entry("northstar.attention_acknowledgements", acknowledgementPolicies()),
+                    // Step 3.9b: a note follows its lead; a member writes one as its author, and deletes their own
+                    // unless an admin.
+                    Map.entry("northstar.notes", notePolicies()),
+                    // Step 3.9b: a task follows its lead; a member opens one as its creator, staff only for themselves.
+                    Map.entry("northstar.tasks", taskPolicies()),
                     // Step 3.3: a lead's timeline follows its lead, and a member writes rows only in their own name.
                     Map.entry("northstar.timeline_events", timelinePolicies()),
                     Map.entry("northstar.contacts", staffContactPolicies()),
@@ -126,54 +131,59 @@ record RlsReleaseGate(
                     "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
             // updatable. Each list is filled in by the migration that creates the table.
-            Map.of(
-                    "northstar.actions",
-                    Set.of(
-                            "status",
-                            "result",
-                            "attempts",
-                            "next_attempt_at",
-                            "lease_expires_at",
-                            "last_attempt_at",
-                            "last_error_class",
-                            "last_error_code",
-                            "approver_membership_id",
-                            "approved_at",
-                            // A decision on an action waiting for review (step 3.7b).
-                            "review_decision",
-                            // Set exactly when an action is cancelled (step 2.5); the recipient is written
-                            // once.
-                            "cancel_reason"),
-                    "northstar.webhook_events",
-                    Set.of("processed_at", "error"),
+            Map.ofEntries(
+                    Map.entry(
+                            "northstar.actions",
+                            Set.of(
+                                    "status",
+                                    "result",
+                                    "attempts",
+                                    "next_attempt_at",
+                                    "lease_expires_at",
+                                    "last_attempt_at",
+                                    "last_error_class",
+                                    "last_error_code",
+                                    "approver_membership_id",
+                                    "approved_at",
+                                    // A decision on an action waiting for review (step 3.7b).
+                                    "review_decision",
+                                    // Set exactly when an action is cancelled (step 2.5); the recipient is written
+                                    // once.
+                                    "cancel_reason")),
+                    Map.entry("northstar.webhook_events", Set.of("processed_at", "error")),
                     // The engine processes an event once, with its outcome and any failed attempts (step 3.4a);
                     // everything else is written once (step 2.4a).
-                    "northstar.events",
-                    Set.of("processed_at", "outcome", "attempts", "error_code", "next_attempt_at"),
+                    Map.entry(
+                            "northstar.events",
+                            Set.of("processed_at", "outcome", "attempts", "error_code", "next_attempt_at")),
                     // A step's run is started or skipped once, and a started one ends once (step 3.5a).
-                    "northstar.step_runs",
-                    Set.of("status", "reason"),
+                    Map.entry("northstar.step_runs", Set.of("status", "reason")),
                     // A timer moves on once in status, with its reason; quiet hours move its time and job (step 3.6a);
                     // the business's paused automation records when it held it, once (step 3.8c).
-                    "northstar.timers",
-                    Set.of("status", "reason", "fire_at", "job_id", "fired_at", "held_since"),
+                    Map.entry(
+                            "northstar.timers",
+                            Set.of("status", "reason", "fire_at", "job_id", "fired_at", "held_since")),
                     // provider_message_id, media_path, delivered_at and read_at are set once (messages_set_once,
                     // NSM01); status only moves forward (messages_status_forward, NSM02, step 2.7).
-                    "northstar.messages",
-                    Set.of(
-                            "status",
-                            "error_code",
-                            "sent_at",
-                            "delivered_at",
-                            "read_at",
-                            "provider_message_id",
-                            "media_path"),
-                    "northstar.payments",
-                    Set.of(),
-                    "northstar.invoices",
-                    Set.of(),
-                    "northstar.refunds",
-                    Set.of()),
+                    Map.entry(
+                            "northstar.messages",
+                            Set.of(
+                                    "status",
+                                    "error_code",
+                                    "sent_at",
+                                    "delivered_at",
+                                    "read_at",
+                                    "provider_message_id",
+                                    "media_path")),
+                    Map.entry("northstar.payments", Set.of()),
+                    Map.entry("northstar.invoices", Set.of()),
+                    // Step 3.9b: a note's text is only cleared, once, when it is deleted (notes_tombstone_only, NSN01).
+                    Map.entry("northstar.notes", Set.of("body", "deleted_at", "deleted_by_membership_id")),
+                    // Step 3.9b: a task is done or cancelled once; a reassignment moves an open one (NST01).
+                    Map.entry(
+                            "northstar.tasks",
+                            Set.of("owner_membership_id", "status", "completed_at", "cancel_reason")),
+                    Map.entry("northstar.refunds", Set.of())),
             // Tables app_user may update only in these columns, and never delete from. The declaration must match the
             // column grants exactly, so a migration that widens one fails the build.
             Map.of(
@@ -376,6 +386,43 @@ record RlsReleaseGate(
         return Set.of(
                 restrictivePolicy("timeline_events_staff_assigned", "ALL", assigned, assigned),
                 restrictivePolicy("timeline_events_actor_own", "INSERT", null, ownActor));
+    }
+
+    /**
+     * The restrictive policies on notes (step 3.9b): staff see and write only the notes of leads assigned to them; an
+     * admin or a staff member writes a note only as its author; an admin updates any note, a staff member only their own,
+     * and the deleter recorded is always the caller.
+     */
+    private static Set<String> notePolicies() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+                + " WHERE ((l.tenant_id = notes.tenant_id) AND (l.id = notes.lead_id) AND"
+                + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
+        String ownAuthor = "((current_setting('app.role'::text, true) = ANY (ARRAY['admin'::text, 'staff'::text])) AND"
+                + " (author_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))";
+        String authorOrAdmin = "((current_setting('app.role'::text, true) = 'admin'::text) OR (" + STAFF
+                + " AND (author_membership_id = " + MY_ACTIVE_MEMBERSHIP + ")))";
+        String deleterIsMe = "(deleted_by_membership_id = " + MY_ACTIVE_MEMBERSHIP + ")";
+        return Set.of(
+                restrictivePolicy("notes_staff_assigned", "ALL", assigned, assigned),
+                restrictivePolicy("notes_member_own", "INSERT", null, ownAuthor),
+                restrictivePolicy("notes_author_or_admin_update", "UPDATE", authorOrAdmin, deleterIsMe));
+    }
+
+    /**
+     * The restrictive policies on tasks (step 3.9b): staff see and write only the tasks of leads assigned to them; the
+     * system actor opens any task, an admin only as its creator, a staff member only as its creator and its owner.
+     */
+    private static Set<String> taskPolicies() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+                + " WHERE ((l.tenant_id = tasks.tenant_id) AND (l.id = tasks.lead_id) AND"
+                + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
+        String own = "((current_setting('app.role'::text, true) = 'system'::text) OR"
+                + " ((current_setting('app.role'::text, true) = 'admin'::text) AND (created_by_membership_id = "
+                + MY_ACTIVE_MEMBERSHIP + ")) OR (" + STAFF + " AND (created_by_membership_id = "
+                + MY_ACTIVE_MEMBERSHIP + ") AND (owner_membership_id = created_by_membership_id)))";
+        return Set.of(
+                restrictivePolicy("tasks_staff_assigned", "ALL", assigned, assigned),
+                restrictivePolicy("tasks_member_own", "INSERT", null, own));
     }
 
     /**

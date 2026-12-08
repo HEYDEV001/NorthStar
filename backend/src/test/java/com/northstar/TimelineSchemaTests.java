@@ -88,7 +88,7 @@ class TimelineSchemaTests {
                 // A ref has its table and its ID, and only a known table.
                 "(:t, :lead, :c, 'stage_changed', 'system', null, 'events', null, 'exit', '{}')",
                 "(:t, :lead, :c, 'stage_changed', 'system', null, null, gen_random_uuid(), 'exit', '{}')",
-                "(:t, :lead, :c, 'stage_changed', 'system', null, 'notes', gen_random_uuid(), 'exit', '{}')",
+                "(:t, :lead, :c, 'stage_changed', 'system', null, 'quotes', gen_random_uuid(), 'exit', '{}')",
                 // The summary is a fixed code, never text.
                 "(:t, :lead, :c, 'stage_changed', 'system', null, null, null, 'Moved to Lost', '{}')",
                 "(:t, :lead, :c, 'stage_changed', 'system', null, null, null, '', '{}')",

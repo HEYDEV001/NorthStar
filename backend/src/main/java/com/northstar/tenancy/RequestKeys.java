@@ -70,6 +70,21 @@ public interface RequestKeys {
     /** An admin deleting a lead (step 3.9a): the record is the lead. */
     String LEAD_DELETE = "lead.delete";
 
+    /** A member writing a note on a lead (step 3.9b): the record is the note. */
+    String NOTE_CREATE = "note.create";
+
+    /** A member deleting a note (step 3.9b): the record is the note. */
+    String NOTE_DELETE = "note.delete";
+
+    /** A member opening a task on a lead (step 3.9b): the record is the task. */
+    String TASK_CREATE = "task.create";
+
+    /** A member completing a task (step 3.9b): the record is the task. */
+    String TASK_COMPLETE = "task.complete";
+
+    /** A member cancelling a task (step 3.9b): the record is the task. */
+    String TASK_CANCEL = "task.cancel";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is

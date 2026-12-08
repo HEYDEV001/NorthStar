@@ -26,6 +26,13 @@ public interface TenantDirectory {
     boolean lockActiveMembership(UUID membershipId);
 
     /**
+     * {@link #lockActiveMembership}, returning the membership's role (admin or staff) when it is active (step 3.9b: an
+     * admin giving a task to a member). Empty for a missing, invited or deactivated membership and another tenant's,
+     * alike. Runs only inside the caller's transaction, as an admin.
+     */
+    Optional<Role> lockActiveMemberRole(UUID membershipId);
+
+    /**
      * Tenants with actions due to run: pending and past their next attempt, or processing with an expired lease. Runs
      * without a tenant scope through the allowlisted northstar.tenants_with_due_actions(), which returns IDs only.
      */

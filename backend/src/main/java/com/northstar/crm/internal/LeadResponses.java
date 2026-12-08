@@ -2,6 +2,7 @@ package com.northstar.crm.internal;
 
 import com.northstar.contacts.ManualContacts.ContactView;
 import com.northstar.workflow.LeadEntry.LeadView;
+import com.northstar.workflow.LeadTasks;
 import com.northstar.workflow.LeadTimers;
 import com.northstar.workflow.Timeline;
 import java.time.Instant;
@@ -23,7 +24,7 @@ final class LeadResponses {
      * A lead and its contact (steps 2.10 and 3.3b). conversationId stays null until the client writes (step 2.4b links
      * it then); previousStage is set only in Needs Human, closedAt only in a closing stage; the stage names come from the
      * lead's own version, null for a version the engine cannot run. openTimers are its scheduled timers, by fire time
-     * (step 3.9a).
+     * (step 3.9a); openTasks its open tasks, by due time with none last (step 3.9b).
      */
     record LeadResponse(
             UUID id,
@@ -40,9 +41,11 @@ final class LeadResponses {
             UUID conversationId,
             Instant createdAt,
             ContactResponse contact,
-            List<OpenTimerResponse> openTimers) {
+            List<OpenTimerResponse> openTimers,
+            List<NoteTaskResponses.TaskResponse> openTasks) {
 
-        static LeadResponse of(LeadView lead, ContactView contact, List<LeadTimers.OpenTimer> timers) {
+        static LeadResponse of(
+                LeadView lead, ContactView contact, List<LeadTimers.OpenTimer> timers, List<LeadTasks.Task> tasks) {
             return new LeadResponse(
                     lead.id(),
                     lead.stage(),
@@ -58,7 +61,8 @@ final class LeadResponses {
                     lead.conversationId(),
                     lead.createdAt(),
                     ContactResponse.of(contact),
-                    timers.stream().map(OpenTimerResponse::of).toList());
+                    timers.stream().map(OpenTimerResponse::of).toList(),
+                    tasks.stream().map(NoteTaskResponses.TaskResponse::of).toList());
         }
     }
 
