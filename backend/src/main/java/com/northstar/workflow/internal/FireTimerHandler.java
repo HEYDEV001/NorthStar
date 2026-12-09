@@ -20,10 +20,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * already) does nothing, so running the job twice fires it once (P1). It checks the business's quiet hours again, at the
  * later of the timer's own time and now, so a job that runs late or a setting changed since still waits: the timer then
  * moves to their end, with a job of its own. Otherwise the timer is fired and {@code timer.fired} recorded on its lead,
- * which the engine processes in order with the lead's other events; an approval reminder (step 3.7d) records none, and
- * is acted on here ({@link ApprovalReminders#fire}). While the business's or the platform's automation is paused (steps 3.8c, 3.8d), a timer that
+ * which the engine processes in order with the lead's other events; an approval reminder (step 3.7d) and a task's
+ * overdue timer (step 3.9c) record none, and are acted on here ({@link ApprovalReminders#fire}, {@link
+ * TaskOverdue#fire}). While the business's or the platform's automation is paused (steps 3.8c, 3.8d), a timer that
  * messages the client ({@link StageTimers#CLIENT_FACING}) is held instead: it stays scheduled, records when it was due
- * to fire (the first time), and fires when a resume queues it again; an approval reminder still fires. A job naming a timer its tenant does not have is a
+ * to fire (the first time), and fires when a resume queues it again; an approval reminder and an overdue timer still
+ * fire. A job naming a timer its tenant does not have is a
  * bug, and it fails loudly (P9), as does one without a tenant (P10, {@link TenantJobHandler}). Logs carry IDs and codes.
  */
 @Component
@@ -33,6 +35,7 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
 
     private final TimerRows rows;
     private final ApprovalReminders reminders;
+    private final TaskOverdue overdue;
     private final TenantSettings settings;
     private final AutomationSwitch automation;
     private final EngineEventsService events;
@@ -43,6 +46,7 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
             TenantDirectory tenants,
             TimerRows rows,
             ApprovalReminders reminders,
+            TaskOverdue overdue,
             TenantSettings settings,
             AutomationSwitch automation,
             EngineEventsService events,
@@ -51,6 +55,7 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
         super(tenants);
         this.rows = rows;
         this.reminders = reminders;
+        this.overdue = overdue;
         this.settings = settings;
         this.automation = automation;
         this.events = events;
@@ -90,6 +95,10 @@ public class FireTimerHandler extends TenantJobHandler<FireTimer> {
         }
         if (ApprovalReminders.TYPE.equals(timer.type())) {
             reminders.fire(timer);
+            return;
+        }
+        if (TaskOverdue.TYPE.equals(timer.type())) {
+            overdue.fire(timer);
             return;
         }
         rows.markFired(timerId);

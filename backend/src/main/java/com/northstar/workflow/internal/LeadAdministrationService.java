@@ -129,8 +129,10 @@ class LeadAdministrationService implements LeadAdministration {
                 .update();
         if (updated != 1) throw new IllegalStateException("A lead locked for reassignment is there");
         if (lead.conversationId() != null) conversations.reassign(lead.conversationId(), membershipId);
-        // The previous assignee's open tasks follow the lead (step 3.9b); an admin's stay theirs.
-        int tasksMoved = lead.assignee() == null ? 0 : tasks.moveOpen(leadId, lead.assignee(), membershipId);
+        // The previous assignee's open tasks follow the lead (step 3.9b); an admin's stay theirs. A lead with no
+        // assignee
+        // gives the new one its unowned tasks (step 3.9c).
+        int tasksMoved = tasks.moveOpen(leadId, lead.assignee(), membershipId);
 
         ObjectNode data = json.createObjectNode();
         if (lead.assignee() == null) {

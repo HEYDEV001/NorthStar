@@ -62,6 +62,27 @@ final class WorkflowGraph {
     }
 
     /**
+     * A task the engine opens (step 3.9c, workflow-spec.md sections 5, 8 and 15): the business's title, and the hours
+     * after its start it is due (null: no due time).
+     */
+    record TaskDefinition(String title, Integer dueAfterHours) {
+
+        TaskDefinition {
+            Objects.requireNonNull(title, "title");
+        }
+
+        /** The task read from its config, as publishing checked it; null when it cannot be read. */
+        static TaskDefinition read(JsonNode node) {
+            if (node == null || !node.isObject()) return null;
+            JsonNode title = node.get(ConfigFormatV2.TASK_TITLE);
+            JsonNode due = node.get(ConfigFormatV2.DUE_AFTER_HOURS);
+            if (title == null || !title.isString() || title.stringValue().isBlank()) return null;
+            if (due != null && (!due.isInt() || due.intValue() < 0)) return null;
+            return new TaskDefinition(title.stringValue(), due == null ? null : due.intValue());
+        }
+    }
+
+    /**
      * A step condition (workflow-spec.md section 7): the step it applies to (a type, or {@code payment.<kind>}), its
      * condition, and whether it is a {@code skip_if} (else an {@code enabled_if}).
      */
@@ -70,15 +91,17 @@ final class WorkflowGraph {
     /**
      * A stage's follow-up timer (workflow-spec.md sections 8 and 15, step 3.6a): the hours of each attempt, counted from
      * its start, and how many attempts it makes (at most as many as there are hours). Since step 3.6b (format v2): the
-     * message each attempt sends (null: none), and what follows the last attempt: {@code none}, {@code lost} or
-     * {@code needs_human}, at {@code afterLastHours} from the start (null with none).
+     * message each attempt sends (null: none), and what follows the last attempt: {@code none}, {@code lost},
+     * {@code needs_human} or (step 3.9c) {@code task}, at {@code afterLastHours} from the start (null with none), and
+     * with {@code task} the task it opens (null otherwise).
      */
     record FollowUp(
             List<Integer> afterHours,
             int maxAttempts,
             ClientMessages.Message message,
             String afterLast,
-            Integer afterLastHours) {
+            Integer afterLastHours,
+            TaskDefinition afterLastTask) {
 
         static final String NONE = "none";
 
@@ -91,6 +114,19 @@ final class WorkflowGraph {
             if (NONE.equals(afterLast) != (afterLastHours == null)) {
                 throw new IllegalArgumentException("A follow-up's final firing has its hours, and only then");
             }
+            if (ConfigFormatV2.TASK.equals(afterLast) != (afterLastTask != null)) {
+                throw new IllegalArgumentException(
+                        "A follow-up's final firing names its task with task, and only then");
+            }
+        }
+
+        FollowUp(
+                List<Integer> afterHours,
+                int maxAttempts,
+                ClientMessages.Message message,
+                String afterLast,
+                Integer afterLastHours) {
+            this(afterHours, maxAttempts, message, afterLast, afterLastHours, null);
         }
 
         /** Whether a final firing follows the last attempt (step 3.6b). */
@@ -250,12 +286,18 @@ final class WorkflowGraph {
                             && afterLastHours.intValue() <= afterHours.get(attempts.intValue() - 1))) {
                 return null;
             }
+            JsonNode task = timer.get(ConfigFormatV2.AFTER_LAST_TASK);
+            TaskDefinition afterLastTask = TaskDefinition.read(task);
+            if (ConfigFormatV2.TASK.equals(then) != (task != null) || (task != null && afterLastTask == null)) {
+                return null;
+            }
             found = new FollowUp(
                     afterHours,
                     attempts.intValue(),
                     message(timer),
                     then,
-                    afterLastHours == null ? null : afterLastHours.intValue());
+                    afterLastHours == null ? null : afterLastHours.intValue(),
+                    afterLastTask);
         }
         return Optional.ofNullable(found);
     }

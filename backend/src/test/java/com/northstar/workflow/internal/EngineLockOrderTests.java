@@ -27,6 +27,8 @@ import com.northstar.workflow.OutboundCancellation;
 import com.northstar.workflow.ReassignReason;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -65,7 +67,10 @@ import org.springframework.web.context.request.RequestContextHolder;
  * contact shared, the conversation, the lead, its timers, its actions and their messages), against the engine, a take
  * over, an opt-out and, for the deletion, a decision on the lead's draft. Since step 3.9b also a member's task change
  * (the lead, then an owner's membership shared, then the task), against a reassignment that moves the lead's open
- * tasks, a deletion and the engine's move to Lost that both cancel them, a take over and an opt-out. Each path takes
+ * tasks, a deletion and the engine's move to Lost that both cancel them, a take over and an opt-out. Since step 3.9c
+ * also the engine's job step opening a task (the lead's row for every event, then the task, then its overdue timer), a
+ * task's overdue timer firing (the timer alone, reading the task) and that task's completion (the lead, the task, then
+ * its timer), against a reassignment, a deletion, a take over and an opt-out. Each path takes
  * its locks in the same order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -796,6 +801,127 @@ class EngineLockOrderTests {
         }
     }
 
+    @Test
+    void aJobStepsTasksAnOverdueTimerATaskChangeAReassignmentADeletionTheEngineATakeOverAndAnOptOutNeverDeadlock()
+            throws Exception {
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, JOB_CONFIG).versionId();
+            // Quiet hours far from now, so the overdue timer fires when its job runs.
+            java.time.LocalTime now = java.time.LocalTime.now(java.time.ZoneOffset.UTC);
+            admin.sql(
+                            "update northstar.tenants set timezone = 'UTC', quiet_hours = cast(:quiet as jsonb) where id = :t")
+                    .param(
+                            "quiet",
+                            "{\"start\": \"%s\", \"end\": \"%s\"}"
+                                    .formatted(
+                                            now.plusHours(12).withSecond(0).withNano(0),
+                                            now.plusHours(13).withSecond(0).withNano(0)))
+                    .param("t", tenant)
+                    .update();
+            UUID assignee = data.membership(tenant, data.user(), "staff", "active");
+            UUID next = data.membership(tenant, data.user(), "staff", "active");
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, assignee);
+            UUID lead = admin.sql("""
+                            insert into northstar.leads
+                              (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin,
+                               stage_entry_id, assigned_membership_id)
+                            values (:t, :c, :v, :version, 'new', 'direct', gen_random_uuid(), :a) returning id""")
+                    .param("t", tenant)
+                    .param("c", contact)
+                    .param("v", conversation)
+                    .param("version", version)
+                    .param("a", assignee)
+                    .query(UUID.class)
+                    .single();
+            Stopped stopped = new Stopped(tenant, owner.userId(), contact, conversation, lead, null, null);
+            TenantContext asOwner = stopped.asOwner();
+            // A task already past its due time, with its overdue timer.
+            UUID late = TenantScope.call(
+                    asOwner,
+                    () -> transactions.execute(status -> tasks.open(
+                                    lead, "Approve", Instant.now().minus(Duration.ofHours(5)), null, UUID.randomUUID())
+                            .id()));
+            UUID overdue = admin.sql("select id from northstar.timers where task_id = :task")
+                    .param("task", late)
+                    .query(UUID.class)
+                    .single();
+            // The engine's move into Work, whose job step opens a task for the assignee, with its overdue timer.
+            UUID message = message(tenant, lead, "1 second");
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = new java.util.ArrayList<>(racing(start, stopped, message, () -> {
+                try {
+                    // The lead, then the task, then its overdue timer: section 6's order.
+                    TenantScope.call(asOwner, () -> transactions.execute(status -> tasks.complete(late)));
+                } catch (ApiException refused) {
+                    assertThat(refused.code()).isIn("not_found", "task_closed");
+                }
+            }));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                // The overdue timer alone, reading the task.
+                fireJob.run(new FireTimer(tenant, overdue));
+                return null;
+            }));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                try {
+                    TenantScope.call(
+                            asOwner,
+                            () -> transactions.execute(
+                                    status -> leads.reassign(lead, next, ReassignReason.WORKLOAD, UUID.randomUUID())));
+                } catch (ApiException refused) {
+                    assertThat(refused.code()).isIn("not_found", "lead_closed");
+                }
+                return null;
+            }));
+            racing.add(threads.submit(() -> {
+                start.await(30, TimeUnit.SECONDS);
+                TenantScope.call(
+                        asOwner,
+                        () -> transactions.execute(status -> {
+                            leads.delete(lead, DeleteReason.TEST_OR_SPAM);
+                            return null;
+                        }));
+                return null;
+            }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            String timer = admin.sql(
+                            "select status || '|' || coalesce(reason, '') from northstar.timers where id = :id")
+                    .param("id", overdue)
+                    .query(String.class)
+                    .single();
+            long overdueRows =
+                    admin.sql("""
+                            select count(*) from northstar.timeline_events
+                            where ref_id = :task and type = 'task' and summary = 'overdue'""").param("task", late).query(Long.class).single();
+            assertThat(timer)
+                    .as("round %d: the overdue timer escalated the task, or ended with it", round)
+                    .isIn("done|", "cancelled|task_closed", "cancelled|lead_deleted");
+            assertThat(overdueRows)
+                    .as("round %d: escalated at most once, and only by a timer that is done", round)
+                    .isEqualTo(timer.equals("done|") ? 1L : 0L);
+            assertThat(admin.sql("""
+                                    select count(*) from northstar.tasks t
+                                    join northstar.timers o on o.task_id = t.id
+                                    where t.lead_id = :lead and t.status <> 'open' and o.status = 'scheduled'""").param("lead", lead).query(Long.class).single())
+                    .as("round %d: no closed task keeps an overdue timer to fire", round)
+                    .isZero();
+        }
+    }
+
     /** A lead in Work, whose close step's send was queued in this mode: the business, its lead, the send. */
     private record Stopped(
             UUID tenant, UUID ownerUser, UUID contact, UUID conversation, UUID lead, UUID entry, UUID action) {
@@ -910,6 +1036,17 @@ class EngineLockOrderTests {
              "stages": [
                {"key": "new", "name": "New"},
                {"key": "work", "name": "Work", "exits": [{"to": "lost", "on": "message.received"}]},
+               {"key": "lost"},
+               {"key": "needs_human"}
+             ]}""";
+
+    /** A message moves the lead from New to Work, whose job step opens a task already due (step 3.9c). */
+    static final String JOB_CONFIG = """
+            {"schema_version": 2, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "work", "on": "message.received"}]},
+               {"key": "work", "name": "Work",
+                "steps": [{"type": "job", "params": {"tasks": [{"title": "Prepare", "due_after_hours": 0}]}}]},
                {"key": "lost"},
                {"key": "needs_human"}
              ]}""";

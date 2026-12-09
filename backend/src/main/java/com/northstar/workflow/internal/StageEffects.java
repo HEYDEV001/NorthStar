@@ -36,11 +36,14 @@ class StageEffects {
     private final LeadConversations conversations;
     private final LeadActionCancellation cancellation;
     private final TaskRows tasks;
+    private final TaskOverdue overdue;
 
-    StageEffects(LeadConversations conversations, LeadActionCancellation cancellation, TaskRows tasks) {
+    StageEffects(
+            LeadConversations conversations, LeadActionCancellation cancellation, TaskRows tasks, TaskOverdue overdue) {
         this.conversations = conversations;
         this.cancellation = cancellation;
         this.tasks = tasks;
+        this.overdue = overdue;
     }
 
     /** The lead moved from {@code from} to {@code to} and is now as {@code now} says. */
@@ -69,6 +72,8 @@ class StageEffects {
                         null,
                         LEAD_CLOSED);
             }
+            // Their overdue timers next (step 3.9c): timers come after tasks.
+            overdue.cancel(tasksCancelled.stream().map(TaskRows.Cancelled::id).toList());
             if (!tasksCancelled.isEmpty()) {
                 log.info(
                         "lead.closed_tasks_cancelled lead_id={} stage={} cancelled={}",

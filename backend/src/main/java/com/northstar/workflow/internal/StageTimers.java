@@ -37,7 +37,8 @@ import org.springframework.stereotype.Component;
  * {@value #MESSAGE_MISSING}; a send that cannot be queued is done with the port's reason. After the last attempt, a
  * follow-up whose {@code after_last} is {@code lost} or {@code needs_human} schedules a final firing (attempt
  * {@code max_attempts + 1}) {@code after_last_hours} after its start, which sends nothing and moves the lead with the
- * reason {@code client_unresponsive}, unless an exit moved it first. An attempt held across the business's paused
+ * reason {@code client_unresponsive}, unless an exit moved it first; since step 3.9c, with {@code task}, it opens the
+ * task {@code after_last_task} names instead ({@link EngineTasks}), and the lead stays. An attempt held across the business's paused
  * automation (step 3.8c) carries the time held forward: the next attempt, or the final firing, is due its hours after
  * the start plus how late the held attempt fired (its firing minus when it was due to fire as it was held), plus what
  * earlier attempts carried ({@link #carried}). Without a pause nothing is carried.
@@ -86,6 +87,7 @@ class StageTimers {
     private final ClientMessages clients;
     private final EngineMoves moves;
     private final LeadActionCancellation cancellation;
+    private final EngineTasks tasks;
 
     StageTimers(
             TimerRows rows,
@@ -93,13 +95,15 @@ class StageTimers {
             Jobs jobs,
             ClientMessages clients,
             EngineMoves moves,
-            LeadActionCancellation cancellation) {
+            LeadActionCancellation cancellation,
+            EngineTasks tasks) {
         this.rows = rows;
         this.settings = settings;
         this.jobs = jobs;
         this.clients = clients;
         this.moves = moves;
         this.cancellation = cancellation;
+        this.tasks = tasks;
     }
 
     /**
@@ -161,6 +165,13 @@ class StageTimers {
                 && timer.attempt() > followUp.get().maxAttempts();
     }
 
+    /** Whether the stage's follow-up's final firing moves the lead (lost, needs_human), rather than open a task. */
+    static boolean finalFiringMoves(String stage, WorkflowGraph graph) {
+        return graph.followUp(stage)
+                .map(followUp -> followUp.hasFinalFiring() && !ConfigFormatV2.TASK.equals(followUp.afterLast()))
+                .orElse(false);
+    }
+
     /**
      * A follow-up's final firing (step 3.6b), when no exit moved the lead: moves it as {@code after_last} says, with the
      * reason {@code client_unresponsive}, then closes the timer. Called after the exits, so the lead is locked first.
@@ -178,7 +189,7 @@ class StageTimers {
         EngineMoves.Result result = switch (followUp.afterLast()) {
             case "lost" -> moves.toLost(leadId, trigger, reason);
             case "needs_human" -> moves.toNeedsHuman(leadId, trigger, reason);
-            default -> throw new IllegalStateException("A final firing of a follow-up with none");
+            default -> throw new IllegalStateException("A final firing of a follow-up that moves no lead");
         };
         rows.lock(timer.id());
         if (rows.finish(timer.id(), null)) rows.timeline(lead.contactId(), timer, lead.stage(), null, eventId);
@@ -197,6 +208,17 @@ class StageTimers {
      * the next attempt, or the final firing after the last one.
      */
     void fired(UUID leadId, UUID timerId, EngineEventRows.LeadRef lead, WorkflowGraph graph, UUID eventId) {
+        TimerRows.Timer seen = rows.find(timerId).orElseThrow(() -> new IllegalStateException("A fired timer is gone"));
+        // A final firing no exit moved the lead from opens its task (step 3.9c, after_last task) before the timer is
+        // locked, as tasks come first in the lock order (section 6). The timer as read stays so: while the engine holds
+        // the lead's row, nothing else changes a fired follow-up of it.
+        if (TimerRows.FIRED.equals(seen.status())
+                && FOLLOW_UP.equals(seen.type())
+                && Objects.equals(seen.stageEntryId(), lead.stageEntryId())) {
+            graph.followUp(lead.stage())
+                    .filter(followUp -> seen.attempt() > followUp.maxAttempts() && followUp.afterLastTask() != null)
+                    .ifPresent(followUp -> openTask(leadId, seen, followUp.afterLastTask()));
+        }
         TimerRows.Timer timer =
                 rows.lock(timerId).orElseThrow(() -> new IllegalStateException("A fired timer is gone"));
         if (!TimerRows.FIRED.equals(timer.status())) return;
@@ -207,7 +229,8 @@ class StageTimers {
         if (!FOLLOW_UP.equals(timer.type())) throw new IllegalStateException("A step's timer is the runner's");
         WorkflowGraph.FollowUp followUp = graph.followUp(lead.stage()).orElse(null);
         if (followUp == null || timer.attempt() > followUp.maxAttempts()) {
-            // A final firing an exit did not leave in place, or a stage whose follow-up is gone: nothing to do.
+            // A final firing an exit did not leave in place (its task, if any, is open above), or a stage whose
+            // follow-up is gone: nothing more to do.
             if (rows.finish(timerId, null)) rows.timeline(lead.contactId(), timer, lead.stage(), null, eventId);
             return;
         }
@@ -236,6 +259,21 @@ class StageTimers {
                     followUp.afterLastHours(),
                     carried);
         }
+    }
+
+    /**
+     * Opens the final firing's task (step 3.9c): keyed {@code timer:<timer>:task}, due {@code due_after_hours} after the
+     * firing, overdue {@link TaskOverdue#DEFAULT} after that. Once per firing (P1).
+     */
+    private void openTask(UUID leadId, TimerRows.Timer timer, WorkflowGraph.TaskDefinition task) {
+        Instant firedAt = timer.firedAt() == null ? Instant.now() : timer.firedAt();
+        boolean opened = tasks.open(
+                leadId,
+                SEND_KEY_PREFIX + timer.id() + ":task",
+                task.title(),
+                task.dueAfterHours() == null ? null : firedAt.plus(Duration.ofHours(task.dueAfterHours())),
+                TaskOverdue.DEFAULT);
+        log.info("timer.after_last lead_id={} timer_id={} after_last=task opened={}", leadId, timer.id(), opened);
     }
 
     /**
@@ -338,7 +376,7 @@ class StageTimers {
         UUID id = UUID.randomUUID();
         UUID job = FireTimer.jobIdFor(id, fire);
         boolean inserted = rows.insert(new TimerRows.NewTimer(
-                id, leadId, entry, type, key, attempt, stepIndex, stepAction, null, start, due, fire, job));
+                id, leadId, entry, type, key, attempt, stepIndex, stepAction, null, null, start, due, fire, job));
         if (!inserted) return;
         jobs.schedule(job, fire, new FireTimer(TenantScope.require().tenantId(), id));
         log.info(

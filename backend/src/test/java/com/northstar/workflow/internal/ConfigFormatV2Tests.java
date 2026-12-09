@@ -502,6 +502,127 @@ class ConfigFormatV2Tests {
         assertThat(read.hasFinalFiring()).isTrue();
     }
 
+    // A job's tasks and a follow-up's task (step 3.9c)
+
+    @Test
+    void aJobsTasksAreOneToTwentyEachWithAOneLineTitleAndAnOptionalDueTime() {
+        String at = "$.stages[0].steps[0].params.tasks";
+        assertThat(problems(jobTasks(
+                        "[{'title': 'Prepare the kit', 'due_after_hours': 24}, {'title': 'Book the crew'}]",
+                        "'overdue_after_hours': 2")))
+                .isEmpty();
+        assertThat(problems(jobTasks("[{'title': '" + "é".repeat(200) + "', 'due_after_hours': 8760},"
+                        + " {'title': 'Now', 'due_after_hours': 0}]")))
+                .as("200 characters, a year, and at once")
+                .isEmpty();
+        String twenty = IntStream.range(0, 20)
+                .mapToObj(n -> "{'title': 'Task " + n + "'}")
+                .collect(Collectors.joining(", ", "[", "]"));
+        assertThat(problems(jobTasks(twenty))).isEmpty();
+
+        assertThat(problems(jobTasks("[]"))).containsExactly(at + " value_invalid");
+        assertThat(problems(jobTasks(twenty.replace("]", ", {'title': 'One too many'}]"))))
+                .containsExactly(at + " value_invalid");
+        assertThat(problems(jobTasks("[{'title': 'Kit'}, {'title': ''}, 7]")))
+                .as("an empty title and a task that is no object, each at its place")
+                .containsExactly(at + "[1].title value_invalid", at + "[2] type_invalid");
+        assertThat(problems(jobTasks("{'title': 'Kit'}"))).containsExactly(at + " type_invalid");
+        assertThat(problems(jobTasks("[{'due_after_hours': 4}]"))).containsExactly(at + "[0].title field_required");
+        assertThat(problems(jobTasks("[{'title': '   '}]"))).containsExactly(at + "[0].title value_invalid");
+        assertThat(problems(jobTasks("[{'title': '" + "x".repeat(201) + "'}]")))
+                .containsExactly(at + "[0].title value_invalid");
+        assertThat(problems(jobTasks("[{'title': 'Two\\nlines'}]")))
+                .as("one line, as a member's task title")
+                .containsExactly(at + "[0].title value_invalid");
+        assertThat(problems(jobTasks("[{'title': 'Tab\\there'}]"))).containsExactly(at + "[0].title value_invalid");
+        assertThat(problems(jobTasks("[{'title': 7}]"))).containsExactly(at + "[0].title type_invalid");
+        assertThat(problems(jobTasks("[{'title': 'Kit', 'due_after_hours': -1}]")))
+                .containsExactly(at + "[0].due_after_hours value_invalid");
+        assertThat(problems(jobTasks("[{'title': 'Kit', 'due_after_hours': 8761}]")))
+                .containsExactly(at + "[0].due_after_hours value_invalid");
+        assertThat(problems(jobTasks("[{'title': 'Kit', 'due_after_hours': 2.5}]")))
+                .containsExactly(at + "[0].due_after_hours type_invalid");
+        assertThat(problems(jobTasks("[{'title': 'Kit', 'owner': 'admin'}]")))
+                .containsExactly(at + "[0].owner field_unknown");
+        assertThat(problems(v2Steps("{'type': 'close', 'params': {'tasks': [{'title': 'Kit'}]}}")))
+                .as("only a job step has tasks")
+                .containsExactly(at + " field_unknown");
+        assertThat(problems(v1("{'key': 'new', 'name': 'New', 'step': 'job', 'params': {'tasks': [{'title': 'Kit'}]}},"
+                        + " {'key': 'needs_human'}")))
+                .as("format v1 has none")
+                .containsExactly("$.stages[0].params.tasks field_unknown");
+
+        WorkflowGraph.Step job = WorkflowGraph.parse(jobTasks("[{'title': 'Kit', 'due_after_hours': 24}]"))
+                .graph()
+                .steps("new")
+                .getFirst();
+        assertThat(job.type()).isEqualTo("job");
+    }
+
+    @Test
+    void aJobStepCreatesNoActionSoNoExitWaitsForOpenTasks() {
+        assertThat(ConfigFormatV2.STEP_ACTIONS.get("job")).isEmpty();
+        assertThat(problems(v2("{'key': 'new', 'name': 'New', 'steps': [{'type': 'job'}],"
+                        + " 'exits': [{'to': 'needs_human', 'on': 'action.succeeded', 'action': 'open_tasks'}]},"
+                        + " {'key': 'needs_human'}")))
+                .containsExactly("$.stages[0].exits[0].action action_unknown");
+    }
+
+    @Test
+    void aFollowUpsTaskIsRequiredWithTaskAndAllowedOnlyWithIt() {
+        String at = "$.stages[0].timers[0]";
+        String task = "'after_last_task': {'title': 'Call the client', 'due_after_hours': 4}";
+        assertThat(problems(following("'after_last': 'task', 'after_last_hours': 48, " + task)))
+                .isEmpty();
+        assertThat(problems(following("'after_last': 'task', 'after_last_hours': 48,"
+                        + " 'after_last_task': {'title': 'Call the client'}")))
+                .as("with no due time")
+                .isEmpty();
+
+        assertThat(problems(following("'after_last': 'task', 'after_last_hours': 48")))
+                .containsExactly(at + ".after_last_task field_required");
+        assertThat(problems(following("'after_last': 'task', " + task)))
+                .as("its hours, as lost's")
+                .containsExactly(at + ".after_last_hours field_required");
+        assertThat(problems(following("'after_last': 'lost', 'after_last_hours': 48, " + task)))
+                .containsExactly(at + ".after_last_task value_invalid");
+        assertThat(problems(following(task)))
+                .as("none, the default")
+                .containsExactly(at + ".after_last_task value_invalid");
+        assertThat(problems(following("'after_last': 'task', 'after_last_hours': 48, 'after_last_task': 'Call'")))
+                .containsExactly(at + ".after_last_task type_invalid");
+        assertThat(problems(following("'after_last': 'task', 'after_last_hours': 48,"
+                        + " 'after_last_task': {'title': 'Call', 'due_after_hours': 9000, 'to': 'admins'}")))
+                .containsExactlyInAnyOrder(
+                        at + ".after_last_task.due_after_hours value_invalid",
+                        at + ".after_last_task.to field_unknown");
+        assertThat(problems(json("{'schema_version': 1, 'stages': [{'key': 'new', 'name': 'New', 'timers': [{'type':"
+                        + " 'follow_up', 'after_hours': [4, 24], 'max_attempts': 2,"
+                        + " 'after_last_task': {'title': 'Call'}}]}, {'key': 'needs_human'}]}")))
+                .as("format v1 has none")
+                .containsExactly(at + ".after_last_task field_unknown");
+
+        WorkflowGraph.FollowUp read = WorkflowGraph.parse(
+                        following("'after_last': 'task', 'after_last_hours': 48, " + task))
+                .graph()
+                .followUp("new")
+                .orElseThrow();
+        assertThat(read.afterLast()).isEqualTo("task");
+        assertThat(read.hasFinalFiring()).isTrue();
+        assertThat(read.afterLastTask()).isEqualTo(new WorkflowGraph.TaskDefinition("Call the client", 4));
+        assertThat(StageTimers.finalFiringMoves(
+                        "new",
+                        WorkflowGraph.parse(following("'after_last': 'task', 'after_last_hours': 48, " + task))
+                                .graph()))
+                .as("a task's final firing moves no lead")
+                .isFalse();
+        assertThat(StageTimers.finalFiringMoves(
+                        "new",
+                        WorkflowGraph.parse(following("'after_last': 'lost', 'after_last_hours': 48"))
+                                .graph()))
+                .isTrue();
+    }
+
     @Test
     void formatV1HasNoneOfAFollowUpsNewMembers() {
         assertThat(
@@ -617,6 +738,12 @@ class ConfigFormatV2Tests {
     /** The smallest v2 config, with these steps in the stage new. */
     private static String v2Steps(String steps) {
         return v2("{'key': 'new', 'name': 'New', 'steps': [" + steps + "]}, {'key': 'needs_human'}");
+    }
+
+    /** The smallest v2 config, with a job step in new with these tasks and these other params. */
+    private static String jobTasks(String tasks, String... params) {
+        String others = params.length == 0 ? "" : ", " + String.join(", ", params);
+        return v2Steps("{'type': 'job', 'params': {'tasks': " + tasks + others + "}}");
     }
 
     /** The smallest v2 config, with an exit from new to Needs Human with these members. */

@@ -409,11 +409,13 @@ record RlsReleaseGate(
     }
 
     /**
-     * The restrictive policies on tasks (step 3.9b): staff see and write only the tasks of leads assigned to them; the
-     * system actor opens any task, an admin only as its creator, a staff member only as its creator and its owner.
+     * The restrictive policies on tasks (step 3.9b): staff see and write only the tasks of leads assigned to them, and
+     * since step 3.9c never an unowned one; the system actor opens any task, an admin only as its creator, a staff
+     * member only as its creator and its owner.
      */
     private static Set<String> taskPolicies() {
-        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (owner_membership_id IS NOT NULL)"
+                + " AND (EXISTS ( SELECT FROM northstar.leads l"
                 + " WHERE ((l.tenant_id = tasks.tenant_id) AND (l.id = tasks.lead_id) AND"
                 + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
         String own = "((current_setting('app.role'::text, true) = 'system'::text) OR"

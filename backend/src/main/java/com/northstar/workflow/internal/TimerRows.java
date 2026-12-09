@@ -32,14 +32,14 @@ class TimerRows {
     static final String CANCELLED = "cancelled";
 
     private static final String COLUMNS = """
-            id, lead_id, stage_entry_id, type, timer_key, attempt, step_index, step_action, action_id, started_at, due_at,
-            fire_at, job_id, status, reason, fired_at, held_since""";
+            id, lead_id, stage_entry_id, type, timer_key, attempt, step_index, step_action, action_id, task_id, started_at,
+            due_at, fire_at, job_id, status, reason, fired_at, held_since""";
 
     private static final String INSERT = """
             insert into northstar.timers
               (id, tenant_id, lead_id, stage_entry_id, type, timer_key, attempt, step_index, step_action, action_id,
-               started_at, due_at, fire_at, job_id)
-            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               task_id, started_at, due_at, fire_at, job_id)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             on conflict on constraint timers_key do nothing""";
 
     private static final String BY_KEY =
@@ -76,16 +76,21 @@ class TimerRows {
             where tenant_id = ? and id = ? and status in ('scheduled', 'fired')""";
 
     // The lead's open timers outside its current stage entry (timers_open_by_lead). Not an approval reminder (step
-    // 3.7d), which belongs to no stage entry and ends with its action.
+    // 3.7d) or an overdue timer (step 3.9c), which belong to no stage entry and end with their action or task.
     private static final String CANCEL_OUTSIDE_ENTRY = """
             update northstar.timers set status = 'cancelled', reason = ?
-            where tenant_id = ? and lead_id = ? and status in ('scheduled', 'fired') and action_id is null
+            where tenant_id = ? and lead_id = ? and status in ('scheduled', 'fired') and stage_entry_id is not null
               and stage_entry_id is distinct from ?""";
 
     // An action's open reminders (timers_by_action).
     private static final String CANCEL_REMINDERS = """
             update northstar.timers set status = 'cancelled', reason = ?
             where tenant_id = ? and action_id = ? and status in ('scheduled', 'fired')""";
+
+    // These tasks' open overdue timers (step 3.9c; timers_by_task).
+    private static final String CANCEL_OF_TASKS = """
+            update northstar.timers set status = 'cancelled', reason = ?
+            where tenant_id = ? and task_id = any (?) and status in ('scheduled', 'fired')""";
 
     // These actions' reminders, by action and attempt (timers_by_action), as the caller may see them.
     private static final String REMINDERS = """
@@ -137,8 +142,9 @@ class TimerRows {
 
     /**
      * A timer as stored; stepIndex and stepAction only on a step's timer (step 3.6c), actionId only on an approval
-     * reminder (step 3.7d, which has no stageEntryId), reason only when it has one, firedAt once it fired, heldSince only
-     * on one the business's paused automation held (step 3.8c).
+     * reminder (step 3.7d, which has no stageEntryId), taskId only on an overdue timer (step 3.9c, which has none
+     * either), reason only when it has one, firedAt once it fired, heldSince only on one the business's paused
+     * automation held (step 3.8c).
      */
     record Timer(
             UUID id,
@@ -150,6 +156,7 @@ class TimerRows {
             Integer stepIndex,
             String stepAction,
             UUID actionId,
+            UUID taskId,
             Instant startedAt,
             Instant dueAt,
             Instant fireAt,
@@ -167,8 +174,8 @@ class TimerRows {
 
     /**
      * A timer to schedule: everything but its status, which starts as scheduled. stepIndex and stepAction are a step's
-     * timer's (step 3.6c), both null on a follow-up's; an approval reminder (step 3.7d) names its action and no stage
-     * entry, every other timer a stage entry and no action.
+     * timer's (step 3.6c), both null on a follow-up's; an approval reminder (step 3.7d) names its action, an overdue
+     * timer (step 3.9c) its task, and neither a stage entry; every other timer names a stage entry only.
      */
     record NewTimer(
             UUID id,
@@ -180,6 +187,7 @@ class TimerRows {
             Integer stepIndex,
             String stepAction,
             UUID actionId,
+            UUID taskId,
             Instant startedAt,
             Instant dueAt,
             Instant fireAt,
@@ -188,8 +196,10 @@ class TimerRows {
         NewTimer {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(leadId, "leadId");
-            if ((stageEntryId == null) == (actionId == null)) {
-                throw new IllegalArgumentException("A timer names a stage entry, or (a reminder) an action");
+            int named = (stageEntryId == null ? 0 : 1) + (actionId == null ? 0 : 1) + (taskId == null ? 0 : 1);
+            if (named != 1) {
+                throw new IllegalArgumentException(
+                        "A timer names a stage entry, or (a reminder) an action, or (an overdue timer) a task");
             }
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(key, "key");
@@ -224,6 +234,7 @@ class TimerRows {
                         .param(timer.stepIndex())
                         .param(timer.stepAction())
                         .param(timer.actionId())
+                        .param(timer.taskId())
                         .param(utc(timer.startedAt()))
                         .param(utc(timer.dueAt()))
                         .param(utc(timer.fireAt()))
@@ -322,6 +333,16 @@ class TimerRows {
                 .param(Objects.requireNonNull(reason, "reason"))
                 .param(tenant())
                 .param(Objects.requireNonNull(actionId, "actionId"))
+                .update();
+    }
+
+    /** Cancels these tasks' open overdue timers (step 3.9c); returns how many. */
+    int cancelOfTasks(Collection<UUID> taskIds, String reason) {
+        if (taskIds.isEmpty()) return 0;
+        return jdbc.sql(CANCEL_OF_TASKS)
+                .param(Objects.requireNonNull(reason, "reason"))
+                .param(tenant())
+                .param(taskIds.toArray(UUID[]::new))
                 .update();
     }
 
@@ -443,6 +464,7 @@ class TimerRows {
                 row.getObject("step_index", Integer.class),
                 row.getString("step_action"),
                 row.getObject("action_id", UUID.class),
+                row.getObject("task_id", UUID.class),
                 row.getObject("started_at", OffsetDateTime.class).toInstant(),
                 row.getObject("due_at", OffsetDateTime.class).toInstant(),
                 row.getObject("fire_at", OffsetDateTime.class).toInstant(),

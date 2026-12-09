@@ -182,6 +182,7 @@ class AttentionService implements Attention {
             case TEMPLATE_CATEGORY_CHANGED ->
                 new TemplateCategoryChanged(
                         row.name(), row.language(), row.category(), row.previousCategory(), row.changedAt());
+            case OVERDUE_TASK -> new OverdueTask(row.dueAt());
         };
     }
 

@@ -16,7 +16,9 @@ import java.util.UUID;
  *
  * <p>Refusals: 403 {@code owner_not_allowed} (a staff member naming another owner), {@code not_task_owner}; 404; 409
  * {@code lead_closed} (a lead in Junk, Lost or Cancelled), {@code task_closed}; 422 {@code owner_not_active},
- * {@code owner_cannot_see_lead}. The title is the member's: toString leaves it out, and no log carries it.
+ * {@code owner_cannot_see_lead}. The title is the member's: toString leaves it out, and no log carries it. Since step
+ * 3.9c a task with a due time gets an overdue timer when it opens, cancelled when it is completed or cancelled; the engine
+ * opens tasks of its own, completed and cancelled here as a member's are (an unowned one by an admin only).
  */
 public interface LeadTasks {
 
@@ -46,7 +48,8 @@ public interface LeadTasks {
 
     /**
      * A task. status is {@code open}, {@code done} (completedAt set) or {@code cancelled} (cancelReason set);
-     * createdByMembershipId is null only for one the system opened (step 3.9c).
+     * createdByMembershipId is null only for one the system opened (step 3.9c), and ownerMembershipId only for such a
+     * task on a lead with no assignee (unowned: the admins' alone, which staff never see).
      */
     record Task(
             UUID id,
@@ -64,7 +67,6 @@ public interface LeadTasks {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(leadId, "leadId");
             Objects.requireNonNull(title, "title");
-            Objects.requireNonNull(ownerMembershipId, "ownerMembershipId");
             Objects.requireNonNull(status, "status");
             Objects.requireNonNull(createdAt, "createdAt");
         }

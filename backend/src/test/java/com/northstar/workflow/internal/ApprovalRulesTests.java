@@ -42,7 +42,6 @@ class ApprovalRulesTests {
                         Map.entry("hold_slot", "NONE/NONE"),
                         Map.entry("create_events", "NONE/NONE"),
                         Map.entry("assign_staff", "STAFF/NONE"),
-                        Map.entry("open_tasks", "NONE/NONE"),
                         Map.entry("send_delivery", "STAFF/STAFF"),
                         Map.entry("send_review_request", "NONE/NONE"),
                         Map.entry("send_thank_you", "NONE/NONE"),

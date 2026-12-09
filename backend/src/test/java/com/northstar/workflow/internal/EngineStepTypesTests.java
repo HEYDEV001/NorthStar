@@ -31,7 +31,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 
 /**
  * Every step type of workflow-spec.md section 5 through the engine's event processor (step 3.5c), with a fake executor
- * for each ({@link FakeStepExecutors}; {@code close}'s and {@code review_request}'s wrap the app's real ones), against
+ * for each ({@link FakeStepExecutors}; {@code close}'s, {@code review_request}'s and, since step 3.9c, {@code job}'s wrap the app's real ones), against
  * Postgres with RLS on: each type's every action created for the lead with its key, stage entry and recipient, and each
  * one moving the lead along an exit waiting for it (P1: the event processed twice creates each once); a step with no
  * actions of its own finishing at once; a failed action stopping the run; a quote waiting for review in approval mode
@@ -89,7 +89,7 @@ class EngineStepTypesTests {
     }
 
     @Test
-    void everyStepTypeHasOneExecutorHereAFakeWrappingTheRealOneForCloseAndTheReviewRequest() {
+    void everyStepTypeHasOneExecutorHereAFakeWrappingTheRealOneForCloseTheReviewRequestAndTheJob() {
         for (String type : ConfigFormatV1.STEPS.keySet()) {
             StepExecutor executor = executors.get(type).orElseThrow();
             assertThat(executor).as(type).isInstanceOf(FakeStepExecutors.Fake.class);
@@ -98,6 +98,8 @@ class EngineStepTypesTests {
                 assertThat(real).isInstanceOf(CloseStep.class);
             } else if ("review_request".equals(type)) {
                 assertThat(real).isInstanceOf(ReviewRequestStep.class);
+            } else if ("job".equals(type)) {
+                assertThat(real).as("since step 3.9c").isInstanceOf(JobStep.class);
             } else {
                 assertThat(real).as("%s is not built yet", type).isNull();
             }
@@ -154,7 +156,9 @@ class EngineStepTypesTests {
                 tried++;
             }
         }
-        assertThat(tried).as("every action name of section 5").isEqualTo(14);
+        assertThat(tried)
+                .as("every action name of section 5 (13 since step 3.9c: the job's tasks are no action)")
+                .isEqualTo(13);
     }
 
     @Test

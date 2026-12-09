@@ -11,9 +11,10 @@ import java.util.UUID;
 /**
  * What needs a person (step 3.8a, workflow-spec.md section 10, the Failed Actions screen of build-document.md): one
  * list, newest first, of failed actions, stopped steps, follow-up attempts that sent nothing, sends Meta later reported
- * failed, engine events that failed for good, and templates whose category Meta changed. For people only: an admin sees
+ * failed, engine events that failed for good, templates whose category Meta changed, and (step 3.9c) unowned tasks
+ * found overdue. For people only: an admin sees
  * every item of the business; a staff member the items of leads assigned to them; an item with no lead (and every
- * template) only admins. Each method runs in the caller's tenant scope, in its own transaction, or in the caller's when
+ * template and overdue task) only admins. Each method runs in the caller's tenant scope, in its own transaction, or in the caller's when
  * there is one (the API's, which claims the request's key in it).
  *
  * <p>Each item says how it is resolved: {@link Resolution#RETRY_OR_SKIP} (step 3.8b) for a failed action whose step
@@ -86,7 +87,9 @@ public interface Attention {
         /** An engine event that failed for good ({@code events}). */
         EVENT_FAILED("event_failed"),
         /** A template whose category Meta changed ({@code message_templates}); admins only. */
-        TEMPLATE_CATEGORY_CHANGED("template_category_changed");
+        TEMPLATE_CATEGORY_CHANGED("template_category_changed"),
+        /** An unowned task found overdue (step 3.9c, {@code tasks}); admins only. */
+        OVERDUE_TASK("overdue_task");
 
         private final String code;
 
@@ -169,7 +172,13 @@ public interface Attention {
 
     /** What an item's kind shows: IDs, fixed codes, counts and times only. */
     sealed interface Detail
-            permits FailedAction, StoppedStep, UnsentFollowUp, DeliveryFailed, EventFailed, TemplateCategoryChanged {}
+            permits FailedAction,
+                    StoppedStep,
+                    UnsentFollowUp,
+                    DeliveryFailed,
+                    EventFailed,
+                    TemplateCategoryChanged,
+                    OverdueTask {}
 
     /**
      * A failed action: its type; its step action's name, step index, step type and stage entry (null for an action no
@@ -238,7 +247,14 @@ public interface Attention {
         }
     }
 
-    /** An acknowledgement: its ID, the item's kind and ID, the member who acknowledged it, and when. */
+    /** An unowned task found overdue (step 3.9c): its due time. Never its title. */
+    record OverdueTask(Instant dueAt) implements Detail {
+
+        public OverdueTask {
+            Objects.requireNonNull(dueAt, "dueAt");
+        }
+    }
+
     /** What a Retry or Skip did (step 3.8b). */
     enum Outcome {
         RETRIED,
@@ -283,6 +299,7 @@ public interface Attention {
         }
     }
 
+    /** An acknowledgement: its ID, the item's kind and ID, the member who acknowledged it, and when. */
     record Acknowledged(UUID acknowledgementId, Kind kind, UUID id, UUID membershipId, Instant at) {
 
         public Acknowledged {

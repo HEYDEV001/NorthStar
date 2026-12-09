@@ -84,6 +84,7 @@ class StepRunner {
     private final StageTimers timers;
     private final TimerRows timerRows;
     private final TenantSettings settings;
+    private final EngineTasks tasks;
 
     StepRunner(
             StepRunRows rows,
@@ -94,7 +95,8 @@ class StepRunner {
             ClientMessages clients,
             StageTimers timers,
             TimerRows timerRows,
-            TenantSettings settings) {
+            TenantSettings settings,
+            EngineTasks tasks) {
         this.rows = rows;
         this.executors = executors;
         this.changes = changes;
@@ -104,6 +106,7 @@ class StepRunner {
         this.timers = timers;
         this.timerRows = timerRows;
         this.settings = settings;
+        this.tasks = tasks;
     }
 
     /**
@@ -550,6 +553,25 @@ class StepRunner {
                 return;
             }
             timers.scheduleStep(leadId, entry, step.type(), index, name, key(name), startedAt, delay);
+        }
+
+        @Override
+        public void openTask(int n, String title, Duration dueAfter, Duration overdueAfter) {
+            Objects.requireNonNull(title, "title");
+            Objects.requireNonNull(overdueAfter, "overdueAfter");
+            if (!ConfigFormatV2.TASK_STEPS.contains(step.type())) {
+                throw new IllegalArgumentException("Step type " + step.type() + " opens no tasks");
+            }
+            if (n < 0) throw new IllegalArgumentException("A task's place in its step's list is never negative");
+            if ((dueAfter != null && dueAfter.isNegative()) || overdueAfter.isNegative()) {
+                throw new IllegalArgumentException("A task's durations are never negative");
+            }
+            tasks.open(
+                    leadId,
+                    "step:" + entry + ":" + index + ":task:" + n,
+                    title,
+                    dueAfter == null ? null : startedAt.plus(dueAfter),
+                    overdueAfter);
         }
 
         private Optional<ActionView> refuse(String code) {
