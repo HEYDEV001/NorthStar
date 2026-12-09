@@ -50,6 +50,14 @@ public interface EngineMoves {
      */
     Result toJunkByFilterRule(UUID leadId, String ruleId, Trigger trigger);
 
+    /**
+     * Moves a returning contact's lead from New to Qualifying (step 3.10, W2, workflow-spec.md section 3), once: only
+     * while it is in New in {@code firstEntry}, the stage entry it was created in; a lead that has moved since is
+     * unchanged, and a version that does not declare Qualifying does not allow it. The caller decides the lead is a
+     * returning contact's, not entered by hand, that has never left New, on a client's message.
+     */
+    Result returning(UUID leadId, Trigger trigger, UUID firstEntry);
+
     /** What a move did. */
     enum Result {
         /** The lead moved. */

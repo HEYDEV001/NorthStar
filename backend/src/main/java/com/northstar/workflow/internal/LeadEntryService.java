@@ -10,6 +10,7 @@ import com.northstar.workflow.LeadIntake;
 import com.northstar.workflow.LeadOrigin;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -36,16 +37,27 @@ class LeadEntryService implements LeadEntry {
               (id, tenant_id, contact_id, workflow_version_id, stage, origin, assigned_membership_id, stage_entry_id)
             values (?, ?, ?, ?, ?, ?, ?, ?)
             on conflict (tenant_id, contact_id) where closed_at is null and deleted_at is null do nothing
-            returning created_at""";
+            returning created_at, returning_from_lead_id is not null as returning""";
 
     private static final String OPEN_LEAD = """
             select id from northstar.leads
             where tenant_id = ? and contact_id = ? and closed_at is null and deleted_at is null""";
 
+    // Whether the lead is a returning contact's (step 3.10), never the earlier lead's ID.
     private static final String LEAD = """
             select id, contact_id, conversation_id, workflow_version_id, stage, previous_stage, stage_entered_at,
-                   closed_at, version, origin, assigned_membership_id, created_at
+                   closed_at, version, origin, assigned_membership_id, created_at,
+                   returning_from_lead_id is not null as returning
             from northstar.leads where tenant_id = ? and id = ? and deleted_at is null""";
+
+    // The contact's other leads (step 3.10): RLS applies to both sides, so a staff member reads only their own.
+    private static final String EARLIER_LEADS = """
+            select e.id, e.workflow_version_id, e.stage, e.created_at, e.closed_at
+            from northstar.leads l
+            join northstar.leads e on e.tenant_id = l.tenant_id and e.contact_id = l.contact_id and e.id <> l.id
+            where l.tenant_id = ? and l.id = ? and l.deleted_at is null and e.deleted_at is null
+            order by e.created_at desc, e.id desc
+            limit ?""";
 
     private final JdbcClient jdbc;
     private final StageChanges changes;
@@ -84,7 +96,7 @@ class LeadEntryService implements LeadEntry {
         UUID tenant = memberTenant();
         // Its first timeline row's ID is its first stage entry (step 3.5a).
         UUID entry = UUID.randomUUID();
-        Optional<OffsetDateTime> created = jdbc.sql(INSERT_LEAD)
+        Optional<Created> created = jdbc.sql(INSERT_LEAD)
                 .param(leadId)
                 .param(tenant)
                 .param(contactId)
@@ -93,7 +105,8 @@ class LeadEntryService implements LeadEntry {
                 .param(LeadOrigin.MANUAL.code())
                 .param(assignedMembershipId)
                 .param(entry)
-                .query((row, n) -> row.getObject(1, OffsetDateTime.class))
+                .query((row, n) ->
+                        new Created(row.getObject("created_at", OffsetDateTime.class), row.getBoolean("returning")))
                 .optional();
         boolean opened = created.isPresent();
         if (opened) {
@@ -107,11 +120,13 @@ class LeadEntryService implements LeadEntry {
                     contactId,
                     workflowVersionId,
                     LeadIntake.FIRST_STAGE,
+                    // A returning contact's lead is marked by the database (step 3.10), whatever the member may see.
+                    created.get().returning(),
                     StageChanges.Actor.staff(me),
                     new StageChanges.Cause(null, null, null));
             // So the engine sees it (step 3.4a): an inbound lead's first message.received says the same.
             events.recordLeadCreated(
-                    new EngineEvents.LeadCreated(leadId, me, created.get().toInstant()));
+                    new EngineEvents.LeadCreated(leadId, me, created.get().at().toInstant()));
         }
         return opened;
     }
@@ -145,10 +160,47 @@ class LeadEntryService implements LeadEntry {
                         row.getInt("version"),
                         row.getString("origin"),
                         row.getObject("assigned_membership_id", UUID.class),
-                        instant(row.getObject("created_at", OffsetDateTime.class))))
+                        instant(row.getObject("created_at", OffsetDateTime.class)),
+                        row.getBoolean("returning")))
                 .optional()
                 .map(lead -> lead.view(graphs.stageNames(tenant, lead.workflowVersionId(), lead.id())));
     }
+
+    @Override
+    public List<EarlierLead> earlierLeads(UUID leadId) {
+        Objects.requireNonNull(leadId, "leadId");
+        UUID tenant = memberTenant();
+        List<StoredEarlierLead> stored = jdbc.sql(EARLIER_LEADS)
+                .param(tenant)
+                .param(leadId)
+                .param(MAX_EARLIER_LEADS)
+                .query((row, n) -> new StoredEarlierLead(
+                        row.getObject("id", UUID.class),
+                        row.getObject("workflow_version_id", UUID.class),
+                        row.getString("stage"),
+                        instant(row.getObject("created_at", OffsetDateTime.class)),
+                        instant(row.getObject("closed_at", OffsetDateTime.class))))
+                .list();
+        // Each lead's stage name from its own version, read once per version.
+        Map<UUID, Map<String, String>> names = new HashMap<>();
+        return stored.stream()
+                .map(lead -> new EarlierLead(
+                        lead.id(),
+                        lead.stage(),
+                        names.computeIfAbsent(
+                                        lead.workflowVersionId(),
+                                        version -> graphs.stageNames(tenant, version, lead.id()))
+                                .get(lead.stage()),
+                        lead.createdAt(),
+                        lead.closedAt()))
+                .toList();
+    }
+
+    private record StoredEarlierLead(
+            UUID id, UUID workflowVersionId, String stage, Instant createdAt, Instant closedAt) {}
+
+    /** A lead just inserted: when, and whether the database marked it as a returning contact's (step 3.10). */
+    private record Created(OffsetDateTime at, boolean returning) {}
 
     /** A lead as stored, before its stage names are read from its version. */
     private record StoredLead(
@@ -163,7 +215,8 @@ class LeadEntryService implements LeadEntry {
             int version,
             String origin,
             UUID assignedMembershipId,
-            Instant createdAt) {
+            Instant createdAt,
+            boolean returning) {
 
         LeadView view(Map<String, String> names) {
             return new LeadView(
@@ -180,7 +233,8 @@ class LeadEntryService implements LeadEntry {
                     version,
                     origin,
                     assignedMembershipId,
-                    createdAt);
+                    createdAt,
+                    returning);
         }
     }
 

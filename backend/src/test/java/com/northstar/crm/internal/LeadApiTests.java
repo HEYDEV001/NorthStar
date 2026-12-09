@@ -550,6 +550,91 @@ class LeadApiTests {
         assertThat(rowCount(foreign)).isZero();
     }
 
+    // Returning contacts (step 3.10)
+
+    @Test
+    void W2_aLeadShowsWhetherItIsReturningAndItsContactsEarlierLeadsNewestFirst() {
+        Team team = team(WITH_COMPLETED);
+        UUID contact = data.contact(team.tenant());
+        UUID completed = leadOf(team, contact, "completed", 3, team.staff());
+        UUID lost = leadOf(team, contact, "lost", 2, team.staff());
+        UUID deleted = leadOf(team, contact, "junk", 1, team.staff());
+        admin.sql("update northstar.leads set deleted_at = now() where id = :id")
+                .param("id", deleted)
+                .update();
+        UUID lead = leadOf(team, contact, "new", 0, team.staff());
+
+        JsonNode read = json(get(team.adminUser(), "/api/v1/leads/" + lead), 200);
+
+        assertThat(read.get("returning").booleanValue())
+                .as("its latest earlier lead not deleted is Lost")
+                .isTrue();
+        assertThat(earlier(read))
+                .as("newest first, the deleted one aside")
+                .containsExactly(lost + "|lost|Lost", completed + "|completed|Delivered");
+        JsonNode first = read.get("earlierLeads").get(0);
+        assertThat(first.get("createdAt").stringValue()).endsWith("Z");
+        assertThat(first.get("closedAt").stringValue()).endsWith("Z");
+        assertThat(body(get(team.adminUser(), "/api/v1/leads/" + lead)))
+                .as("the mark itself is never in a response")
+                .doesNotContain("returningFrom")
+                .doesNotContain(deleted.toString());
+
+        JsonNode back = json(get(team.adminUser(), "/api/v1/leads/" + lost), 200);
+        assertThat(back.get("returning").booleanValue())
+                .as("its own earlier lead is Completed")
+                .isFalse();
+        assertThat(earlier(back))
+                .as("the contact's other leads, the newer one included")
+                .containsExactly(lead + "|new|New", completed + "|completed|Delivered");
+        UUID alone = data.leadInStage(team.tenant(), team.version(), team.staff(), "new", null);
+        JsonNode none = json(get(team.adminUser(), "/api/v1/leads/" + alone), 200);
+        assertThat(none.get("returning").booleanValue()).isFalse();
+        assertThat(none.get("earlierLeads").isArray()).isTrue();
+        assertThat(none.get("earlierLeads").isEmpty()).isTrue();
+    }
+
+    @Test
+    void P11_aStaffMembersLeadListsOnlyTheEarlierLeadsTheyCanSeeAndNeverAnotherMembersLeadsId(CapturedOutput output) {
+        Team team = team(WITH_COMPLETED);
+        UUID contact = data.contact(team.tenant());
+        UUID mine = leadOf(team, contact, "completed", 3, team.staff());
+        UUID colleagues = leadOf(team, contact, "lost", 2, team.colleague());
+        UUID lead = leadOf(team, contact, "new", 0, team.staff());
+
+        MvcTestResult result = get(team.staffUser(), "/api/v1/leads/" + lead);
+        JsonNode read = json(result, 200);
+
+        assertThat(read.get("returning").booleanValue())
+                .as("returning from the colleague's Lost lead, which it does not name")
+                .isTrue();
+        assertThat(earlier(read)).containsExactly(mine + "|completed|Delivered");
+        assertThat(body(result))
+                .as("no ID of a lead the staff member cannot see, anywhere in the response")
+                .doesNotContain(colleagues.toString());
+        assertThat(output.getAll()).as("nor in a log line").doesNotContain(colleagues.toString());
+        assertThat(earlier(json(get(team.adminUser(), "/api/v1/leads/" + lead), 200)))
+                .as("the admin sees both")
+                .containsExactly(colleagues + "|lost|Lost", mine + "|completed|Delivered");
+    }
+
+    @Test
+    void P9_anotherBusinesssLeadsForTheSamePhoneNeverShowOnALead() {
+        Team team = team();
+        Team other = team();
+        String phone = phone();
+        UUID contact = data.contact(team.tenant(), phone, "Asha");
+        UUID theirs = leadOf(other, data.contact(other.tenant(), phone, "Asha"), "lost", 1, other.staff());
+        UUID lead = leadOf(team, contact, "new", 0, team.staff());
+
+        MvcTestResult result = get(team.adminUser(), "/api/v1/leads/" + lead);
+        JsonNode read = json(result, 200);
+
+        assertThat(read.get("returning").booleanValue()).isFalse();
+        assertThat(read.get("earlierLeads").isEmpty()).isTrue();
+        assertThat(body(result)).doesNotContain(theirs.toString());
+    }
+
     // Helpers
 
     /** status|body of GET lead, POST stage and GET timeline, the request ID fixed so bodies compare. */
@@ -624,6 +709,36 @@ class LeadApiTests {
     /** A random 10-digit Indian mobile, as a member types it. */
     private static String phone() {
         return "+91" + (9_000_000_000L + (long) (Math.random() * 999_999_999L));
+    }
+
+    /** A lead of the contact in this stage, created (and closed, in a closing stage) this many hours ago. */
+    private UUID leadOf(Team team, UUID contact, String stage, int hoursAgo, UUID assignee) {
+        java.sql.Timestamp at = java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(hoursAgo * 3600L));
+        return admin.sql("""
+                        insert into northstar.leads
+                          (tenant_id, contact_id, workflow_version_id, stage, origin, assigned_membership_id, created_at,
+                           closed_at)
+                        values (:t, :contact, :version, :stage, 'direct', :assignee, :at,
+                                case when :stage in ('junk', 'lost', 'completed', 'cancelled') then cast(:at as timestamptz) end)
+                        returning id""")
+                .param("t", team.tenant())
+                .param("contact", contact)
+                .param("version", team.version())
+                .param("stage", stage)
+                .param("assignee", assignee)
+                .param("at", at)
+                .query(UUID.class)
+                .single();
+    }
+
+    /** A lead response's earlier leads, each id|stage|stageName. */
+    private static List<String> earlier(JsonNode lead) {
+        List<String> earlier = new ArrayList<>();
+        for (JsonNode each : lead.get("earlierLeads")) {
+            earlier.add(each.get("id").stringValue() + "|" + each.get("stage").stringValue() + "|"
+                    + each.get("stageName").stringValue());
+        }
+        return earlier;
     }
 
     private UUID contactOf(UUID lead) {
@@ -707,6 +822,15 @@ class LeadApiTests {
                    {"key": "cancelled"}, {"key": "junk"}, {"key": "lost"}, {"key": "needs_human"}
                  ]}""";
     }
+
+    // Completed under the business's own name (step 3.10's earlier leads show each lead's stage name).
+    private static final String WITH_COMPLETED = """
+            {"schema_version": 1, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "qualifying", "on": "message.received"}]},
+               {"key": "qualifying", "name": "Qualifying", "exits": [{"to": "completed", "on": "staff.action"}]},
+               {"key": "completed", "name": "Delivered"}, {"key": "junk"}, {"key": "lost"}, {"key": "needs_human"}
+             ]}""";
 
     private static final String SCHEMA_VERSION_3 = """
             {"schema_version": 3, "stages": [{"key": "new", "name": "New"}, {"key": "qualifying", "name": "Qualifying"},

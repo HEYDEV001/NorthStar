@@ -260,8 +260,8 @@ class StageChanges {
 
     /**
      * A new lead's first row (— → New, kind {@code created}), in the transaction that creates it, at the lead's own
-     * creation time, with this ID: the lead's first stage entry (step 3.5a), which the caller inserted it with. Returns
-     * it.
+     * creation time, with this ID: the lead's first stage entry (step 3.5a), which the caller inserted it with. A
+     * returning contact's lead (step 3.10, W2) adds {@code returning: true}, never naming the earlier lead. Returns it.
      */
     UUID recordCreated(
             UUID id,
@@ -270,6 +270,7 @@ class StageChanges {
             UUID contactId,
             UUID workflowVersionId,
             String stage,
+            boolean returning,
             Actor actor,
             Cause cause) {
         ObjectNode data = json.createObjectNode();
@@ -280,6 +281,7 @@ class StageChanges {
         data.put("forced", false);
         data.put("workflow_version_id", workflowVersionId.toString());
         data.put("lead_version", 0);
+        if (returning) data.put("returning", true);
         return insert(id, tenant, leadId, contactId, actor, cause, MoveKind.CREATED, data, null);
     }
 

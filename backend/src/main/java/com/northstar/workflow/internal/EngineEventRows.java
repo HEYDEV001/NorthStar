@@ -104,6 +104,22 @@ class EngineEventRows {
      */
     record LeadRef(UUID contactId, UUID conversationId, UUID workflowVersionId, String stage, UUID stageEntryId) {}
 
+    // A returning contact's lead (step 3.10) not entered by hand, that has never left New: its only stage change is its
+    // creation, which started its stage entry. Whether, never which earlier lead.
+    private static final String RETURNING_NEVER_MOVED = """
+            select exists (
+              select 1
+              from northstar.leads l
+              join northstar.timeline_events created
+                on created.tenant_id = l.tenant_id and created.lead_id = l.id and created.id = l.stage_entry_id
+               and created.type = 'stage_changed' and created.summary = 'created'
+              where l.tenant_id = ? and l.id = ? and l.deleted_at is null
+                and l.stage = 'new' and l.origin <> 'manual' and l.returning_from_lead_id is not null
+                and not exists (
+                  select 1 from northstar.timeline_events moved
+                  where moved.tenant_id = l.tenant_id and moved.lead_id = l.id and moved.type = 'stage_changed'
+                    and moved.summary <> 'created'))""";
+
     private final JdbcClient jdbc;
 
     EngineEventRows(JdbcClient jdbc) {
@@ -206,6 +222,19 @@ class EngineEventRows {
                         row.getString("stage"),
                         row.getObject("stage_entry_id", UUID.class)))
                 .optional();
+    }
+
+    /**
+     * Whether the lead is a returning contact's (step 3.10, W2), not entered by hand, and has never left New since it
+     * was created (a take over's Needs Human and its hand back included): the lead the engine moves on to Qualifying at
+     * a client's message.
+     */
+    boolean returningNeverMoved(UUID leadId) {
+        return jdbc.sql(RETURNING_NEVER_MOVED)
+                .param(tenant())
+                .param(leadId)
+                .query(Boolean.class)
+                .single();
     }
 
     /** The IDs of the tenant's due heads (see {@link #DUE_HEADS}), oldest first, at most {@code limit}. */

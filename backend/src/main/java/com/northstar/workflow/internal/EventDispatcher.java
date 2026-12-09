@@ -28,7 +28,7 @@ import tools.jackson.databind.json.JsonMapper;
  * whatever the lead's stage: a take over moves the lead to Needs Human and a hand back returns it; a member's stage move,
  * or a rejection's move to Needs Human (step 3.7b), is a move already made; a member's Retry or Skip of a stopped step
  * (step 3.8b) is already done and follows no exit; an opt-out never changes stage. A step action's result for an earlier stage entry moves
- * nothing. Every other event follows the stage's exits ({@link EngineMoves#followExit}), unless automation is paused
+ * nothing. A client's message to a returning contact's lead still in New (step 3.10) moves it on to Qualifying first. Every other event follows the stage's exits ({@link EngineMoves#followExit}), unless automation is paused
  * for the lead's conversation, when nothing moves.
  *
  * <p>Then, for the lead as it now is: the side stages' effects of a move ({@link StageEffects}); while automation runs,
@@ -151,6 +151,11 @@ class EventDispatcher {
             default -> {}
         }
         if (paused(before)) return EventOutcome.AUTOMATION_PAUSED;
+        if (EngineEventsService.MESSAGE_RECEIVED.equals(event.type())) {
+            // A returning contact's lead moves on from New before New's exits and steps (step 3.10, W2), once.
+            EngineMoves.Result returning = returning(leadId, trigger, before);
+            if (returning == EngineMoves.Result.MOVED) return EventOutcome.MOVED;
+        }
         EngineMoves.Result exit = moves.followExit(leadId, trigger);
         if (fired != null && exit != EngineMoves.Result.MOVED && TimerRows.FIRED.equals(fired.status())) {
             // A follow-up's final firing (step 3.6b) moves the lead when no exit on its event did.
@@ -164,6 +169,22 @@ class EventDispatcher {
             }
         }
         return EventOutcome.of(exit);
+    }
+
+    /**
+     * The returning move (step 3.10, W2, workflow-spec.md section 3), under the locks the event already holds: for a
+     * returning contact's lead not entered by hand that has never left New, when its version declares Qualifying. Null
+     * when it does not apply, so New's exits decide.
+     */
+    private EngineMoves.Result returning(UUID leadId, Trigger trigger, EngineEventRows.LeadRef before) {
+        if (!ConfigFormatV1.NEW.equals(before.stage()) || before.stageEntryId() == null) return null;
+        if (!rows.returningNeverMoved(leadId)) return null;
+        Optional<WorkflowGraph> graph =
+                graphs.forLead(TenantScope.require().tenantId(), before.workflowVersionId(), leadId);
+        if (graph.isEmpty() || !graph.get().declares(StageRules.RETURNING_TO)) return null;
+        // The engine's own move, as the system, on the client's message (workflow-spec.md section 3).
+        Trigger system = new Trigger(trigger.eventType(), trigger.eventId(), Actor.SYSTEM, null, trigger.eventFields());
+        return moves.returning(leadId, system, before.stageEntryId());
     }
 
     private void afterEvent(

@@ -1,6 +1,7 @@
 package com.northstar.workflow;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -34,10 +35,21 @@ public interface LeadEntry {
     Optional<LeadView> lead(UUID leadId);
 
     /**
+     * The lead's contact's other leads that the caller can see (step 3.10, W2): an admin all, a staff member only those
+     * assigned to them (RLS); deleted ones aside, newest first by creation time, then ID, at most
+     * {@value #MAX_EARLIER_LEADS}. Empty for a lead the caller cannot see, a deleted one or none.
+     */
+    List<EarlierLead> earlierLeads(UUID leadId);
+
+    /** At most this many earlier leads are listed on a lead (step 3.10). */
+    int MAX_EARLIER_LEADS = 20;
+
+    /**
      * A lead as the leads API answers with it (steps 2.10 and 3.3b). conversationId, assignedMembershipId, previousStage
      * (set only in Needs Human) and closedAt (set only in a closing stage) may be null. The stage names come from the
      * lead's own version, a reserved stage's default when it has none; they are null for a version the engine cannot
-     * run.
+     * run. returning is true for a returning contact's lead (step 3.10, W2); the earlier lead it returns from is never
+     * named here.
      */
     record LeadView(
             UUID id,
@@ -53,11 +65,23 @@ public interface LeadEntry {
             int version,
             String origin,
             UUID assignedMembershipId,
-            Instant createdAt) {
+            Instant createdAt,
+            boolean returning) {
 
         public LeadView {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(contactId, "contactId");
+        }
+    }
+
+    /**
+     * Another lead of the same contact (step 3.10, W2): its stage, with the name from its own version (null for a
+     * version the engine cannot run), when it was created and when it closed (null while open).
+     */
+    record EarlierLead(UUID id, String stage, String stageName, Instant createdAt, Instant closedAt) {
+
+        public EarlierLead {
+            Objects.requireNonNull(id, "id");
         }
     }
 }

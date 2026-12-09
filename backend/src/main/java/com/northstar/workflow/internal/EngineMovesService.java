@@ -143,6 +143,20 @@ class EngineMovesService implements EngineMoves {
         });
     }
 
+    @Override
+    public Result returning(UUID leadId, Trigger trigger, UUID firstEntry) {
+        Objects.requireNonNull(firstEntry, "firstEntry");
+        return run(leadId, trigger, null, null, (graph, lead) -> {
+            // At most once (step 3.10): only from New, in the entry the lead was created in.
+            if (!ConfigFormatV1.NEW.equals(lead.stage()) || !firstEntry.equals(lead.stageEntryId())) {
+                return new Unchanged();
+            }
+            if (!graph.declares(lead.stage())) return new NotAllowed(LEAD_STAGE_NOT_IN_VERSION);
+            if (!graph.declares(StageRules.RETURNING_TO)) return new NotAllowed(STAGE_UNKNOWN);
+            return new Change(StageRules.RETURNING_TO, MoveKind.RETURNING);
+        });
+    }
+
     /** One of the engine's own moves from any open, declared stage (workflow-spec.md section 3). */
     private static Plan openStageTo(WorkflowGraph graph, LeadRow lead, String to, MoveKind kind) {
         if (!graph.declares(lead.stage())) return new NotAllowed(LEAD_STAGE_NOT_IN_VERSION);
