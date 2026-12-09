@@ -1,6 +1,7 @@
 package com.northstar.crm.internal;
 
 import com.northstar.contacts.ManualContacts.ContactView;
+import com.northstar.workflow.LeadEntry;
 import com.northstar.workflow.LeadEntry.LeadView;
 import com.northstar.workflow.LeadTasks;
 import com.northstar.workflow.LeadTimers;
@@ -24,7 +25,9 @@ final class LeadResponses {
      * A lead and its contact (steps 2.10 and 3.3b). conversationId stays null until the client writes (step 2.4b links
      * it then); previousStage is set only in Needs Human, closedAt only in a closing stage; the stage names come from the
      * lead's own version, null for a version the engine cannot run. openTimers are its scheduled timers, by fire time
-     * (step 3.9a); openTasks its open tasks, by due time with none last (step 3.9b).
+     * (step 3.9a); openTasks its open tasks, by due time with none last (step 3.9b). returning is true for a returning
+     * contact's lead, and earlierLeads are the contact's other leads the caller can see, newest first (step 3.10, W2):
+     * never the ID of a lead the caller cannot see.
      */
     record LeadResponse(
             UUID id,
@@ -42,10 +45,16 @@ final class LeadResponses {
             Instant createdAt,
             ContactResponse contact,
             List<OpenTimerResponse> openTimers,
-            List<NoteTaskResponses.TaskResponse> openTasks) {
+            List<NoteTaskResponses.TaskResponse> openTasks,
+            boolean returning,
+            List<EarlierLeadResponse> earlierLeads) {
 
         static LeadResponse of(
-                LeadView lead, ContactView contact, List<LeadTimers.OpenTimer> timers, List<LeadTasks.Task> tasks) {
+                LeadView lead,
+                ContactView contact,
+                List<LeadTimers.OpenTimer> timers,
+                List<LeadTasks.Task> tasks,
+                List<LeadEntry.EarlierLead> earlier) {
             return new LeadResponse(
                     lead.id(),
                     lead.stage(),
@@ -62,7 +71,18 @@ final class LeadResponses {
                     lead.createdAt(),
                     ContactResponse.of(contact),
                     timers.stream().map(OpenTimerResponse::of).toList(),
-                    tasks.stream().map(NoteTaskResponses.TaskResponse::of).toList());
+                    tasks.stream().map(NoteTaskResponses.TaskResponse::of).toList(),
+                    lead.returning(),
+                    earlier.stream().map(EarlierLeadResponse::of).toList());
+        }
+    }
+
+    /** Another lead of the same contact that the caller can see (step 3.10, W2). */
+    record EarlierLeadResponse(UUID id, String stage, String stageName, Instant createdAt, Instant closedAt) {
+
+        static EarlierLeadResponse of(LeadEntry.EarlierLead lead) {
+            return new EarlierLeadResponse(
+                    lead.id(), lead.stage(), lead.stageName(), lead.createdAt(), lead.closedAt());
         }
     }
 

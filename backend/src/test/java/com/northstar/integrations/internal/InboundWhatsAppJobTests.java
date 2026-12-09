@@ -264,8 +264,11 @@ class InboundWhatsAppJobTests {
             assertThat(previous.stage()).as("the old lead and its history stay").isEqualTo(closing);
             assertThat(previous.closed()).isTrue();
             assertThat(fresh.stage())
-                    .as("in New; 3.10 moves returning contacts on")
+                    .as("in New, as every lead (the engine moves a returning one on, step 3.10)")
                     .isEqualTo("new");
+            assertThat(returningFrom(fresh.id()))
+                    .as("%s: Lost, Junk and Cancelled make a returning contact, Completed a repeat customer", closing)
+                    .isEqualTo(closing.equals("completed") ? null : old);
             assertThat(fresh.closed()).isFalse();
             assertThat(fresh.conversationId())
                     .as("same contact, same conversation")
@@ -273,6 +276,15 @@ class InboundWhatsAppJobTests {
             assertThat(count("conversations", business.tenant())).isOne();
             assertThat(engineEvent(business.tenant(), message.wamid()).leadId()).isEqualTo(fresh.id());
         }
+    }
+
+    /** The earlier lead a returning contact's lead returns from (step 3.10), read as the table owner. */
+    private UUID returningFrom(UUID lead) {
+        return admin.sql("select returning_from_lead_id from northstar.leads where id = :id")
+                .param("id", lead)
+                .query((row, n) -> row.getObject(1, UUID.class))
+                .list()
+                .getFirst();
     }
 
     // P3: one lead, one transaction

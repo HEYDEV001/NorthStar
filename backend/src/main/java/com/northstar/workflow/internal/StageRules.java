@@ -18,6 +18,9 @@ final class StageRules {
     /** Restoring a Junk lead sends it to Qualifying (workflow-spec.md section 4), when the version declares it. */
     static final String RESTORE_TO = "qualifying";
 
+    /** A returning contact's lead moves on from New to Qualifying (step 3.10, W2), when the version declares it. */
+    static final String RETURNING_TO = "qualifying";
+
     /**
      * Exits on these events only move on a verified event, never by a member's hand (decided 28 Nov 2026): a lead is
      * never booked, or its payment taken as failed, expired or refunded, because someone clicked. An admin's forced

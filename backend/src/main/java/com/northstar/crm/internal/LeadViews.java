@@ -29,13 +29,17 @@ class LeadViews {
     }
 
     /**
-     * The lead, its contact, its scheduled timers and its open tasks, or empty for one the caller cannot see, a deleted
-     * one or none.
+     * The lead, its contact, its scheduled timers, its open tasks and its contact's earlier leads the caller can see
+     * (step 3.10), or empty for one the caller cannot see, a deleted one or none.
      */
     Optional<LeadResponse> lead(UUID leadId) {
         return leads.lead(leadId)
                 .flatMap(lead -> contacts.contact(lead.contactId())
-                        .map(contact ->
-                                LeadResponse.of(lead, contact, timers.open(lead.id()), tasks.openOf(lead.id()))));
+                        .map(contact -> LeadResponse.of(
+                                lead,
+                                contact,
+                                timers.open(lead.id()),
+                                tasks.openOf(lead.id()),
+                                leads.earlierLeads(lead.id()))));
     }
 }

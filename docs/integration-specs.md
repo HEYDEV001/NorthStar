@@ -65,7 +65,9 @@ How step 2.4b processes a stored WhatsApp message (step 6; decided 20 Nov 2026):
   `processed_at`. A failure anywhere rolls all of it back.
 - **The lead.** A contact's open lead is joined, and linked to the conversation if it had none (W1). Otherwise a new
   lead opens in New on the tenant's one published workflow version, with the conversation's assignee (W2: a contact
-  whose lead closed gets a new lead on the same contact and conversation). Reactions and system messages never open a
+  whose lead closed gets a new lead on the same contact and conversation; since step 3.10 one whose latest
+  earlier lead is Lost, Junk or Cancelled is marked returning, and the engine moves it to Qualifying,
+  `workflow-spec.md` section 3). Reactions and system messages never open a
   lead. With no single published workflow, everything else is stored, no lead opens, and the row is closed as
   `no_published_workflow` with a WARN line.
 - **A message already stored** (a replay with `processed_at` cleared) closes the row and writes nothing else, so an old

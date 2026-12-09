@@ -43,14 +43,15 @@ class LeadIntakeService implements LeadIntake {
             update northstar.leads set conversation_id = ?, version = version + 1
             where tenant_id = ? and id = ? and conversation_id is null""";
 
-    // The one-open-lead-per-contact index (data-model.md section 13) is the conflict target.
+    // The one-open-lead-per-contact index (data-model.md section 13) is the conflict target. leads_mark_returning sets
+    // returning_from_lead_id (step 3.10); only whether it is set is read back, never the earlier lead's ID.
     private static final String INSERT_LEAD = """
             insert into northstar.leads
               (tenant_id, contact_id, conversation_id, workflow_version_id, stage, origin, assigned_membership_id,
                stage_entry_id)
             values (?, ?, ?, ?, ?, ?, ?, ?)
             on conflict (tenant_id, contact_id) where closed_at is null and deleted_at is null do nothing
-            returning id""";
+            returning id, returning_from_lead_id is not null as returning""";
 
     // The trigger of an inbound lead's creation (workflow-spec.md section 6).
     private static final String MESSAGE_RECEIVED = "message.received";
@@ -106,7 +107,7 @@ class LeadIntakeService implements LeadIntake {
         UUID tenant = systemTenant();
         // Its first timeline row's ID is its first stage entry (step 3.5a).
         UUID entry = UUID.randomUUID();
-        Optional<UUID> created = jdbc.sql(INSERT_LEAD)
+        Optional<Created> created = jdbc.sql(INSERT_LEAD)
                 .param(tenant)
                 .param(lead.contactId())
                 .param(lead.conversationId())
@@ -115,25 +116,29 @@ class LeadIntakeService implements LeadIntake {
                 .param(lead.origin().code())
                 .param(lead.assignedMembershipId())
                 .param(entry)
-                .query(UUID.class)
+                .query((row, n) -> new Created(row.getObject("id", UUID.class), row.getBoolean("returning")))
                 .optional();
         if (created.isPresent()) {
-            // Its first timeline row (step 3.3): the client's message opened it.
+            // Its first timeline row (step 3.3): the client's message opened it; a returning contact's says so (3.10).
             changes.recordCreated(
                     entry,
                     tenant,
-                    created.get(),
+                    created.get().id(),
                     lead.contactId(),
                     lead.workflowVersionId(),
                     FIRST_STAGE,
+                    created.get().returning(),
                     StageChanges.Actor.of("contact"),
                     new StageChanges.Cause(MESSAGE_RECEIVED, "messages", lead.messageId()));
-            return new OpenLead(created.get(), lead.conversationId(), lead.assignedMembershipId(), true);
+            return new OpenLead(created.get().id(), lead.conversationId(), lead.assignedMembershipId(), true);
         }
         OpenLead existing = findOpenLead(lead.contactId())
                 .orElseThrow(() -> new IllegalStateException("The open lead that blocked the insert is gone"));
         return linkConversation(existing, lead.conversationId());
     }
+
+    /** A lead just inserted, and whether the database marked it as a returning contact's (step 3.10). */
+    private record Created(UUID id, boolean returning) {}
 
     private static RowMapper<OpenLead> lead(boolean created) {
         return (row, index) -> new OpenLead(
