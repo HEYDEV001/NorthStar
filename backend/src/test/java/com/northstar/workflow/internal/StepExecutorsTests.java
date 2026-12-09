@@ -72,12 +72,14 @@ class StepExecutorsTests {
     }
 
     @Test
-    void closeAndReviewRequestAreTheStepTypesBuiltSoFar() {
+    void closeReviewRequestAndJobAreTheStepTypesBuiltSoFar() {
         for (String type : ConfigFormatV1.STEPS.keySet()) {
             if ("close".equals(type)) {
                 assertThat(executors.get(type)).get().isInstanceOf(CloseStep.class);
             } else if ("review_request".equals(type)) {
                 assertThat(executors.get(type)).get().isInstanceOf(ReviewRequestStep.class);
+            } else if ("job".equals(type)) {
+                assertThat(executors.get(type)).get().isInstanceOf(JobStep.class);
             } else {
                 assertThat(executors.get(type)).as(type).isEmpty();
             }
@@ -121,11 +123,11 @@ class StepExecutorsTests {
                         .single())
                 .isEqualTo("second");
         assertThat(runs(entry(lead)))
-                .as("review_request and close with no message create nothing and finish")
+                .as("job with no tasks, and review_request and close with no message, create nothing and finish")
                 .containsExactly(
                         "0|schedule|skipped|not_built",
                         "1|assign|skipped|not_built",
-                        "2|job|skipped|not_built",
+                        "2|job|finished|",
                         "3|batch_assign|skipped|not_built",
                         "4|delivery|skipped|not_built",
                         "5|review_request|finished|",
@@ -139,7 +141,7 @@ class StepExecutorsTests {
                         select count(*) from northstar.timeline_events
                         where lead_id = :id and type = 'step' and data->>'reason' = 'not_built'""").param("id", lead).query(Long.class).single())
                 .as("each skip is on the lead's timeline")
-                .isEqualTo(12L);
+                .isEqualTo(11L);
         assertThat(admin.sql("select count(*) from northstar.timers where lead_id = :id")
                         .param("id", lead)
                         .query(Long.class)

@@ -27,7 +27,8 @@ import org.springframework.transaction.annotation.Transactional;
  * {@link LeadTasks} (step 3.9b, workflow-spec.md section 3). MANDATORY: every call joins the caller's transaction, and
  * a refusal is an API exception that rolls it back. The lead is locked first (a no-key update lock, as its moves take
  * it), so a task is never opened on a lead that a concurrent move has just closed, and never completed while its lead's
- * closing cancels it; then an admin's named owner (shared), then the task.
+ * closing cancels it; then an admin's named owner (shared), then the task, then (step 3.9c) its overdue timer, which a
+ * task with a due time gets when it opens and loses when it is completed or cancelled.
  *
  * <p>Logs carry IDs and codes only, never a title.
  */
@@ -44,11 +45,13 @@ class LeadTasksService implements LeadTasks {
 
     private final JdbcClient jdbc;
     private final TaskRows tasks;
+    private final TaskOverdue overdue;
     private final TenantDirectory tenants;
 
-    LeadTasksService(JdbcClient jdbc, TaskRows tasks, TenantDirectory tenants) {
+    LeadTasksService(JdbcClient jdbc, TaskRows tasks, TaskOverdue overdue, TenantDirectory tenants) {
         this.jdbc = jdbc;
         this.tasks = tasks;
+        this.overdue = overdue;
         this.tenants = tenants;
     }
 
@@ -97,6 +100,9 @@ class LeadTasksService implements LeadTasks {
         }
         tasks.insert(taskId, leadId, title, owner, dueAt, me);
         tasks.timeline(leadId, lead.contactId(), taskId, Actor.staff(me), "opened", owner, dueAt, null);
+        // A member's task with a due time is escalated once overdue (step 3.9c, W30): after the task, in its
+        // transaction.
+        if (dueAt != null) overdue.schedule(taskId, leadId, dueAt, TaskOverdue.DEFAULT);
         log.info(
                 "task.opened task_id={} lead_id={} owner_membership_id={} actor_membership_id={}",
                 taskId,
@@ -132,7 +138,8 @@ class LeadTasksService implements LeadTasks {
         Task task = tasks.find(taskId)
                 .map(TaskRows.Row::task)
                 .orElseThrow(() -> refused(taskId, operation, new NotFoundException("task", taskId)));
-        if (context.role() != Role.ADMIN && !task.ownerMembershipId().equals(me)) {
+        // An unowned task (step 3.9c) is the admins' alone; staff cannot even see one.
+        if (context.role() != Role.ADMIN && !me.equals(task.ownerMembershipId())) {
             throw refused(
                     taskId,
                     operation,
@@ -145,6 +152,8 @@ class LeadTasksService implements LeadTasks {
         boolean done = operation.equals("complete");
         boolean changed = done ? tasks.complete(taskId) : tasks.cancel(taskId, MEMBER_CANCELLED);
         if (!changed) throw new IllegalStateException("An open task locked for its change changes");
+        // Its overdue timer, after the task in the lock order (step 3.9c).
+        overdue.cancel(List.of(taskId));
         tasks.timeline(
                 leadId,
                 found.contactId(),

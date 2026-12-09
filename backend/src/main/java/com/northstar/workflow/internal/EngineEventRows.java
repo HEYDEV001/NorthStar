@@ -183,7 +183,20 @@ class EngineEventRows {
 
     /** The lead as the engine reads it around an event; empty for a deleted lead. A plain read, with no lock. */
     Optional<LeadRef> lead(UUID leadId) {
-        return jdbc.sql(LEAD_REF)
+        return lead(leadId, false);
+    }
+
+    /**
+     * The lead, its row locked ({@code for no key update}, as its moves lock it) until the transaction ends (step 3.9c):
+     * taken after its contact and conversation, for every event, so the engine reads its assignee and changes its tasks
+     * and timers under it (workflow-spec.md section 6).
+     */
+    Optional<LeadRef> lockLeadRow(UUID leadId) {
+        return lead(leadId, true);
+    }
+
+    private Optional<LeadRef> lead(UUID leadId, boolean lock) {
+        return jdbc.sql(lock ? LEAD_REF + "\nfor no key update" : LEAD_REF)
                 .param(tenant())
                 .param(leadId)
                 .query((row, n) -> new LeadRef(

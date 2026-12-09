@@ -70,7 +70,7 @@ Every case below has a defined behaviour and an automated test before launch; th
 | W27 | Client asks to reschedule | New open slots offered; appointment, calendars and reminders moved; stage unchanged | 6 |
 | W28 | Assigned staff marked on leave or becomes unavailable | Appointment flagged; auto-reassign to free staff with the skill, else admin alerted | 6 |
 | W29 | Staff member's Google event created after the booking overlaps a job | Conflict flagged to admin; booking stays until resolved | 6 |
-| W30 | Staff never marks the job done | Overdue task escalation to admin after the configured delay | 6 |
+| W30 | Staff never marks the job done | Overdue task escalation to admin after the configured delay (step 3.9c: every task with a due time; an unowned one also on the admins' needs-attention list) | 3 |
 | W31 | Balance unpaid after work | Reminders day 1, 3, 7; then staff escalation; delivery hold if the business enabled it | 5 |
 | W32 | Client replies STOP or opts out | All automated and scheduled messages cancelled at once; stage unchanged; badge shown. If the client writes again afterwards, a staff member may reply with free text, audited, inside the 24-hour window that message opens (step 2.9b); templates, AI and system messages stay refused and consent stays opted out | 2 |
 | W33 | Message due outside the 24-hour window | Approved template used; if no template exists, action fails with a clear reason | 2 |

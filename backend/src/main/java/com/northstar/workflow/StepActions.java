@@ -54,4 +54,15 @@ public interface StepActions {
      *     timer, or the delay is negative
      */
     void sendAfter(String name, Duration delay);
+
+    /**
+     * Opens one of a {@code job} step's tasks on the lead (step 3.9c, workflow-spec.md sections 3 and 5), in the engine's
+     * transaction, as the system actor: the business's title from the lead's version, due {@code dueAfter} after the
+     * step started (null: no due time) and escalated {@code overdueAfter} after that. The lead's assignee owns it, or no
+     * one on a lead with none. It is keyed {@code step:<stage entry>:<step index>:task:<n>}, n its place in the step's
+     * list, so opening it again opens nothing (P1). It is not an action: the step waits for nothing.
+     *
+     * @throws IllegalArgumentException if the step type opens no tasks, n is negative, or a duration is negative
+     */
+    void openTask(int n, String title, Duration dueAfter, Duration overdueAfter);
 }

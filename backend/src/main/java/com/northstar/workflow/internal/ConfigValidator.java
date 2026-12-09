@@ -81,6 +81,9 @@ final class ConfigValidator {
     /** Meta's rule for a named template parameter (integration-specs.md section 2): lowercase letters and underscores. */
     private static final Pattern NAMED_VALUE = Pattern.compile("[a-z_]{1,64}");
 
+    /** A control character, a line break included: never in a task's title (step 3.9c). */
+    private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
+
     private final Problems problems = new Problems();
     private final ConfigFormat format;
     private final ConditionRules conditions;
@@ -478,6 +481,11 @@ final class ConfigValidator {
                     && ConfigFormatV2.MESSAGE.equals(member.getKey())
                     && ConfigFormatV2.MESSAGE_STEPS.contains(step)) {
                 message(memberAt, member.getValue());
+            } else if (param == null
+                    && format.stepLists()
+                    && ConfigFormatV2.TASKS.equals(member.getKey())
+                    && ConfigFormatV2.TASK_STEPS.contains(step)) {
+                tasks(memberAt, member.getValue());
             } else if (param == null) {
                 problems.add(memberAt, FIELD_UNKNOWN);
             } else if (otherKind && "advance_pct".equals(member.getKey())) {
@@ -486,6 +494,43 @@ final class ConfigValidator {
                 param(memberAt, member.getValue(), param);
             }
         }
+    }
+
+    /** A job step's tasks (format v2, step 3.9c): 1 to 20, each checked whatever the list's size. */
+    private void tasks(JsonPath at, JsonNode value) {
+        if (!value.isArray()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        if (value.isEmpty() || value.size() > ConfigFormatV2.MAX_TASKS) problems.add(at, VALUE_INVALID);
+        for (int i = 0; i < value.size(); i++) task(at.index(i), value.get(i));
+    }
+
+    /**
+     * A task the engine opens (format v2, step 3.9c): {@code title} 1 to 200 characters with no control characters,
+     * and an optional {@code due_after_hours} from 0 to 8,760.
+     */
+    private void task(JsonPath at, JsonNode value) {
+        if (!value.isObject()) {
+            problems.add(at, TYPE_INVALID);
+            return;
+        }
+        for (Map.Entry<String, JsonNode> member : value.properties()) {
+            JsonPath memberAt = at.member(member.getKey());
+            JsonNode item = member.getValue();
+            switch (member.getKey()) {
+                case ConfigFormatV2.TASK_TITLE -> {
+                    if (item.isString() && CONTROL.matcher(item.stringValue()).find()) {
+                        problems.add(memberAt, VALUE_INVALID); // one line, as a member's task title (section 3)
+                    } else {
+                        text(memberAt, item, 1, ConfigFormatV2.MAX_TASK_TITLE);
+                    }
+                }
+                case ConfigFormatV2.DUE_AFTER_HOURS -> integer(memberAt, item, 0, ConfigFormatV2.MAX_DUE_AFTER_HOURS);
+                default -> problems.add(memberAt, FIELD_UNKNOWN);
+            }
+        }
+        required(at, value, ConfigFormatV2.TASK_TITLE);
     }
 
     /**
@@ -699,6 +744,13 @@ final class ConfigValidator {
                         problems.add(memberAt, FIELD_UNKNOWN);
                     }
                 }
+                case ConfigFormatV2.AFTER_LAST_TASK -> {
+                    if (format.stepLists()) {
+                        task(memberAt, value);
+                    } else {
+                        problems.add(memberAt, FIELD_UNKNOWN);
+                    }
+                }
                 default -> problems.add(memberAt, FIELD_UNKNOWN);
             }
         }
@@ -708,14 +760,21 @@ final class ConfigValidator {
 
     /**
      * What follows a follow-up's last attempt (format v2, step 3.6b): {@code after_last_hours} required with
-     * {@code lost} and {@code needs_human}, allowed only with them, and later than the last attempt's hours;
-     * {@code lost} needs the config's lost stage.
+     * {@code lost}, {@code needs_human} and {@code task}, allowed only with them, and later than the last attempt's
+     * hours; {@code lost} needs the config's lost stage. {@code after_last_task} (step 3.9c) required with {@code task},
+     * and allowed only with it.
      */
     private void afterLast(JsonPath at, JsonNode node, int waits) {
         JsonNode afterLast = node.get(ConfigFormatV2.AFTER_LAST);
         JsonNode hours = node.get(ConfigFormatV2.AFTER_LAST_HOURS);
         String then = afterLast == null ? "none" : string(afterLast);
         if (then == null || !ConfigFormatV2.AFTER_LAST_VALUES.contains(then)) return;
+        JsonNode task = node.get(ConfigFormatV2.AFTER_LAST_TASK);
+        if (ConfigFormatV2.TASK.equals(then) && task == null) {
+            problems.add(at.member(ConfigFormatV2.AFTER_LAST_TASK), FIELD_REQUIRED);
+        } else if (!ConfigFormatV2.TASK.equals(then) && task != null) {
+            problems.add(at.member(ConfigFormatV2.AFTER_LAST_TASK), VALUE_INVALID);
+        }
         if ("none".equals(then)) {
             if (hours != null) problems.add(at.member(ConfigFormatV2.AFTER_LAST_HOURS), VALUE_INVALID);
             return;

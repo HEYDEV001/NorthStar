@@ -176,6 +176,7 @@ class TimersSchemaTests {
                         "step_index",
                         "step_action",
                         "action_id",
+                        "task_id",
                         "started_at",
                         "due_at",
                         "fire_at",

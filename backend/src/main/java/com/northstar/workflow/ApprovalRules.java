@@ -64,7 +64,6 @@ public final class ApprovalRules {
             Map.entry("hold_slot", Rule.NEVER),
             Map.entry("create_events", Rule.NEVER),
             Map.entry("assign_staff", Rule.STAFF_IN_APPROVAL_MODE),
-            Map.entry("open_tasks", Rule.NEVER),
             Map.entry(SEND_DELIVERY, Rule.STAFF_ALWAYS),
             Map.entry("send_review_request", Rule.NEVER),
             Map.entry("send_thank_you", Rule.NEVER),

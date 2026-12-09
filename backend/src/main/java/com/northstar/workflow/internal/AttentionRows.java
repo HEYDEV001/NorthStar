@@ -58,7 +58,8 @@ class AttentionRows {
             "name text",
             "language text",
             "category text",
-            "previous_category text");
+            "previous_category text",
+            "due_at timestamptz");
 
     // A step's entry is the lead's current one, or the one Needs Human keeps while the lead is there.
     private static final String CURRENT_ENTRY = "((%1$s.stage_entry_id = l.stage_entry_id"
@@ -232,6 +233,27 @@ class AttentionRows {
                                 Map.entry("previous_category", "t.previous_category")),
                         "northstar.message_templates t",
                         "t.tenant_id = :tenant and :admin and t.category_changed_at is not null"));
+
+        // An unowned task its overdue timer found open (step 3.9c), for admins; its ID is the task's. Handled once the
+        // task is done or cancelled, or has an owner (an owned task's escalation is its timeline row).
+        sources.put(
+                Kind.OVERDUE_TASK,
+                select(
+                        Map.ofEntries(
+                                Map.entry("kind", "'overdue_task'"),
+                                Map.entry("id", "t.id"),
+                                Map.entry("at", "o.updated_at"),
+                                Map.entry("lead_id", "t.lead_id"),
+                                Map.entry("retry_or_skip", "false"),
+                                Map.entry("handled", "(t.status <> 'open' or t.owner_membership_id is not null)"),
+                                Map.entry("acknowledged", acknowledged("overdue_task", "t")),
+                                Map.entry("stage", "l.stage"),
+                                Map.entry("workflow_version_id", "l.workflow_version_id"),
+                                Map.entry("due_at", "t.due_at")),
+                        "northstar.timers o join northstar.tasks t on t.tenant_id = o.tenant_id and t.id = o.task_id"
+                                + " join northstar.leads l"
+                                + " on l.tenant_id = t.tenant_id and l.id = t.lead_id and l.deleted_at is null",
+                        "o.tenant_id = :tenant and :admin and o.type = 'task_overdue' and o.status = 'done'"));
         return sources;
     }
 
@@ -295,7 +317,8 @@ class AttentionRows {
             String name,
             String language,
             String category,
-            String previousCategory) {}
+            String previousCategory,
+            Instant dueAt) {}
 
     /** Up to limit open items after the position (null: from the newest), newest first, as the caller may see them. */
     List<Row> items(UUID tenant, boolean admin, Attention.Position after, int limit) {
@@ -382,7 +405,8 @@ class AttentionRows {
                 row.getString("name"),
                 row.getString("language"),
                 row.getString("category"),
-                row.getString("previous_category"));
+                row.getString("previous_category"),
+                instant(row, "due_at"));
     }
 
     private static Instant instant(ResultSet row, String column) throws SQLException {

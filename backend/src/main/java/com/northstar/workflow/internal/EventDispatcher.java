@@ -23,7 +23,8 @@ import tools.jackson.databind.json.JsonMapper;
  * transaction for it, as the system actor.
  *
  * <p>First the lead's contact (shared) and conversation are locked, before anything can lock the lead: the lock order
- * every path that touches a contact's conversation, lead, actions and messages follows. Global triggers come next,
+ * every path that touches a contact's conversation, lead, actions and messages follows. Then (step 3.9c) the lead's row,
+ * for every event, so its tasks and timers are always changed under it. Global triggers come next,
  * whatever the lead's stage: a take over moves the lead to Needs Human and a hand back returns it; a member's stage move,
  * or a rejection's move to Needs Human (step 3.7b), is a move already made; a member's Retry or Skip of a stopped step
  * (step 3.8b) is already done and follows no exit; an opt-out never changes stage. A step action's result for an earlier stage entry moves
@@ -96,6 +97,10 @@ class EventDispatcher {
                 && !before.conversationId().equals(found.get().conversationId())) {
             conversations.lock(before.contactId(), before.conversationId());
         }
+        // Then the lead's row, for every event (step 3.9c): a task the engine opens reads its assignee under it, and no
+        // path of the engine's locks the lead's tasks or timers before it (section 6).
+        before = rows.lockLeadRow(leadId).orElse(null);
+        if (before == null) return EventOutcome.NOT_FOUND;
         EventOutcome outcome = route(leadId, event, payload, before);
         afterEvent(leadId, event, payload, outcome, before);
         return outcome;
@@ -151,7 +156,10 @@ class EventDispatcher {
             // A follow-up's final firing (step 3.6b) moves the lead when no exit on its event did.
             Optional<WorkflowGraph> graph =
                     graphs.forLead(TenantScope.require().tenantId(), before.workflowVersionId(), leadId);
-            if (graph.isPresent() && StageTimers.isFinalFiring(fired, before.stage(), graph.get())) {
+            // A final firing with after_last task (step 3.9c) moves nothing: StageTimers.fired opens its task.
+            if (graph.isPresent()
+                    && StageTimers.isFinalFiring(fired, before.stage(), graph.get())
+                    && StageTimers.finalFiringMoves(before.stage(), graph.get())) {
                 return EventOutcome.of(timers.afterLast(leadId, fired, before, graph.get(), trigger, event.id()));
             }
         }

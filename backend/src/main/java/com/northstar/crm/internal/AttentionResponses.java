@@ -77,6 +77,9 @@ final class AttentionResponses {
     record TemplateCategoryChangedDetail(
             String name, String language, String category, String previousCategory, Instant changedAt) {}
 
+    /** {@code overdue_task} (step 3.9c): the unowned task's due time. */
+    record OverdueTaskDetail(Instant dueAt) {}
+
     /** An acknowledgement: its ID, the item's kind and ID, the member who acknowledged it, and when. */
     record AcknowledgedResponse(
             UUID acknowledgementId, String kind, UUID id, UUID acknowledgedBy, Instant acknowledgedAt) {
@@ -162,6 +165,7 @@ final class AttentionResponses {
                         template.category(),
                         template.previousCategory(),
                         template.changedAt());
+            case Attention.OverdueTask overdue -> new OverdueTaskDetail(overdue.dueAt());
         };
     }
 }

@@ -19,7 +19,8 @@ import tools.jackson.databind.node.ObjectNode;
  * The {@code tasks} table (step 3.9b, data-model.md section 8) and the timeline's {@code task} rows. Native SQL with
  * bind parameters and an explicit tenant filter on top of RLS (D7), inside the caller's transaction and tenant scope.
  * Every read is of a task whose lead is not deleted. A lead's tasks are changed after the lead is locked, and before
- * its timers (workflow-spec.md section 6).
+ * its timers (workflow-spec.md section 6). Since step 3.9c the system opens tasks of its own, keyed by what opened them
+ * ({@code source_key}), and one of those may have no owner.
  */
 @Component
 class TaskRows {
@@ -28,6 +29,11 @@ class TaskRows {
     static final String DONE = "done";
     static final String CANCELLED = "cancelled";
     static final String TASK = "task";
+
+    /** An overdue task's timeline summary (step 3.9c), and who it goes to. */
+    static final String OVERDUE = "overdue";
+
+    static final String TO_ADMINS = "admins";
 
     private static final String COLUMNS = """
             t.id, t.lead_id, t.title, t.owner_membership_id, t.due_at, t.status, t.completed_at, t.cancel_reason,
@@ -48,7 +54,17 @@ class TaskRows {
               (id, tenant_id, lead_id, title, owner_membership_id, due_at, created_by_membership_id)
             values (?, ?, ?, ?, ?, ?, ?)""";
 
-    private static final String LOCK = "select id from northstar.tasks where tenant_id = ? and id = ? for update";
+    // A task the system opens (step 3.9c): once per source key (tasks_source_key, P1).
+    private static final String INSERT_SYSTEM = """
+            insert into northstar.tasks
+              (id, tenant_id, lead_id, title, owner_membership_id, due_at, created_by_membership_id, source_key)
+            values (?, ?, ?, ?, ?, ?, null, ?)
+            on conflict on constraint tasks_source_key do nothing""";
+
+    // A no-key update lock, as a lead's: an overdue timer's foreign key check on its task (step 3.9c) takes a key
+    // share lock, which must not wait on a task being completed while that completion waits on the timer.
+    private static final String LOCK =
+            "select id from northstar.tasks where tenant_id = ? and id = ? for no key update";
 
     private static final String COMPLETE = """
             update northstar.tasks set status = 'done', completed_at = now()
@@ -64,10 +80,11 @@ class TaskRows {
             where tenant_id = ? and lead_id = ? and status = 'open'
             returning id, owner_membership_id""";
 
-    // The previous assignee's open tasks on the lead, moved to the new one (tasks_open_by_lead).
+    // The previous assignee's open tasks on the lead, or its unowned ones (step 3.9c), moved to the new assignee
+    // (tasks_open_by_lead).
     private static final String MOVE_OPEN = """
             update northstar.tasks set owner_membership_id = ?
-            where tenant_id = ? and lead_id = ? and status = 'open' and owner_membership_id = ?""";
+            where tenant_id = ? and lead_id = ? and status = 'open' and owner_membership_id is not distinct from ?""";
 
     private final JdbcClient jdbc;
     private final TimelineRows timeline;
@@ -107,6 +124,23 @@ class TaskRows {
                 .update();
     }
 
+    /**
+     * Inserts a task the system opens (step 3.9c): no creator, keyed by what opened it; owner null on a lead with no
+     * assignee. False when a task with this key exists (P1).
+     */
+    boolean insertSystem(UUID taskId, UUID leadId, String title, UUID owner, Instant dueAt, String sourceKey) {
+        return jdbc.sql(INSERT_SYSTEM)
+                        .param(taskId)
+                        .param(tenant())
+                        .param(leadId)
+                        .param(title)
+                        .param(owner)
+                        .param(dueAt == null ? null : OffsetDateTime.ofInstant(dueAt, java.time.ZoneOffset.UTC))
+                        .param(Objects.requireNonNull(sourceKey, "sourceKey"))
+                        .update()
+                == 1;
+    }
+
     /** Locks the task's row (after its lead's); false when the caller cannot see it. */
     boolean lock(UUID taskId) {
         return jdbc.sql(LOCK)
@@ -136,17 +170,23 @@ class TaskRows {
                 .list();
     }
 
-    /** Moves the open tasks of the lead owned by {@code from} to {@code to}; returns how many. */
+    /**
+     * Moves the open tasks of the lead owned by {@code from} to {@code to} (from null: its unowned ones, step 3.9c);
+     * returns how many.
+     */
     int moveOpen(UUID leadId, UUID from, UUID to) {
         return jdbc.sql(MOVE_OPEN)
                 .param(Objects.requireNonNull(to, "to"))
                 .param(tenant())
                 .param(Objects.requireNonNull(leadId, "leadId"))
-                .param(Objects.requireNonNull(from, "from"))
+                .param(from)
                 .update();
     }
 
-    /** The task's timeline row: summary {@code opened}, {@code done} or {@code cancelled}; never its title. */
+    /**
+     * The task's timeline row: summary {@code opened}, {@code done} or {@code cancelled}; never its title. Owner null for
+     * an unowned task (step 3.9c).
+     */
     void timeline(
             UUID leadId,
             UUID contactId,
@@ -157,10 +197,30 @@ class TaskRows {
             Instant dueAt,
             String reason) {
         ObjectNode data = timeline.data();
-        data.put("owner", owner.toString());
+        putId(data, "owner", owner);
         if ("opened".equals(summary)) data.put("due_at", dueAt == null ? null : dueAt.toString());
         if (reason != null) data.put("reason", reason);
         timeline.insert(leadId, contactId, TASK, actor, "tasks", taskId, summary, data);
+    }
+
+    /**
+     * An overdue task's timeline row (step 3.9c, W30): the system's, to the admins, with its owner (null: unowned) and
+     * due time; never its title.
+     */
+    void overdueTimeline(UUID leadId, UUID contactId, UUID taskId, UUID owner, Instant dueAt) {
+        ObjectNode data = timeline.data();
+        putId(data, "owner", owner);
+        data.put("due_at", dueAt.toString());
+        data.put("to", TO_ADMINS);
+        timeline.insert(leadId, contactId, TASK, Actor.of("system"), "tasks", taskId, OVERDUE, data);
+    }
+
+    private static void putId(ObjectNode data, String name, UUID id) {
+        if (id == null) {
+            data.putNull(name);
+        } else {
+            data.put(name, id.toString());
+        }
     }
 
     private static Row row(ResultSet row, int n) throws SQLException {

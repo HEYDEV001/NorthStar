@@ -42,7 +42,8 @@ final class ConfigFormatV2 {
             Map.entry("invoice", Set.of("send_invoice")),
             Map.entry("schedule", Set.of("hold_slot", "create_events")),
             Map.entry("assign", Set.of("assign_staff")),
-            Map.entry("job", Set.of("open_tasks")),
+            // The job step's tasks are rows the engine writes, not actions (step 3.9c).
+            Map.entry("job", Set.of()),
             Map.entry("batch_assign", Set.of()),
             Map.entry("delivery", Set.of("send_delivery")),
             Map.entry("review_request", Set.of("send_review_request")),
@@ -57,14 +58,40 @@ final class ConfigFormatV2 {
     static final Set<String> MESSAGE_STEPS = Set.of("close", "review_request");
 
     /**
+     * The tasks a {@code job} step opens (step 3.9c, workflow-spec.md sections 5 and 15): a list of 1 to
+     * {@value #MAX_TASKS}, each {@code {"title", "due_after_hours"}}.
+     */
+    static final String TASKS = "tasks";
+
+    static final Set<String> TASK_STEPS = Set.of("job");
+
+    static final int MAX_TASKS = 20;
+
+    /** A task's title, as a member's (LeadTasks.MAX_TITLE). */
+    static final int MAX_TASK_TITLE = 200;
+
+    static final String TASK_TITLE = "title";
+
+    static final String DUE_AFTER_HOURS = "due_after_hours";
+
+    /** A task's latest due time: a year after its start. */
+    static final int MAX_DUE_AFTER_HOURS = 8760;
+
+    /**
      * What follows a follow-up's last attempt (step 3.6b, workflow-spec.md sections 8 and 15): nothing, or a final firing
-     * {@code after_last_hours} after its start that moves the lead to Lost or Needs Human.
+     * {@code after_last_hours} after its start that moves the lead to Lost or Needs Human, or (step 3.9c) opens the task
+     * {@code after_last_task} names.
      */
     static final String AFTER_LAST = "after_last";
 
     static final String AFTER_LAST_HOURS = "after_last_hours";
 
-    static final Set<String> AFTER_LAST_VALUES = Set.of("none", "lost", "needs_human");
+    static final String AFTER_LAST_TASK = "after_last_task";
+
+    /** The after_last that opens a task (step 3.9c). */
+    static final String TASK = "task";
+
+    static final Set<String> AFTER_LAST_VALUES = Set.of("none", "lost", "needs_human", TASK);
 
     /** A text message's longest text, Meta's limit (integration-specs.md section 2). */
     static final int MAX_MESSAGE_TEXT = 4096;
