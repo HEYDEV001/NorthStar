@@ -7,14 +7,17 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Component;
 
-/** Test-only: records every alert as "kind|action|attempts|class|code" instead of logging it. */
+/**
+ * Test-only: records every alert as "kind|action|attempts|class|code" instead of logging it. Public for the end-to-end
+ * test in another package (step 3.12).
+ */
 @Component
 @Primary
-class RecordingActionAlerts implements ActionAlerts {
+public class RecordingActionAlerts implements ActionAlerts {
 
     private final List<String> alerts = new CopyOnWriteArrayList<>();
 
-    List<String> of(UUID actionId) {
+    public List<String> of(UUID actionId) {
         return alerts.stream()
                 .filter(alert -> alert.contains("|" + actionId + "|"))
                 .toList();

@@ -961,7 +961,9 @@ How step 3.11 builds migration and rollback (decided 10 Dec 2026, the 3.11 plan;
 
 ## 17. Test scenarios
 
-Each scenario becomes an automated end-to-end test on staging with a test WhatsApp number and Razorpay test mode; Phase 3 is done only when all pass.
+Each scenario becomes an automated end-to-end test on staging with a test WhatsApp number and Razorpay test mode. Most need Phases 4–7 and the frontend, so those staging runs wait for them, and Phase 3's backend gate is `backend-roadmap.md`'s (decided 11 Dec 2026, step 3.12).
+
+Since step 3.12 the backend runs what Phase 3 can of these on the default template's revision 1 (section 14) with fake providers, in `ShootProductionEndToEndTests`: STOP received; Workflow v2 published; Two businesses run the same scenario; and in part No reply in Qualifying (two follow-ups; revision 1 has no message and no `after_last`, and a staff task after the last has no field) and AI low confidence (a take over and its hand back; the AI's own hand off waits for Phase 4). The AI is stood in for until step 4.4.
 
 - [ ] Happy path: new lead → all 10 stages → Completed, with 50% advance and balance
 - [ ] Full payment upfront: Balance pending skipped
