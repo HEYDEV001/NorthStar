@@ -14,7 +14,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 /**
  * What the database itself holds about workflows since step 3.1 (data-model.md sections 6 and 12, workflow-spec.md
  * section 16), whatever path a write takes: published versions never change for any role, the owner included; a
- * workflow's current version only moves to its newest; a lead keeps its version (W36); only admins and the system actor
+ * workflow's current version only moves to its newest; a lead keeps its version unless an admin migrates it to the
+ * current one (W36, step 3.11), and a migration's answer is admins' only and never changes; only admins and the system actor
  * write workflows, a version published as yourself; and the documents' shape.
  */
 @SpringBootTest
@@ -22,6 +23,9 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 class WorkflowSchemaTests {
 
     private static final UUID SYSTEM_USER = new UUID(0, 0);
+
+    /** NSL01 since step 3.11 (leads_workflow_version_migrated_only). */
+    private static final String MIGRATION_ONLY = "changes only by an admin's migration";
 
     private final AppUserDatabase app;
     private final PostgresAdmin postgres;
@@ -166,34 +170,39 @@ class WorkflowSchemaTests {
     }
 
     @Test
-    void W36_aLeadNeverChangesVersionForAnyRole() {
+    void W36_aLeadChangesVersionOnlyByAnAdminsMigrationToTheCurrentVersion() {
         Shop shop = shop();
         UUID second = insertVersion(shop.tenant(), shop.workflow(), 2);
         UUID lead = data.lead(shop.tenant(), shop.version(), shop.staffMembership());
-        String move = "update northstar.leads set workflow_version_id = '" + second + "' where id = '" + lead + "'";
+        String toSecond = toVersion(lead, second);
 
-        assertThatThrownBy(() -> asAdmin(shop, move))
+        assertThatThrownBy(() -> asAdmin(shop, toSecond))
+                .as("version 2 is not current yet")
                 .rootCause()
-                .hasMessageContaining("keeps the workflow version it started on");
+                .hasMessageContaining(MIGRATION_ONLY);
+        makeCurrent(shop.workflow(), second);
+
         assertThatThrownBy(() -> app.run(
                         shop.tenant(),
                         shop.staffUser(),
                         "staff",
-                        jdbc -> jdbc.sql(move).update()))
+                        jdbc -> jdbc.sql(toSecond).update()))
                 .as("the assigned staff member")
                 .rootCause()
-                .hasMessageContaining("keeps the workflow version it started on");
+                .hasMessageContaining(MIGRATION_ONLY);
         assertThatThrownBy(() -> app.run(
                         shop.tenant(),
                         SYSTEM_USER,
                         "system",
-                        jdbc -> jdbc.sql(move).update()))
+                        jdbc -> jdbc.sql(toSecond).update()))
+                .as("the engine")
                 .rootCause()
-                .hasMessageContaining("keeps the workflow version it started on");
-        assertThatThrownBy(() -> asMigrator(move))
+                .hasMessageContaining(MIGRATION_ONLY);
+        assertThatThrownBy(() -> asMigrator(toSecond))
                 .as("the owner too")
                 .rootCause()
-                .hasMessageContaining("keeps the workflow version it started on");
+                .hasMessageContaining(MIGRATION_ONLY);
+        assertThat(versionOf(lead)).isEqualTo(shop.version());
 
         assertThat(asAdmin(
                         shop,
@@ -201,11 +210,84 @@ class WorkflowSchemaTests {
                                 + " where id = '" + lead + "'"))
                 .as("the rest of the lead changes as before")
                 .isOne();
-        assertThat(admin.sql("select workflow_version_id from northstar.leads where id = :l")
-                        .param("l", lead)
-                        .query(UUID.class)
-                        .single())
-                .isEqualTo(shop.version());
+        assertThat(asAdmin(shop, toSecond))
+                .as("an admin's migration to the current version")
+                .isOne();
+        assertThat(versionOf(lead)).isEqualTo(second);
+        assertThatThrownBy(() -> asAdmin(shop, toVersion(lead, shop.version())))
+                .as("never back to an older version")
+                .rootCause()
+                .hasMessageContaining(MIGRATION_ONLY);
+    }
+
+    @Test
+    void W36_closedDeletedAndOtherWorkflowsLeadsNeverChangeVersion() {
+        Shop shop = shop();
+        UUID closed = data.lead(shop.tenant(), shop.version(), shop.staffMembership());
+        data.closeLead(closed, "lost");
+        UUID deleted = data.lead(shop.tenant(), shop.version(), shop.staffMembership());
+        admin.sql("update northstar.leads set deleted_at = now() where id = :id")
+                .param("id", deleted)
+                .update();
+        UUID otherWorkflow =
+                admin.sql("""
+                        insert into northstar.workflows (tenant_id, name, template) values (:t, 'Other', 'blank')
+                        returning id""").param("t", shop.tenant()).query(UUID.class).single();
+        UUID otherVersion = insertVersion(shop.tenant(), otherWorkflow, 1);
+        UUID onOther = data.lead(shop.tenant(), otherVersion, shop.staffMembership());
+        UUID second = insertVersion(shop.tenant(), shop.workflow(), 2);
+        makeCurrent(shop.workflow(), second);
+
+        for (UUID lead : List.of(closed, deleted, onOther)) {
+            assertThatThrownBy(() -> asAdmin(shop, toVersion(lead, second)))
+                    .as("lead " + lead)
+                    .rootCause()
+                    .hasMessageContaining(MIGRATION_ONLY);
+        }
+        assertThat(versionOf(closed)).isEqualTo(shop.version());
+        assertThat(versionOf(deleted)).isEqualTo(shop.version());
+        assertThat(versionOf(onOther)).isEqualTo(otherVersion);
+    }
+
+    @Test
+    void W36_onlyAdminsSeeAndWriteAMigrationsAnswerAndNoOneChangesIt() {
+        Shop shop = shop();
+        String insert = "insert into northstar.workflow_migrations"
+                + " (id, tenant_id, workflow_id, target_version_id, membership_id, answer) values ('"
+                + UUID.randomUUID()
+                + "', '" + shop.tenant() + "', '" + shop.workflow() + "', '" + shop.version() + "', '"
+                + shop.owner().membershipId() + "', '{\"remaining\": 0}')";
+        assertThatThrownBy(() -> app.run(
+                        shop.tenant(),
+                        shop.staffUser(),
+                        "staff",
+                        jdbc -> jdbc.sql(insert.replace(
+                                        shop.owner().membershipId().toString(),
+                                        shop.staffMembership().toString()))
+                                .update()))
+                .as("staff write none")
+                .rootCause()
+                .hasMessageContaining("row-level security");
+        assertThat(asAdmin(shop, insert)).isOne();
+        assertThat(app.<Long>as(
+                        shop.tenant(),
+                        shop.staffUser(),
+                        "staff",
+                        jdbc -> jdbc.sql("select count(*) from northstar.workflow_migrations")
+                                .query(Long.class)
+                                .single()))
+                .as("staff see none")
+                .isZero();
+        assertThatThrownBy(() -> asAdmin(shop, "update northstar.workflow_migrations set answer = '{}'"))
+                .rootCause()
+                .hasMessageContaining("permission denied");
+        assertThatThrownBy(() -> asAdmin(shop, "delete from northstar.workflow_migrations"))
+                .rootCause()
+                .hasMessageContaining("permission denied");
+        assertThatThrownBy(() -> asAdmin(shop, insert.replace("{\"remaining\": 0}", "[]")))
+                .as("an answer is a JSON object")
+                .rootCause()
+                .hasMessageContaining("workflow_migrations_answer_check");
     }
 
     @Test
@@ -347,6 +429,24 @@ class WorkflowSchemaTests {
     }
 
     // Helpers.
+
+    private static String toVersion(UUID lead, UUID version) {
+        return "update northstar.leads set workflow_version_id = '" + version + "' where id = '" + lead + "'";
+    }
+
+    private void makeCurrent(UUID workflow, UUID version) {
+        admin.sql("update northstar.workflows set current_version_id = :v where id = :w")
+                .param("v", version)
+                .param("w", workflow)
+                .update();
+    }
+
+    private UUID versionOf(UUID lead) {
+        return admin.sql("select workflow_version_id from northstar.leads where id = :l")
+                .param("l", lead)
+                .query(UUID.class)
+                .single();
+    }
 
     private int asAdmin(Shop shop, String statement) {
         return app.as(

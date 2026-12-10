@@ -1,6 +1,7 @@
 package com.northstar.tenancy;
 
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -86,12 +87,28 @@ public interface RequestKeys {
     String TASK_CANCEL = "task.cancel";
 
     /**
+     * An admin migrating leads to the workflow's current version (step 3.11): the record is the migration's stored
+     * answer, claimed with it once every lead is done ({@link #find} first).
+     */
+    String WORKFLOW_MIGRATE = "workflow.migrate";
+
+    /** An admin re-publishing an older version as the newest (step 3.11): the record is the version it made. */
+    String WORKFLOW_REPUBLISH = "workflow.republish";
+
+    /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is
      * new, {@link Repeat} with the first request's record when the same request came before, or {@link Reused} when the
      * key came with another request.
      */
     Claim claim(String operation, String key, String requestHash, UUID newTargetId);
+
+    /**
+     * Looks the caller's key up without claiming it (step 3.11, a migration, which claims it only with its final
+     * answer): {@link Repeat} with the first request's record when the same request came before, {@link Reused} when the
+     * key came with another request, empty when the key is new.
+     */
+    Optional<Claim> find(String operation, String key, String requestHash);
 
     /** What claiming a key found. */
     sealed interface Claim {}

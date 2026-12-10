@@ -493,7 +493,198 @@ class WorkflowEndpointsTests {
                 .isZero();
     }
 
+    // Step 3.11: rollback by re-publishing, and migrating leads.
+
+    @Test
+    void W36_aRepublishMakesAnOlderVersionTheNewestAndMovesNoLead() {
+        Business shop = business();
+        UUID id = workflow(shop);
+        UUID owner = shop.owner().userId();
+        published(shop, id, MINIMAL);
+        String draft = WITH_LOST;
+        published(shop, id, draft);
+        UUID lead = data.leadInStage(shop.tenant(), versionId(id, 1), null, "new", null);
+        String key = key();
+
+        MvcTestResult first = republish(owner, id, 1, key);
+        MvcTestResult again = republish(owner, id, 1, key);
+
+        assertThat(first).hasStatus(201);
+        assertThat(first.getResponse().getHeader(HttpHeaders.LOCATION))
+                .isEqualTo("/api/v1/workflows/" + id + "/versions/3");
+        JsonNode version = json(first);
+        assertThat(version.get("version").intValue()).isEqualTo(3);
+        assertThat(version.get("config"))
+                .as("version 1's document, as version 3")
+                .isEqualTo(JSON.readTree(TestData.minimalConfig(id, 3)));
+        assertThat(again).hasStatus(200);
+        assertThat(json(again)).isEqualTo(version);
+        assertThat(versions(id)).isEqualTo(3);
+        assertThat(json(call(HttpMethod.GET, "/api/v1/workflows/" + id, owner, null, null), 200)
+                        .get("draft"))
+                .as("the draft is left as it is")
+                .isEqualTo(JSON.readTree(draft));
+        assertThat(admin.sql("""
+                        select (metadata ->> 'from') || '|' || (metadata ->> 'to') || '|' || (metadata ->> 'reason')
+                        from northstar.audit_log where tenant_id = :t and action = 'workflow.published'
+                          and metadata ->> 'reason' = 'republished'""").param("t", shop.tenant()).query(String.class).list())
+                .containsExactly(versionId(id, 1) + "|" + versionId(id, 3) + "|republished");
+        assertThat(admin.sql("select workflow_version_id from northstar.leads where id = :id")
+                        .param("id", lead)
+                        .query(UUID.class)
+                        .single())
+                .as("no lead moves")
+                .isEqualTo(versionId(id, 1));
+        assertCode(republish(owner, id, 2, key), 422, "idempotency_key_reused");
+        assertCode(republish(owner, id, 9, key()), 404, "not_found");
+    }
+
+    @Test
+    void W36_aRepublishedDocumentIsValidatedAgainstTodaysRules() {
+        Business shop = business();
+        UUID id = workflow(shop);
+        published(shop, id, MINIMAL);
+        data.publish(shop.tenant(), id, 2, INCOMPLETE); // stored as the owner: today's validator refuses it
+
+        JsonNode error = json(republish(shop.owner().userId(), id, 2, key()), 422);
+        assertThat(error.get("code").stringValue()).isEqualTo("workflow_config_invalid");
+        assertThat(problems(error.get("details").get("problems")))
+                .as("every problem")
+                .containsExactly("$.stages stage_needs_human_missing", "$.stages[0].exits[0].to stage_unknown");
+        assertThat(versions(id)).isEqualTo(2);
+    }
+
+    @Test
+    void W36_anAdminMigratesLeadsToTheCurrentVersionWithAKey() {
+        Business shop = business();
+        UUID id = workflow(shop);
+        UUID owner = shop.owner().userId();
+        published(shop, id, MINIMAL);
+        UUID lead = data.leadInStage(shop.tenant(), versionId(id, 1), null, "new", null);
+        published(shop, id, WITH_LOST);
+        String body = "{\"targetVersion\": 2, \"leadIds\": [\"" + lead + "\"]}";
+        String key = key();
+
+        JsonNode answer = json(migrate(owner, id, body, key), 200);
+        JsonNode again = json(migrate(owner, id, body, key), 200);
+
+        assertThat(answer.get("targetVersion").intValue()).isEqualTo(2);
+        assertThat(answer.get("leads").get(0).get("leadId").stringValue()).isEqualTo(lead.toString());
+        assertThat(answer.get("leads").get(0).get("outcome").stringValue()).isEqualTo("migrated");
+        assertThat(answer.get("remaining").intValue()).isZero();
+        assertThat(answer.get("migrationId").stringValue()).matches("[0-9a-f-]{36}");
+        assertThat(again).as("P21: the stored answer").isEqualTo(answer);
+        assertThat(admin.sql("select workflow_version_id from northstar.leads where id = :id")
+                        .param("id", lead)
+                        .query(UUID.class)
+                        .single())
+                .isEqualTo(versionId(id, 2));
+        assertCode(
+                migrate(owner, id, "{\"targetVersion\": 2, \"stages\": [\"new\"]}", key),
+                422,
+                "idempotency_key_reused");
+        assertCode(migrate(owner, id, body.replace("2,", "1,"), key()), 409, "target_not_current");
+    }
+
+    @Test
+    void W36_aMigrationsBodyNamesLeadsOrStagesOnly() {
+        Business shop = business();
+        UUID id = workflow(shop);
+        UUID owner = shop.owner().userId();
+        published(shop, id, MINIMAL);
+        UUID lead = UUID.randomUUID();
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i <= WorkflowMigrationService.MAX_LEADS; i++) {
+            many.append(i == 0 ? "" : ", ")
+                    .append('"')
+                    .append(UUID.randomUUID())
+                    .append('"');
+        }
+
+        for (String body : List.of(
+                "{\"targetVersion\": 1}",
+                "{\"targetVersion\": 1, \"leadIds\": [\"" + lead + "\"], \"stages\": [\"new\"]}",
+                "{\"targetVersion\": 1, \"leadIds\": []}",
+                "{\"targetVersion\": 1, \"leadIds\": [\"" + lead + "\", \"" + lead + "\"]}",
+                "{\"targetVersion\": 1, \"leadIds\": [" + many + "]}",
+                "{\"targetVersion\": 1, \"stages\": [\"New\"]}",
+                "{\"targetVersion\": 0, \"stages\": [\"new\"]}",
+                "{\"leadIds\": [\"" + lead + "\"]}")) {
+            assertCode(migrate(owner, id, body, key()), 400, "validation_failed");
+        }
+        assertCode(
+                migrate(owner, id, "{\"targetVersion\": 1, \"stages\": [\"new\"]}", null),
+                400,
+                "idempotency_key_required");
+        assertThat(admin.sql("select count(*) from northstar.workflow_migrations where workflow_id = :w")
+                        .param("w", id)
+                        .query(Long.class)
+                        .single())
+                .isZero();
+    }
+
+    @Test
+    void P11_staffNeitherRepublishNorMigrateBeforeTheKey() {
+        Business shop = business();
+        UUID id = workflow(shop);
+        published(shop, id, MINIMAL);
+        UUID staff = shop.staffUser();
+
+        assertCode(republish(staff, id, 1, null), 403, "admin_only");
+        assertCode(migrate(staff, id, "{\"targetVersion\": 1, \"stages\": [\"new\"]}", null), 403, "admin_only");
+        assertThat(versions(id)).isOne();
+    }
+
+    @Test
+    void P9_anotherBusinessesWorkflowIsA404ForARepublishAndAMigration() {
+        Business mine = business();
+        Business theirs = business();
+        UUID id = workflow(theirs);
+        published(theirs, id, MINIMAL);
+        UUID lead = data.leadInStage(theirs.tenant(), versionId(id, 1), null, "new", null);
+        UUID me = mine.owner().userId();
+
+        assertCode(republish(me, id, 1, key()), 404, "not_found");
+        assertCode(migrate(me, id, "{\"targetVersion\": 1, \"leadIds\": [\"" + lead + "\"]}", key()), 404, "not_found");
+        assertThat(versions(id)).isOne();
+        assertThat(admin.sql("select count(*) from northstar.request_keys where tenant_id = :t")
+                        .param("t", mine.tenant())
+                        .query(Long.class)
+                        .single())
+                .isZero();
+    }
+
     // Helpers.
+
+    /** Saves this draft and publishes it through the API. */
+    private void published(Business shop, UUID workflow, String draft) {
+        UUID owner = shop.owner().userId();
+        String hash = json(saveDraft(owner, workflow, draft, key()), 200)
+                .get("draftHash")
+                .stringValue();
+        json(publish(owner, workflow, hash, key()), 201);
+    }
+
+    private UUID versionId(UUID workflow, int version) {
+        return admin.sql("select id from northstar.workflow_versions where workflow_id = :w and version = :v")
+                .param("w", workflow)
+                .param("v", version)
+                .query(UUID.class)
+                .single();
+    }
+
+    private MvcTestResult republish(UUID user, UUID workflow, int version, String key) {
+        return call(
+                HttpMethod.POST,
+                "/api/v1/workflows/" + workflow + "/versions/" + version + "/republish",
+                user,
+                key,
+                null);
+    }
+
+    private MvcTestResult migrate(UUID user, UUID workflow, String body, String key) {
+        return call(HttpMethod.POST, "/api/v1/workflows/" + workflow + "/migrations", user, key, bytes(body, false));
+    }
 
     private UUID workflow(Business shop) {
         JsonNode created = json(create(shop.owner().userId(), "Test workflow", "blank", key()), 201);

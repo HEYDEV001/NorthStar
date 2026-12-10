@@ -20,6 +20,12 @@ final class TenantFixtures {
     /** A tenant with an admin and a staff member, the people every fixture can refer to. */
     record Side(UUID tenantId, UUID adminUser, UUID adminMembership, UUID staffUser, UUID staffMembership) {}
 
+    /**
+     * Tables staff never see a row of, their own tenant's included (step 3.11: a migration's answer), so the suite's
+     * positive control expects none for staff. Admins and the system actor still see their own tenant's row.
+     */
+    static final java.util.Set<String> ADMIN_ONLY = java.util.Set.of("northstar.workflow_migrations");
+
     /** Table name → seed one row for this side, returning its id. */
     static final Map<String, BiFunction<Side, Seeding, UUID>> FIXTURES = Map.ofEntries(
             Map.entry("northstar.memberships", (side, seed) -> side.staffMembership()),
@@ -225,6 +231,15 @@ final class TenantFixtures {
                                                             side.tenantId(),
                                                             seed.data().workflowVersion(side.tenantId()),
                                                             side.staffMembership())))),
+            // Step 3.11: an admin's migration's answer (staff see none).
+            Map.entry("northstar.workflow_migrations", (side, seed) -> {
+                UUID version = seed.data().workflowVersion(side.tenantId());
+                return seed.returningId("""
+                    insert into northstar.workflow_migrations
+                      (id, tenant_id, workflow_id, target_version_id, membership_id, answer)
+                    select gen_random_uuid(), :t, workflow_id, id, :m, '{"remaining": 0}'
+                    from northstar.workflow_versions where id = :v returning id""", Map.of("t", side.tenantId(), "m", side.adminMembership(), "v", version));
+            }),
             // Step 2.10: the staff member's own key, which is how staff see one.
             Map.entry(
                     "northstar.request_keys",

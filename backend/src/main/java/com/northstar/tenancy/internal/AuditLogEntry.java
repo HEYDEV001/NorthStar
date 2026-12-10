@@ -7,6 +7,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.UUID;
 import org.hibernate.annotations.Immutable;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -72,6 +73,20 @@ public class AuditLogEntry {
         AuditLogEntry entry = new AuditLogEntry(actorUserId, action, targetTable, targetId);
         entry.metadata = "{\"from\": \"" + code(from) + "\", \"to\": \"" + code(to) + "\", \"reason\": \""
                 + code(reason) + "\"}";
+        return entry;
+    }
+
+    /**
+     * An entry recording a change between two records by their IDs (step 3.11), with an optional fixed reason code. The
+     * IDs are UUIDs, so nothing but an ID reaches the metadata.
+     */
+    static AuditLogEntry idChange(
+            UUID actorUserId, String action, String targetTable, UUID targetId, UUID from, UUID to, String reason) {
+        AuditLogEntry entry = new AuditLogEntry(actorUserId, action, targetTable, targetId);
+        entry.metadata = "{\"from\": \"" + Objects.requireNonNull(from, "from") + "\", \"to\": \""
+                + Objects.requireNonNull(to, "to") + "\""
+                + (reason == null ? "" : ", \"reason\": \"" + code(reason) + "\"")
+                + "}";
         return entry;
     }
 

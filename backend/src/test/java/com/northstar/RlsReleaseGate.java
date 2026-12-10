@@ -116,7 +116,11 @@ record RlsReleaseGate(
                     // Step 3.1: staff never edit workflows; a version is published by an admin as themselves, or by
                     // the system actor as nobody.
                     Map.entry("northstar.workflows", adminOrSystemWrites("workflows")),
-                    Map.entry("northstar.workflow_versions", Set.of(publishVersionsAsYourself()))),
+                    Map.entry("northstar.workflow_versions", Set.of(publishVersionsAsYourself())),
+                    // Step 3.11: a migration's answer is admins' and the system actor's only.
+                    Map.entry(
+                            "northstar.workflow_migrations",
+                            Set.of(adminOrSystemOnly("workflow_migrations_admin_only")))),
             // app_user may insert and read, never update or delete.
             Set.of(
                     "northstar.workflow_versions",
@@ -127,6 +131,8 @@ record RlsReleaseGate(
                     "northstar.contact_sources",
                     "northstar.request_keys",
                     "northstar.attention_acknowledgements",
+                    // Step 3.11: a migration's final answer, stored once.
+                    "northstar.workflow_migrations",
                     // Step 3.8d: written only by northstar.set_platform_automation; app_user has no privilege at all.
                     "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
@@ -488,6 +494,11 @@ record RlsReleaseGate(
                 restrictivePolicy(table + "_write_insert", "INSERT", null, ADMIN_OR_SYSTEM),
                 restrictivePolicy(table + "_write_update", "UPDATE", ADMIN_OR_SYSTEM, ADMIN_OR_SYSTEM),
                 restrictivePolicy(table + "_write_delete", "DELETE", ADMIN_OR_SYSTEM, null));
+    }
+
+    /** A restrictive policy that limits every command, reads included, to admins and the system actor (step 3.11). */
+    private static String adminOrSystemOnly(String name) {
+        return restrictivePolicy(name, "ALL", ADMIN_OR_SYSTEM, ADMIN_OR_SYSTEM);
     }
 
     /** The restrictive policies that limit insert, update and delete to app.role = 'admin'. */

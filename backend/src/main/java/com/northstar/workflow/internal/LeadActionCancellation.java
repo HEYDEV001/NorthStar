@@ -32,6 +32,9 @@ class LeadActionCancellation {
     /** The cancel reason of an action left waiting for review in a stage entry the lead has left (step 3.7b). */
     static final String STAGE_CHANGED = "stage_changed";
 
+    /** The cancel reason of an action left waiting for review in the entry a migrated lead left (step 3.11). */
+    static final String MIGRATED = "migrated";
+
     private static final String CANCEL = """
             update northstar.actions
             set status = 'cancelled', cancel_reason = ?, next_attempt_at = null
@@ -92,7 +95,12 @@ class LeadActionCancellation {
      * did not enter Needs Human. Each is reported to its handler as {@link #cancelForClosedLead}'s are.
      */
     int cancelWaitingOutsideEntry(UUID leadId, UUID currentEntry) {
-        return cancel(CANCEL_WAITING_OUTSIDE_ENTRY, leadId, STAGE_CHANGED, currentEntry);
+        return cancelWaitingOutsideEntry(leadId, currentEntry, STAGE_CHANGED);
+    }
+
+    /** {@link #cancelWaitingOutsideEntry(UUID, UUID)} with this reason: {@value #MIGRATED} for a migration (step 3.11). */
+    int cancelWaitingOutsideEntry(UUID leadId, UUID currentEntry, String reason) {
+        return cancel(CANCEL_WAITING_OUTSIDE_ENTRY, leadId, reason, currentEntry);
     }
 
     private int cancel(String sql, UUID leadId, String reason, Object... more) {

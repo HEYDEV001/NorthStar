@@ -73,6 +73,10 @@ class StageTimers {
     static final String TAKEN_OVER = "taken_over";
     static final String AUTOMATION_PAUSED = "automation_paused";
     static final String STALE_ENTRY = "stale_entry";
+
+    /** The cancel reason of a migrated lead's timers of the entry it left (step 3.11). */
+    static final String MIGRATED = "migrated";
+
     static final String MESSAGE_MISSING = "message_missing";
 
     /** A follow-up attempt's send's key: one send per timer (P1). */
@@ -136,7 +140,15 @@ class StageTimers {
 
     /** A stage change: cancels the lead's timers of every stage entry but its current one. */
     void cancelOutsideEntry(UUID leadId, UUID currentEntry) {
-        logCancelled(leadId, STAGE_CHANGED, rows.cancelOutsideEntry(leadId, currentEntry, STAGE_CHANGED));
+        cancelOutsideEntry(leadId, currentEntry, STAGE_CHANGED);
+    }
+
+    /**
+     * {@link #cancelOutsideEntry(UUID, UUID)} with this reason: {@value #MIGRATED} for a migration's new entry (step
+     * 3.11). A task's overdue timers belong to no stage entry, so they stay.
+     */
+    void cancelOutsideEntry(UUID leadId, UUID currentEntry, String reason) {
+        logCancelled(leadId, reason, rows.cancelOutsideEntry(leadId, currentEntry, reason));
     }
 
     /** A message from the client: cancels the lead's follow-ups, then their sends not yet sent (step 3.6b). */

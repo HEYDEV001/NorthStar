@@ -171,7 +171,12 @@ class CrossTenantLeakTests {
                     table,
                     actor,
                     jdbc -> count(jdbc, "select count(*) from " + table + " where id = '" + rowsOfA.get(table) + "'"));
-            if (own != 1) leaks.add(who + "cannot see its own tenant's row (positive control: is RLS evaluating?)");
+            if (TenantFixtures.ADMIN_ONLY.contains(table) && actor.role().equals("staff")) {
+                // Staff see none of these, their own tenant's included (the table's restrictive policy).
+                if (own != 0) leaks.add(who + "sees its own tenant's admin-only row");
+            } else if (own != 1) {
+                leaks.add(who + "cannot see its own tenant's row (positive control: is RLS evaluating?)");
+            }
             long foreign = asA(
                     table,
                     actor,

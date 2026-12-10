@@ -23,7 +23,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The workflow editor's writes over the API (step 3.1b; workflow-spec.md section 16): an admin creates the business's
- * workflow, saves its draft and publishes it, each with an {@code Idempotency-Key} (P21). In one transaction per write:
+ * workflow, saves its draft and publishes it, or re-publishes an older version (step 3.11), each with an {@code Idempotency-Key} (P21). In one transaction per write:
  * the key is claimed in {@code request_keys} with the request's hash and the record's ID, then the write is done; a
  * write that fails rolls the key back with it. A repeat answers with the first request's record, a draft save with its
  * first answer recomputed from the same body (never saved again, so a late retry cannot overwrite a newer draft); the
@@ -109,6 +109,28 @@ class WorkflowEditor {
                 "workflow.{} workflow_id={} version={} version_id={}",
                 written.created() ? "published" : "publish_repeated",
                 workflowId,
+                written.value().version(),
+                written.value().id());
+        return written;
+    }
+
+    /** Re-publishes an older version as the newest (step 3.11, a rollback), with its key (P21), as a publish. */
+    Written<PublishedVersion> republish(UUID workflowId, int version, String idempotencyKey) {
+        Objects.requireNonNull(workflowId, "workflowId");
+        requireAdmin();
+        String hash = requestHash(RequestKeys.WORKFLOW_REPUBLISH, workflowId.toString(), Integer.toString(version));
+        Written<PublishedVersion> written = write(
+                RequestKeys.WORKFLOW_REPUBLISH,
+                idempotencyKey,
+                hash,
+                UUID.randomUUID(),
+                versionId -> workflows.republish(versionId, workflowId, version),
+                versionId -> workflows.publishedVersion(versionId).orElseThrow(WorkflowEditor::keyReused));
+        log.info(
+                "workflow.{} workflow_id={} from_version={} version={} version_id={}",
+                written.created() ? "republished" : "republish_repeated",
+                workflowId,
+                version,
                 written.value().version(),
                 written.value().id());
         return written;

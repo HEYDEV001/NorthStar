@@ -7,9 +7,11 @@ import com.northstar.workflow.Workflows.PublishedVersion;
 import com.northstar.workflow.Workflows.WorkflowView;
 import com.northstar.workflow.internal.WorkflowEditor.Written;
 import com.northstar.workflow.internal.WorkflowRequests.CreateWorkflowRequest;
+import com.northstar.workflow.internal.WorkflowRequests.MigrateLeadsRequest;
 import com.northstar.workflow.internal.WorkflowRequests.PublishWorkflowRequest;
 import com.northstar.workflow.internal.WorkflowResponses.DraftSavedResponse;
 import com.northstar.workflow.internal.WorkflowResponses.ItemsResponse;
+import com.northstar.workflow.internal.WorkflowResponses.MigrationResponse;
 import com.northstar.workflow.internal.WorkflowResponses.ProblemResponse;
 import com.northstar.workflow.internal.WorkflowResponses.ProblemsResponse;
 import com.northstar.workflow.internal.WorkflowResponses.PublishedVersionResponse;
@@ -45,10 +47,12 @@ class WorkflowController {
 
     private final Workflows workflows;
     private final WorkflowEditor editor;
+    private final WorkflowMigrationService migrations;
 
-    WorkflowController(Workflows workflows, WorkflowEditor editor) {
+    WorkflowController(Workflows workflows, WorkflowEditor editor, WorkflowMigrationService migrations) {
         this.workflows = workflows;
         this.editor = editor;
+        this.migrations = migrations;
     }
 
     @GetMapping("/workflows")
@@ -108,6 +112,34 @@ class WorkflowController {
         if (!written.created()) return ResponseEntity.ok(body);
         return ResponseEntity.created(URI.create(WORKFLOWS + workflowId + "/versions/" + body.version()))
                 .body(body);
+    }
+
+    @PostMapping("/workflows/{workflowId}/versions/{version}/republish")
+    ResponseEntity<PublishedVersionResponse> republish(
+            @PathVariable UUID workflowId,
+            @PathVariable int version,
+            @RequestHeader(name = IdempotencyKeyHeader.NAME, required = false) String idempotencyKey) {
+        WorkflowEditor.requireAdmin();
+        String key = IdempotencyKeyHeader.require(idempotencyKey, "Re-publishing a version");
+        Written<PublishedVersion> written = editor.republish(workflowId, version, key);
+        PublishedVersionResponse body = PublishedVersionResponse.of(written.value());
+        if (!written.created()) return ResponseEntity.ok(body);
+        return ResponseEntity.created(URI.create(WORKFLOWS + workflowId + "/versions/" + body.version()))
+                .body(body);
+    }
+
+    /** Migrates leads to the workflow's current version (step 3.11): 200 with its answer, first time or repeated. */
+    @PostMapping("/workflows/{workflowId}/migrations")
+    MigrationResponse migrate(
+            @PathVariable UUID workflowId,
+            @RequestHeader(name = IdempotencyKeyHeader.NAME, required = false) String idempotencyKey,
+            @Valid @RequestBody MigrateLeadsRequest request) {
+        WorkflowEditor.requireAdmin();
+        String key = IdempotencyKeyHeader.require(idempotencyKey, "Migrating leads");
+        MigrateLeadsRequest checked = request.checked();
+        return migrations
+                .migrate(workflowId, checked.targetVersion(), checked.leadIds(), checked.stages(), key)
+                .value();
     }
 
     @GetMapping("/workflows/{workflowId}/versions/{version}")

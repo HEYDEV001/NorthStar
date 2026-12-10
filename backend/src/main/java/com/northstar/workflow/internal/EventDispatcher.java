@@ -121,6 +121,9 @@ class EventDispatcher {
                 if (EngineEventsService.MOVE_STAGE.equals(action) || EngineEventsService.REJECT.equals(action)) {
                     return EventOutcome.MEMBER_MOVE;
                 }
+                // An admin's migration (step 3.11): already made, in the same stage; its entry's steps are already
+                // skipped, so only its timers start.
+                if (EngineEventsService.MIGRATE.equals(action)) return EventOutcome.MEMBER_MOVE;
                 if (TAKE_OVER.equals(action)) {
                     return EventOutcome.of(
                             moves.toNeedsHuman(leadId, trigger, EngineEvents.StaffActionKind.TAKE_OVER.reason()));
