@@ -58,7 +58,8 @@ class EndpointIsolationTests {
             Map.entry("ReassignRequest", "{\"membershipId\": \"" + UUID.randomUUID() + "\", \"reason\": \"workload\"}"),
             Map.entry("DeleteLeadRequest", "{\"reason\": \"other\"}"),
             Map.entry("CreateNoteRequest", "{\"kind\": \"note\", \"body\": \"Test note\"}"),
-            Map.entry("CreateTaskRequest", "{\"title\": \"Test task\"}"));
+            Map.entry("CreateTaskRequest", "{\"title\": \"Test task\"}"),
+            Map.entry("MigrateLeadsRequest", "{\"targetVersion\": 1, \"leadIds\": [\"" + UUID.randomUUID() + "\"]}"));
 
     /**
      * A value for each path variable that is not an ID (step 3.1b: a workflow's version number; step 3.8a: an item's

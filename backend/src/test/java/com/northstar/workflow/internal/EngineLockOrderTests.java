@@ -70,7 +70,9 @@ import org.springframework.web.context.request.RequestContextHolder;
  * tasks, a deletion and the engine's move to Lost that both cancel them, a take over and an opt-out. Since step 3.9c
  * also the engine's job step opening a task (the lead's row for every event, then the task, then its overdue timer), a
  * task's overdue timer firing (the timer alone, reading the task) and that task's completion (the lead, the task, then
- * its timer), against a reassignment, a deletion, a take over and an opt-out. Each path takes
+ * its timer), against a reassignment, a deletion, a take over and an opt-out. Since step 3.11 also an admin's migration
+ * of the lead (the engine's processing lock, the contact shared, the conversation, the lead, its timers and its draft),
+ * against the engine, a take over and an opt-out. Each path takes
  * its locks in the same order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -91,6 +93,7 @@ class EngineLockOrderTests {
     private final OutboundCancellation cancellation;
     private final LeadAdministration leads;
     private final LeadTasks tasks;
+    private final WorkflowMigrationService migrations;
     private final TransactionTemplate transactions;
     private final JdbcClient appJdbc;
     private final PostgresAdmin postgres;
@@ -111,6 +114,7 @@ class EngineLockOrderTests {
             @Autowired OutboundCancellation cancellation,
             @Autowired LeadAdministration leads,
             @Autowired LeadTasks tasks,
+            @Autowired WorkflowMigrationService migrations,
             @Autowired PlatformTransactionManager transactionManager,
             @Autowired JdbcClient appJdbc,
             @Autowired PostgresAdmin postgres) {
@@ -126,6 +130,7 @@ class EngineLockOrderTests {
         this.cancellation = cancellation;
         this.leads = leads;
         this.tasks = tasks;
+        this.migrations = migrations;
         this.transactions = new TransactionTemplate(transactionManager);
         this.appJdbc = appJdbc;
         this.postgres = postgres;
@@ -643,6 +648,59 @@ class EngineLockOrderTests {
             assertThat(lead)
                     .as("round %d: the lead and its conversation reassigned together, or closed first", round)
                     .isIn(staff + "|" + staff + "|true", staff + "|" + staff + "|false", "||false");
+        }
+    }
+
+    @Test
+    void W36_aMigrationTheEngineATakeOverAndAnOptOutOnOneLeadNeverDeadlock() throws Exception {
+        // The setup queues the draft as the engine does, on this thread: with no web request.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            Stopped stopped = stoppedClose(ActionMode.APPROVAL, ActionApproval.STAFF);
+            UUID workflow = admin.sql("select workflow_id from northstar.workflow_versions where tenant_id = :t")
+                    .param("t", stopped.tenant())
+                    .query(UUID.class)
+                    .single();
+            UUID target = data.publish(stopped.tenant(), workflow, 2, STEP_CONFIG);
+            UUID message = message(stopped.tenant(), stopped.lead(), "1 second");
+            TenantContext asOwner = stopped.asOwner();
+            List<String> outcome = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = racing(
+                    start,
+                    stopped,
+                    message,
+                    () -> outcome.add(TenantScope.call(
+                                    asOwner,
+                                    () -> migrations.migrate(
+                                            workflow,
+                                            2,
+                                            List.of(stopped.lead()),
+                                            null,
+                                            UUID.randomUUID().toString()))
+                            .value()
+                            .leads()
+                            .getFirst()
+                            .outcome()));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+
+            assertThat(admin.sql("select outcome from northstar.events where id = :id")
+                            .param("id", message)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: processed once", round)
+                    .isNotNull();
+            // Migrated first, or the engine closed it first; never failed on a lock.
+            assertThat(outcome).as("round %d", round).singleElement().isIn("migrated", "lead_closed");
+            UUID version = admin.sql("select workflow_version_id from northstar.leads where id = :id")
+                    .param("id", stopped.lead())
+                    .query(UUID.class)
+                    .single();
+            assertThat(version.equals(target))
+                    .as("round %d: on the target exactly when migrated", round)
+                    .isEqualTo(outcome.getFirst().equals("migrated"));
         }
     }
 

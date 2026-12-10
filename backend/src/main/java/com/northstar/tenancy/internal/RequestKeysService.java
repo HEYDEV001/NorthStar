@@ -7,6 +7,7 @@ import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantDirectory;
 import com.northstar.tenancy.TenantScope;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -49,22 +50,10 @@ class RequestKeysService implements RequestKeys {
 
     @Override
     public Claim claim(String operation, String key, String requestHash, UUID newTargetId) {
-        if (operation == null || !OPERATION.matcher(operation).matches()) {
-            throw new IllegalArgumentException("An operation is a fixed code");
-        }
-        if (key == null || !KEY.matcher(key).matches()) throw new IllegalArgumentException("Not a request key");
-        if (requestHash == null || !HASH.matcher(requestHash).matches()) {
-            throw new IllegalArgumentException("A request hash is SHA-256 in lowercase hex");
-        }
+        check(operation, key, requestHash);
         Objects.requireNonNull(newTargetId, "newTargetId");
-        TenantContext context = TenantScope.require();
-        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
-            throw new IllegalStateException("Request keys are claimed by admins and staff only");
-        }
-        UUID tenant = context.tenantId();
-        UUID membership = directory
-                .currentMembershipId()
-                .orElseThrow(() -> new ForbiddenException("no_active_membership", "This account has no membership"));
+        UUID tenant = memberTenant();
+        UUID membership = membership();
 
         int claimed = jdbc.sql(CLAIM)
                 .param(tenant)
@@ -84,5 +73,44 @@ class RequestKeysService implements RequestKeys {
                 .optional()
                 .orElseThrow(() -> new IllegalStateException("The request key that blocked the claim is gone"));
         return stored.requestHash().equals(requestHash) ? new Repeat(stored.targetId()) : new Reused();
+    }
+
+    @Override
+    public Optional<Claim> find(String operation, String key, String requestHash) {
+        check(operation, key, requestHash);
+        UUID tenant = memberTenant();
+        UUID membership = membership();
+        return jdbc.sql(STORED)
+                .param(tenant)
+                .param(membership)
+                .param(operation)
+                .param(key)
+                .query((row, n) -> new Stored(row.getString("request_hash"), row.getObject("target_id", UUID.class)))
+                .optional()
+                .map(stored -> stored.requestHash().equals(requestHash) ? new Repeat(stored.targetId()) : new Reused());
+    }
+
+    private static void check(String operation, String key, String requestHash) {
+        if (operation == null || !OPERATION.matcher(operation).matches()) {
+            throw new IllegalArgumentException("An operation is a fixed code");
+        }
+        if (key == null || !KEY.matcher(key).matches()) throw new IllegalArgumentException("Not a request key");
+        if (requestHash == null || !HASH.matcher(requestHash).matches()) {
+            throw new IllegalArgumentException("A request hash is SHA-256 in lowercase hex");
+        }
+    }
+
+    private static UUID memberTenant() {
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("Request keys are claimed by admins and staff only");
+        }
+        return context.tenantId();
+    }
+
+    private UUID membership() {
+        return directory
+                .currentMembershipId()
+                .orElseThrow(() -> new ForbiddenException("no_active_membership", "This account has no membership"));
     }
 }

@@ -46,6 +46,9 @@ class WorkflowsService implements Workflows {
     static final String CREATED = "workflow.created";
     static final String PUBLISHED = "workflow.published";
 
+    /** A re-published version's audit reason (step 3.11): its metadata's from and to are the source and new versions' IDs. */
+    static final String REPUBLISHED = "republished";
+
     private static final int MAX_NAME = 100;
 
     // The same key form as keep_an_active_admin's lock: a namespace and the tenant.
@@ -288,8 +291,60 @@ class WorkflowsService implements Workflows {
         if (!ConfigJson.hash(workflow.draft()).equals(draftHash)) {
             throw new ConflictException("draft_changed", "The draft changed since it was reviewed");
         }
-        ObjectNode document = ConfigJson.stored(workflow.draft());
-        List<ConfigProblem> problems = validate(document, workflow.template());
+        PublishedVersion published = publishDocument(
+                versionId, editor, workflowId, workflow.template(), ConfigJson.stored(workflow.draft()));
+        audit.record(PUBLISHED, "workflow_versions", published.id());
+        return published;
+    }
+
+    /**
+     * Re-publishes an older version's document as the workflow's newest version and makes it current (step 3.11, a
+     * rollback; workflow-spec.md section 16): validated against today's rules, with its {@code workflow_id} and
+     * {@code version} written again, under the same checks as a publish. The draft is left as it is, and no lead moves.
+     * 404 for a version the workflow does not have; 409 {@code another_workflow_published}; 422
+     * {@code workflow_config_invalid} with every problem.
+     */
+    PublishedVersion republish(UUID versionId, UUID workflowId, int sourceVersion) {
+        Objects.requireNonNull(versionId, "versionId");
+        Objects.requireNonNull(workflowId, "workflowId");
+        TenantContext editor = editor();
+        UUID tenant = editor.tenantId();
+        lockWorkflows(tenant);
+        String template = jdbc.sql(LOCK_WORKFLOW)
+                .param(tenant)
+                .param(workflowId)
+                .query((row, n) -> row.getString("template"))
+                .optional()
+                .orElseThrow(() -> new NotFoundException("workflow", workflowId));
+        if (Boolean.TRUE.equals(jdbc.sql(OTHER_PUBLISHED)
+                .param(tenant)
+                .param(workflowId)
+                .query(Boolean.class)
+                .single())) {
+            throw new ConflictException(
+                    "another_workflow_published", "Another workflow of this business is already published");
+        }
+        PublishedVersion source = jdbc.sql(VERSION)
+                .param(tenant)
+                .param(workflowId)
+                .param(sourceVersion)
+                .query(VERSION_ROW)
+                .optional()
+                .orElseThrow(() -> new NotFoundException("workflow", workflowId));
+        ObjectNode document = ConfigJson.stored(source.config());
+        // Written again by publishing: the document as the admin would have sent it.
+        document.remove("workflow_id");
+        document.remove("version");
+        PublishedVersion published = publishDocument(versionId, editor, workflowId, template, document);
+        audit.recordIdChange(PUBLISHED, "workflow_versions", published.id(), source.id(), published.id(), REPUBLISHED);
+        return published;
+    }
+
+    /** Validates the document and inserts it as the workflow's next version, made current. */
+    private PublishedVersion publishDocument(
+            UUID versionId, TenantContext editor, UUID workflowId, String template, ObjectNode document) {
+        UUID tenant = editor.tenantId();
+        List<ConfigProblem> problems = validate(document, template);
         if (!problems.isEmpty()) throw new WorkflowConfigInvalidException(problems);
 
         int version = jdbc.sql(NEXT_VERSION)
@@ -319,7 +374,6 @@ class WorkflowsService implements Workflows {
                 .param(tenant)
                 .param(workflowId)
                 .update();
-        audit.record(PUBLISHED, "workflow_versions", published.id());
         return published;
     }
 

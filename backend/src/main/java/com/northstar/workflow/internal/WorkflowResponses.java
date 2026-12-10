@@ -117,4 +117,14 @@ final class WorkflowResponses {
                     ProblemResponse.ofNotices(version.notices()));
         }
     }
+
+    /**
+     * A migration's answer (step 3.11, workflow-spec.md section 16): each lead's outcome, in the order sent or in ID
+     * order, and how many open leads in the named stages are still not on the target (0 for leads named by ID). Stored as
+     * it is ({@code workflow_migrations}) and answered again to a repeat.
+     */
+    record MigrationResponse(UUID migrationId, int targetVersion, List<MigratedLead> leads, int remaining) {}
+
+    /** One lead's outcome: a fixed code. */
+    record MigratedLead(UUID leadId, String outcome) {}
 }

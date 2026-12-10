@@ -60,6 +60,15 @@ class StageChanges {
             where tenant_id = ? and id = ? and version = ? and stage = ? and deleted_at is null
             returning stage_entered_at, closed_at, version""";
 
+    // An admin's migration (step 3.11): the same stage, open and not deleted, in a new entry of the target version. The
+    // database's NSL01 rule (leads_workflow_version_migrated_only) allows only this, to the workflow's current version.
+    private static final String MIGRATE = """
+            update northstar.leads
+            set workflow_version_id = ?, stage_entry_id = ?, stage_entered_at = clock_timestamp(),
+                version = version + 1
+            where tenant_id = ? and id = ? and version = ? and stage = ? and closed_at is null and deleted_at is null
+            returning stage_entered_at, closed_at, version""";
+
     private static final String INSERT_ROW = """
             insert into northstar.timeline_events
               (id, tenant_id, lead_id, contact_id, type, actor_type, actor_membership_id, ref_table, ref_id, summary,
@@ -225,6 +234,64 @@ class StageChanges {
                                 previousEntry,
                                 lead.fields())))
                 .optional();
+    }
+
+    /**
+     * Migrates the open lead, read at this version, to the target workflow version in the same stage (step 3.11): a new
+     * stage entry, rowId, which is the ID of the {@link #recordMigrated} row the caller writes. Empty when it changed
+     * meanwhile (another version or stage, closed or deleted): nothing is written.
+     */
+    Optional<Applied> migrate(UUID tenant, LeadRow lead, UUID targetVersionId, UUID rowId) {
+        Objects.requireNonNull(targetVersionId, "targetVersionId");
+        Objects.requireNonNull(rowId, "rowId");
+        return jdbc.sql(MIGRATE)
+                .param(targetVersionId)
+                .param(rowId)
+                .param(tenant)
+                .param(lead.id())
+                .param(lead.version())
+                .param(lead.stage())
+                .query((row, n) -> new Applied(
+                        lead,
+                        new LeadRow(
+                                lead.id(),
+                                lead.contactId(),
+                                targetVersionId,
+                                lead.stage(),
+                                lead.previousStage(),
+                                instant(row.getObject("stage_entered_at", OffsetDateTime.class)),
+                                instant(row.getObject("closed_at", OffsetDateTime.class)),
+                                row.getInt("version"),
+                                rowId,
+                                lead.previousStageEntryId(),
+                                lead.fields())))
+                .optional();
+    }
+
+    /**
+     * A migration's {@code stage_changed} row (kind {@code migrated}, step 3.11) with this ID: from and to are the same
+     * stage, workflow_version_id the target, and from_workflow_version_id the version the lead left. Returns it.
+     */
+    UUID recordMigrated(UUID id, UUID tenant, Applied change, Actor actor, Cause cause) {
+        ObjectNode data = json.createObjectNode();
+        data.put("from", change.before().stage());
+        data.put("to", change.after().stage());
+        data.put("trigger", cause.trigger());
+        data.putNull("reason");
+        data.put("forced", false);
+        data.put("workflow_version_id", change.after().workflowVersionId().toString());
+        data.put("from_workflow_version_id", change.before().workflowVersionId().toString());
+        data.put("lead_version", change.after().version());
+        return insert(
+                id,
+                tenant,
+                change.after().id(),
+                change.after().contactId(),
+                actor,
+                cause,
+                MoveKind.MIGRATED,
+                data,
+                change.after().stageEnteredAt());
     }
 
     /** The change's timeline row (data-model.md section 10), with this ID. Returns it. */

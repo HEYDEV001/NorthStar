@@ -76,7 +76,7 @@ Every case below has a defined behaviour and an automated test before launch; th
 | W33 | Message due outside the 24-hour window | Approved template used; if no template exists, action fails with a clear reason | 2 |
 | W34 | Template rejected or paused by Meta | Template status updated from Meta, by the sync and by webhooks. Paused: its pending sends wait without using an attempt and resume on their schedule once it is approved again; a send waiting for review keeps waiting, and is blocked if it runs while the template is still paused. Rejected, disabled, deleted or archived: its pending, waiting-for-review and paused sends fail with the template's code, their messages failed, visible on Failed Actions. Admin asked to fix (a WARN log until Phase 8's alerts) | 2 |
 | W35 | Approval waits too long | Approver reminded at 30 min and 2 h, then admin | 3 |
-| W36 | Workflow published while leads are in progress | In-flight leads stay on their version; migration only on admin action; unmappable stages → Needs Human | 3 |
+| W36 | Workflow published while leads are in progress | In-flight leads stay on their version; migration only on admin action, to the current version; since step 3.11 a lead whose stage the target does not declare is refused (`stage_missing`) and left untouched, never sent to Needs Human or a guessed stage (decided 10 Dec 2026); a lead in Needs Human is refused until handed back | 3 |
 
 ## 3. How these are tested
 

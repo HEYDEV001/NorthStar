@@ -42,6 +42,9 @@ class EngineEventsService implements EngineEvents {
 
     static final String SKIP_STEP = StepResolutionKind.SKIP_STEP.code();
 
+    /** An admin's migration of a lead to its workflow's current version (step 3.11). */
+    static final String MIGRATE = "migrate";
+
     static final String LEAD_CREATED = "lead.created";
     static final String ACTION_SUCCEEDED = ConfigFormatV2.ACTION_SUCCEEDED;
     static final String ACTION_FAILED = ConfigFormatV2.ACTION_FAILED;
@@ -254,6 +257,42 @@ class EngineEventsService implements EngineEvents {
         // The key names the event's own new ID.
         if (inserted != 1) throw new IllegalStateException("A step's Retry or Skip was recorded twice");
         queue(tenant, eventId);
+    }
+
+    /**
+     * Records {@code staff.action} for an admin's migration of a lead (step 3.11, workflow-spec.md section 16), already
+     * made, on the lead, under the dedupe key {@code staff.action:migrate:<lead>:<the lead's version after it>}, unique
+     * for each migration. The engine processes it as a move already made in the same stage: the new entry's steps are
+     * already skipped, so it starts the entry's timers. Only an admin records one. Returns the event's ID.
+     */
+    UUID recordMigration(
+            UUID leadId, UUID fromVersionId, UUID toVersionId, UUID membershipId, int leadVersion, Instant at) {
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN) throw new IllegalStateException("Only an admin migrates a lead");
+
+        // IDs, a fixed code, a number and a time only.
+        ObjectNode payload = json.createObjectNode();
+        payload.put("action", MIGRATE);
+        payload.put("from_workflow_version_id", fromVersionId.toString());
+        payload.put("to_workflow_version_id", toVersionId.toString());
+        payload.put("membership_id", membershipId.toString());
+        payload.put("lead_version", leadVersion);
+        payload.put("at", at.toString());
+
+        UUID id = UUID.randomUUID();
+        UUID tenant = context.tenantId();
+        int inserted = jdbc.sql(INSERT_EVENT_WITH_ID)
+                .param(id)
+                .param(tenant)
+                .param(leadId)
+                .param(STAFF_ACTION)
+                .param(STAFF_ACTION + ":" + MIGRATE + ":" + leadId + ":" + leadVersion)
+                .param(json.writeValueAsString(payload))
+                .update();
+        // The key names the lead's version after the migration, which only this migration made.
+        if (inserted != 1) throw new IllegalStateException("A migration was recorded twice");
+        queue(tenant, id);
+        return id;
     }
 
     @Override
