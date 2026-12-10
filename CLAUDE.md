@@ -158,7 +158,8 @@ Run the formatter and the relevant tests before every commit. Update this sectio
 ## Testing
 - Every feature ships with tests in the same pull request.
 - Edge-case tests are named with their case ID first, e.g. `W18_duplicateRazorpayWebhookCreatesOnePayment`.
-  A phase is done only when every case for that phase passes.
+  A phase is done only when every case for that phase passes; `EdgeCaseCoverageTests` fails if a finished phase's case
+  has no test named with its ID, and a phase's closing step adds it there.
 - Backend integration tests run against real Postgres with RLS on (Testcontainers), never H2.
 - The Supabase Postgres image they run is named once, in `backend/src/test/resources/test-database-image.properties`
   (keep it in step with the local Supabase CLI). CI reads the same file: both test jobs load the image from
