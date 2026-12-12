@@ -7,10 +7,15 @@ import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationStrategy;
 import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -28,6 +33,8 @@ import org.testcontainers.utility.DockerImageName;
  */
 @TestConfiguration(proxyBeanMethods = false)
 public class TestcontainersConfiguration {
+
+    private static final Logger log = LoggerFactory.getLogger(TestcontainersConfiguration.class);
 
     /**
      * The image's reference lives in test-database-image.properties, which CI reads too (ci.yml): it caches the image
@@ -155,8 +162,11 @@ public class TestcontainersConfiguration {
     @Bean
     FlywayMigrationStrategy migrateAsMigrator(PostgreSQLContainer postgres, TestLogins logins) {
         return flyway -> {
-            try (Connection admin = DriverManager.getConnection(
-                    postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())) {
+            try (Connection admin = firstConnection(
+                    () -> DriverManager.getConnection(
+                            postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()),
+                    FIRST_CONNECTION_ATTEMPTS,
+                    FIRST_CONNECTION_WAIT)) {
                 DatabaseBootstrap.applyRoles(admin);
                 DatabaseBootstrap.enableLogin(admin, "migrator", logins.migratorPassword());
                 DatabaseBootstrap.enableLogin(admin, "app_user", logins.appUserPassword());
@@ -171,6 +181,57 @@ public class TestcontainersConfiguration {
                     .load()
                     .migrate();
         };
+    }
+
+    /** How many times the bootstrap tries its first connection before the run fails. */
+    static final int FIRST_CONNECTION_ATTEMPTS = 5;
+
+    /** How long the bootstrap waits between those tries. */
+    static final Duration FIRST_CONNECTION_WAIT = Duration.ofSeconds(1);
+
+    /** Opens a connection; may throw as {@link DriverManager#getConnection} does. */
+    @FunctionalInterface
+    interface ConnectionAttempt<T> {
+        T open() throws SQLException;
+    }
+
+    /**
+     * The first connection to a freshly started container sometimes fails although the container reports itself ready
+     * (an SSL error, or the connection closed during the handshake), which failed the whole run with "Database bootstrap
+     * failed". It is tried up to {@code attempts} times, {@code wait} apart, with a log line per retry; the last failure
+     * is thrown with the earlier ones suppressed on it. Only opening the connection is retried, never the bootstrap's
+     * statements. The log line names the exception type and SQLSTATE only, never the message.
+     */
+    static <T> T firstConnection(ConnectionAttempt<T> attempt, int attempts, Duration wait) throws SQLException {
+        if (attempts < 1) {
+            throw new IllegalArgumentException("attempts must be at least 1");
+        }
+        List<SQLException> earlier = new ArrayList<>();
+        for (int tried = 1; ; tried++) {
+            try {
+                return attempt.open();
+            } catch (SQLException e) {
+                if (tried == attempts) {
+                    earlier.forEach(e::addSuppressed);
+                    throw e;
+                }
+                earlier.add(e);
+                log.warn(
+                        "First connection to the test database failed (attempt {} of {}, {}, SQLSTATE {}); retrying in {} ms",
+                        tried,
+                        attempts,
+                        e.getClass().getSimpleName(),
+                        e.getSQLState(),
+                        wait.toMillis());
+                try {
+                    Thread.sleep(wait);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    earlier.forEach(interrupted::addSuppressed);
+                    throw new IllegalStateException("Interrupted while retrying the first connection", interrupted);
+                }
+            }
+        }
     }
 
     @Bean
