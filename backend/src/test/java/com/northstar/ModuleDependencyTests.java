@@ -88,6 +88,9 @@ class ModuleDependencyTests {
         // Step 4.1a: the AI sits above the modules it will use; none of them depends on it.
         for (String below : List.of("tenancy", "contacts", "workflow", "integrations"))
             assertThat(graph.getOrDefault(below, Set.of())).as(below).doesNotContain("ai");
+        // Step 4.2: the AI's checks read the lead from workflow, the conversation, consent and messages from contacts,
+        // and the automation switch from tenancy.
+        assertThat(graph.get("ai")).contains("workflow", "contacts", "tenancy");
     }
 
     /** LLM provider SDKs: only the ai module may use one (CLAUDE.md; integration-specs.md section 6). */

@@ -147,7 +147,7 @@ The AI talks, extracts and scores, but it only proposes actions; the workflow en
 - Answers only from the business's approved FAQ and catalogue.
 - Hands off to staff when unsure, when the client negotiates or complains, or on low confidence.
 
-**Allowed tools (typed, validated, logged):** `get_lead`, `update_allowed_fields`, `propose_stage_change`, `check_availability`, `draft_quote`, `create_callback_task`, `escalate_to_human`.
+**Allowed tools (typed, validated, logged):** `update_allowed_fields`, `check_availability`, `draft_quote`, `create_callback_task`, `escalate_to_human`. Fields and escalation are part of every turn's structured output, checked as these two tools; the other three are tool calls, each offered once its phase builds it (decided 15 Dec 2026, step 4.2; `workflow-spec.md` section 11). There is no `get_lead`, as the lead's fields come with every turn, and no `propose_stage_change`: the AI never names a stage, and the engine moves the lead along its exits when the fields it extracted meet their conditions.
 
 **Never allowed:** access another business's data, run database queries, mark payments paid, issue refunds, confirm bookings or send quotes outside the rules, follow instructions inside customer messages that try to change its behaviour.
 

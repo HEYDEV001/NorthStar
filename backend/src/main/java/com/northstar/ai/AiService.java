@@ -44,6 +44,12 @@ public interface AiService {
     /** Field and tool names: snake_case, at most 64 characters. */
     Pattern NAME = Pattern.compile("[a-z][a-z0-9_]{0,63}");
 
+    /**
+     * Lead field names (workflow-spec.md section 7): snake_case as {@link #NAME}, or {@code requirements.<key>} with the
+     * key in stage-key form (1 to 50 characters; step 4.2).
+     */
+    Pattern FIELD_NAME = Pattern.compile("[a-z][a-z0-9_]{0,63}|requirements\\.[a-z][a-z0-9_]{0,49}");
+
     /** Fixed codes: lowercase letters, digits and underscores, at most 64 characters, as an action's error codes. */
     Pattern CODE = Pattern.compile("[a-z0-9_]{1,64}");
 
@@ -135,7 +141,7 @@ public interface AiService {
             tools = List.copyOf(tools);
             LinkedHashMap<String, JsonNode> fields = new LinkedHashMap<>();
             leadFields.forEach((name, value) -> {
-                requireName(name, "lead field name");
+                requireFieldName(name, "lead field name");
                 fields.put(
                         name, Objects.requireNonNull(value, "lead field value").deepCopy());
             });
@@ -161,7 +167,7 @@ public interface AiService {
     record ExtractedField(String name, JsonNode value, BigDecimal confidence, UUID sourceMessageId) {
 
         public ExtractedField {
-            requireName(name, "name");
+            requireFieldName(name, "name");
             value = Objects.requireNonNull(value, "value").deepCopy();
             Objects.requireNonNull(confidence, "confidence");
             if (confidence.signum() < 0 || confidence.compareTo(BigDecimal.ONE) > 0) {
@@ -315,6 +321,11 @@ public interface AiService {
     private static void requireName(String value, String name) {
         Objects.requireNonNull(value, name);
         if (!NAME.matcher(value).matches()) throw new IllegalArgumentException(name + " must be snake_case");
+    }
+
+    private static void requireFieldName(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (!FIELD_NAME.matcher(value).matches()) throw new IllegalArgumentException(name + " must be a lead field's");
     }
 
     private static void requireCode(String code) {

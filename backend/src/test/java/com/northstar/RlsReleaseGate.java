@@ -120,7 +120,9 @@ record RlsReleaseGate(
                     // Step 3.11: a migration's answer is admins' and the system actor's only.
                     Map.entry(
                             "northstar.workflow_migrations",
-                            Set.of(adminOrSystemOnly("workflow_migrations_admin_only")))),
+                            Set.of(adminOrSystemOnly("workflow_migrations_admin_only"))),
+                    // Step 4.2: the record of an AI turn's parts is admins' and the system actor's only.
+                    Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only")))),
             // app_user may insert and read, never update or delete.
             Set.of(
                     "northstar.workflow_versions",
@@ -133,6 +135,8 @@ record RlsReleaseGate(
                     "northstar.attention_acknowledgements",
                     // Step 3.11: a migration's final answer, stored once.
                     "northstar.workflow_migrations",
+                    // Step 4.2: the record of an AI turn's parts, written once per attempt.
+                    "northstar.ai_tool_calls",
                     // Step 3.8d: written only by northstar.set_platform_automation; app_user has no privilege at all.
                     "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are

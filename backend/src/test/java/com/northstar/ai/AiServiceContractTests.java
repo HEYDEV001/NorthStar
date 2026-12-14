@@ -282,6 +282,33 @@ class AiServiceContractTests {
         return new ConversationMessage(UUID.randomUUID(), Author.CLIENT, text);
     }
 
+    @Test
+    void aFieldIsALeadFieldOrABusinessRequirement() {
+        // Step 4.2: requirements.<key> (workflow-spec.md section 7), with the key in stage-key form.
+        for (String name : List.of("service", "budget", "requirements.car", "requirements.a" + "b".repeat(49))) {
+            assertThat(new ExtractedField(
+                                    name, JSON.getNodeFactory().stringNode("x"), BigDecimal.ONE, UUID.randomUUID())
+                            .name())
+                    .isEqualTo(name);
+        }
+        for (String name : List.of(
+                "requirements.",
+                "requirements.Car",
+                "requirements.1car",
+                "requirements.car.make",
+                "notes.car",
+                "requirements.a" + "b".repeat(50),
+                "Service")) {
+            assertThatThrownBy(() -> new ExtractedField(
+                            name, JSON.getNodeFactory().stringNode("x"), BigDecimal.ONE, UUID.randomUUID()))
+                    .as(name)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> new Tool("requirements.car", "A tool", objectSchema()))
+                .as("a tool's name is snake_case only")
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private static ExtractedField field(BigDecimal confidence) {
         return new ExtractedField(
                 "shoot_date", JSON.getNodeFactory().stringNode("2027-01-10"), confidence, UUID.randomUUID());

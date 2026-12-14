@@ -698,10 +698,11 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
   tools allowed in the stage. Instructions and client text are separate fields, so a client's message is never part of
   the instructions (W7).
 - **The turn** is `workflow-spec.md` section 11's structured output: the reply (none, or 1 to 4,096 characters, the
-  most a WhatsApp text holds), extracted fields (a `snake_case` name, a JSON value, a confidence from 0.00 to 1.00 with
+  most a WhatsApp text holds), extracted fields (a lead field's name, `snake_case` or since step 4.2 `requirements.<key>`, a JSON value, a confidence from 0.00 to 1.00 with
   at most two decimals, as `lead_fields.confidence` stores it, and the message it came from), tool calls (a name and a
   JSON object of arguments), and an escalation reason or none. The records check shape only; checking a call against
-  the stage's tools, the tenant and permissions is step 4.2's.
+  the stage's tools, the tenant and permissions is step 4.2's (`workflow-spec.md` section 11, How step 4.2 builds this):
+  one refused part makes the whole turn unusable, as output that fails the schema does.
 - **Escalation reasons are fixed codes**, never the model's own text (which could repeat a client's details), taken from
   section 11's hand-off column: `low_confidence`, `complaint`, `asked_for_person`, `not_in_faq`, `out_of_catalogue`,
   `no_open_slot`, `negotiation`, `payment_problem`, `refund_question`, `reschedule_or_cancel`, `money_question`,
