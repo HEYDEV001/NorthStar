@@ -35,7 +35,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+
+      # Maven's plugins and dependencies, so the build does not download them all from Maven Central each run (Central
+      # once answered 429 and failed the job). Keyed on what decides them: the poms this job builds and the wrapper's Maven
+      # version; after a change, the newest earlier copy is restored and only what changed is downloaded. Each required
+      # check has its own key, as they need different plugins and a saved key is never replaced. A slow or failed restore
+      # only means more downloads.
+      - name: Restore the Maven repository
+        id: maven-repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: maven-backend-${{ runner.os }}-${{ hashFiles('backend/pom.xml', 'backend/.mvn/wrapper/maven-wrapper.properties', 'db/migrate/pom.xml') }}
+          restore-keys: maven-backend-${{ runner.os }}-
 
       # The test database image (Supabase Postgres) goes into the runner's Docker before the tests, so Testcontainers
       # never pulls it: ECR Public limits anonymous pulls from GitHub's shared runners, and a refused pull inside the
@@ -84,6 +98,17 @@ jobs:
       - name: Verify the migration runner
         run: ./mvnw -B -ntp -f ../db/migrate/pom.xml verify
 
+      # Only after a green build, so a run cut short never stores a partial repository under the key. A cache that cannot
+      # be saved never fails the job.
+      - name: Cache the Maven repository
+        if: steps.maven-repository.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: maven-backend-${{ runner.os }}-${{ hashFiles('backend/pom.xml', 'backend/.mvn/wrapper/maven-wrapper.properties', 'db/migrate/pom.xml') }}
+
   # The cross-tenant suite (step 1.14): every P9, P10 and P11 test, selected by its case-ID name, plus the guard that
   # fails if a case test sits where this pattern would miss it. Its own job so its result shows on the pull request
   # and can be required on its own; the backend job still runs everything, these included.
@@ -103,7 +128,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          cache: maven
+
+      # The Maven repository, as in the backend job, under this job's own key.
+      - name: Restore the Maven repository
+        id: maven-repository
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: maven-cross-tenant-${{ runner.os }}-${{ hashFiles('backend/pom.xml', 'backend/.mvn/wrapper/maven-wrapper.properties') }}
+          restore-keys: maven-cross-tenant-${{ runner.os }}-
 
       # The test database image, exactly as in the backend job.
       - name: Read the test database image
@@ -138,6 +173,15 @@ jobs:
         env:
           TEST_DATABASE_IMAGE_PULL: never
         run: ./mvnw -B -ntp test -Dtest='*Tests#P9_*+P10_*+P11_*,CrossTenantSuiteGuardTests'
+
+      - name: Cache the Maven repository
+        if: steps.maven-repository.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        timeout-minutes: 5
+        continue-on-error: true
+        with:
+          path: ~/.m2/repository
+          key: maven-cross-tenant-${{ runner.os }}-${{ hashFiles('backend/pom.xml', 'backend/.mvn/wrapper/maven-wrapper.properties') }}
 
   # The staging deploy (step 1.15, docs/staging-runbook.md): only for pushes to main, only after both required jobs
   # pass. It builds the image from this exact commit, pushes it as app-<sha>, checks that the live app still matches
