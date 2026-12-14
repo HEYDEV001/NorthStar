@@ -21,10 +21,12 @@ final class TenantFixtures {
     record Side(UUID tenantId, UUID adminUser, UUID adminMembership, UUID staffUser, UUID staffMembership) {}
 
     /**
-     * Tables staff never see a row of, their own tenant's included (step 3.11: a migration's answer), so the suite's
+     * Tables staff never see a row of, their own tenant's included (step 3.11: a migration's answer; step 4.2: the
+     * record of an AI turn's parts), so the suite's
      * positive control expects none for staff. Admins and the system actor still see their own tenant's row.
      */
-    static final java.util.Set<String> ADMIN_ONLY = java.util.Set.of("northstar.workflow_migrations");
+    static final java.util.Set<String> ADMIN_ONLY =
+            java.util.Set.of("northstar.workflow_migrations", "northstar.ai_tool_calls");
 
     /** Table name → seed one row for this side, returning its id. */
     static final Map<String, BiFunction<Side, Seeding, UUID>> FIXTURES = Map.ofEntries(
@@ -239,6 +241,21 @@ final class TenantFixtures {
                       (id, tenant_id, workflow_id, target_version_id, membership_id, answer)
                     select gen_random_uuid(), :t, workflow_id, id, :m, '{"remaining": 0}'
                     from northstar.workflow_versions where id = :v returning id""", Map.of("t", side.tenantId(), "m", side.adminMembership(), "v", version));
+            }),
+            // Step 4.2: the record of a part of an AI turn on the staff member's lead (staff still see none).
+            Map.entry("northstar.ai_tool_calls", (side, seed) -> {
+                UUID lead = seed.data()
+                        .lead(side.tenantId(), seed.data().workflowVersion(side.tenantId()), side.staffMembership());
+                UUID action = seed.returningId(
+                        """
+                    insert into northstar.actions (tenant_id, lead_id, type, status, idempotency_key, mode, next_attempt_at)
+                    values (:t, :lead, 'test.fake', 'pending', :key, 'automatic', now() + interval '1 day') returning id""", Map.of("t", side.tenantId(), "lead", lead, "key", "fixture:" + UUID.randomUUID()));
+                return seed.returningId("""
+                    insert into northstar.ai_tool_calls
+                      (tenant_id, lead_id, action_id, attempt, part_index, kind, name, stage, stage_entry_id, outcome,
+                       code, model, prompt_version)
+                    values (:t, :lead, :action, 1, 0, 'field', 'service', 'qualifying', gen_random_uuid(), 'accepted',
+                            null, 'fixture-model', 'v1') returning id""", Map.of("t", side.tenantId(), "lead", lead, "action", action));
             }),
             // Step 2.10: the staff member's own key, which is how staff see one.
             Map.entry(
