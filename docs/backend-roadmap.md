@@ -498,8 +498,17 @@ Phase 10 (pilot) needs the frontend and is planned after it.
 **Specs:** `workflow-spec.md` §11; `build-document.md` §7; `integration-specs.md` §6 (LLM); `data-model.md` §4 (`faq_entries`), §6 (`lead_fields`, `lead_score_history`).
 **Module:** `ai` (the only module allowed a provider SDK).
 
-- [ ] 4.1 `AiService` interface, Spring AI adapter, fake adapter
-  - From 3.5b: the AI's messages to a lead's client name the lead (`messages.lead_id`), as the engine's do: queue them through `WhatsAppMessages.queueForLead` (or workflow's `ClientMessages` port from inside the engine), never the lead-less `queueText`.
+- [ ] 4.1 `AiService` interface, Spring AI adapter, fake adapter (split in two, decided 15 Dec 2026)
+  - [ ] 4.1a `AiService` interface in `ai` and a deterministic fake adapter in the test kit (`integration-specs.md` section 6, How step 4.1a builds this): no provider, no API key, no new dependency. No `AiService` bean in main code until a caller exists.
+    - From 3.5b: the AI's messages to a lead's client name the lead (`messages.lead_id`), as the engine's do: queue them through `WhatsAppMessages.queueForLead` (or workflow's `ClientMessages` port from inside the engine), never the lead-less `queueText` or `queueTemplate`. `AiService` itself sends nothing; `ModuleDependencyTests` fails if `ai`'s main code names `queueText` or `queueTemplate`.
+  - [ ] 4.1b Spring AI adapter behind `AiService`, chosen by configuration as the email adapter is. Waits for these answers (not chosen yet; `integration-specs.md` section 8):
+    - which LLM provider and model;
+    - the per-tenant token budget, its unit, and what a call does when the budget is spent;
+    - per-tenant rate limits;
+    - the provider's data-retention and training settings (section 6: the most restrictive offered);
+    - the timeout for one call;
+    - a Spring AI version that supports Spring Boot 4.1.
+    - Whichever of 4.1b and 4.4 wires the first caller of `AiService` decides what the app does with no provider configured (for example a `none` adapter whose every turn fails as permanent, handing the lead to Needs Human).
 - [ ] 4.2 Tool registry limited to the lead's stage; every call schema-checked, tenant-scoped, permission-checked, audited
   - From 2.9c: the AI takes no turn on a conversation whose `automation_paused` is set (taken over); check it before each turn, as `WhatsAppMessages` refuses AI sends there anyway (`AutomationPausedException`).
   - From 3.8c: the AI checks the business's automation switch (`AutomationSwitch.held`, which since 3.8d is the platform's switch too) before it proposes anything that reaches a client, as a conversation's `automation_paused` stops it today; its messages are automated, so a send it queues while the business is paused is held at its claim (`workflow-spec.md` §13).
@@ -507,6 +516,7 @@ Phase 10 (pilot) needs the frontend and is planned after it.
 - [ ] 4.4 Qualifying conversation and field extraction with confidence; at most two clarifying questions, then Needs Human (W6)
   - From 3.12: `ShootProductionEndToEndTests` stands in for the AI, writing the lead's five required fields as the database owner and recording `ai.fields_extracted` itself; once this step records the event, drive Qualifying → Scored there through the AI's fake instead.
   - From 3.5c: build the `qualify` step's executor here. It has no action names of its own (`workflow-spec.md` §5), as its messages are the AI's (4.1); an LLM call it starts is an action (§10), so name it in §5's table first. Until then the step is skipped as `not_built`.
+  - From 4.1a: if this step wires the first caller of `AiService` before 4.1b lands, decide here what the app does with no provider configured (main code has no `AiService` bean until then). Tests use `FakeAiService`, whose unscripted turns are neutral but recorded as unscripted.
   - From 2.9 (decided 22 Nov 2026): a staff reply does not take a conversation over, so the AI must not reply over a staff member who has just written in the conversation. Decide the rule here (for example no AI turn while the latest outbound message is a staff member's and newer than the client's latest message, or for a set time after it), alongside the take-over flag (`automation_paused`, 2.9c), which the AI must check before every turn.
 - [ ] 4.5 Voice notes, images, location pins (W4); reply language per tenant setting (W5)
   - Media is stored under `tenant_id/` (a check on `messages.media_path` since 2.3) and `media_path` is set once.
@@ -517,7 +527,7 @@ Phase 10 (pilot) needs the frontend and is planned after it.
 - [ ] 4.8 Score dashboard API
 
 **Needs answers:** LLM provider and per-tenant token budget; Hot and Warm thresholds; budget units.
-**New dependency:** Spring AI.
+**New dependency:** Spring AI (step 4.1b).
 
 ## Phase 6 — Scheduling (built before Phase 5)
 

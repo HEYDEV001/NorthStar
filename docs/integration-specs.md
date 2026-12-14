@@ -4,7 +4,7 @@ Oct 22, 2026 · @Abhishek
 
 ## 1. Common adapter pattern
 
-Every external service sits behind one Java interface in the `integrations` module, with a real adapter and a fake adapter for tests; nothing outside that module calls a provider directly.
+Every external service sits behind one Java interface in the `integrations` module, with a real adapter and a fake adapter for tests; nothing outside that module calls a provider directly. The one exception is the LLM: its interface, `AiService`, and its adapters live in the `ai` module, the only module allowed a provider SDK (section 6).
 
 **Inbound (webhooks)**
 
@@ -686,6 +686,47 @@ These four are smaller integrations, but each follows the same adapter, retry an
 - Per-tenant token budgets and rate limits; usage written to `usage_daily`.
 - Provider data-retention and training settings configured to the most restrictive option offered.
 
+How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.1b, waiting for section 8's answers):
+
+- **One operation.** `AiService.turn(TurnRequest)` makes one call to the model and returns its result. It has no side
+  effect in Northstar: it sends nothing, writes nothing and changes no lead. It runs only in the worker, inside the
+  action that makes the call (from step 4.4), as the system actor in the lead's tenant; never inline in a request or
+  webhook handler. A lead's score is a separate operation, added in step 4.6.
+- **The request** carries what each call sends: the action's idempotency key, the lead and its stage, the prompt version
+  and its instructions, the business's FAQ entries, the lead's current fields (each value as JSON, as `lead_fields`
+  stores it), the recent messages (each with its message ID and whether the client or the business wrote it) and the
+  tools allowed in the stage. Instructions and client text are separate fields, so a client's message is never part of
+  the instructions (W7).
+- **The turn** is `workflow-spec.md` section 11's structured output: the reply (none, or 1 to 4,096 characters, the
+  most a WhatsApp text holds), extracted fields (a `snake_case` name, a JSON value, a confidence from 0.00 to 1.00 with
+  at most two decimals, as `lead_fields.confidence` stores it, and the message it came from), tool calls (a name and a
+  JSON object of arguments), and an escalation reason or none. The records check shape only; checking a call against
+  the stage's tools, the tenant and permissions is step 4.2's.
+- **Escalation reasons are fixed codes**, never the model's own text (which could repeat a client's details), taken from
+  section 11's hand-off column: `low_confidence`, `complaint`, `asked_for_person`, `not_in_faq`, `out_of_catalogue`,
+  `no_open_slot`, `negotiation`, `payment_problem`, `refund_question`, `reschedule_or_cancel`, `money_question`,
+  `other`.
+- **Results.** Answered (the turn, the model's name and the tokens used); unusable (the model answered, but its output
+  failed the schema: a fixed code, the model and the tokens; one retry, then Needs Human); or failed, classified as in
+  section 1, retryable or permanent only. The LLM key is Northstar's own platform key, so a rejected key is permanent,
+  as Resend's is (section 1); a turn never fails as auth or blocked. Usage is counted in input and output tokens, the
+  units of `usage_daily`.
+- **The AI's messages name the lead.** The caller queues a turn's reply through `WhatsAppMessages.queueForLead`, or
+  workflow's `ClientMessages` port from inside the engine, so the message names the lead (`messages.lead_id`, step
+  3.5b); never the lead-less `queueText` or `queueTemplate`. `ModuleDependencyTests` fails if `ai`'s main code names
+  either, or if a module other than `ai` imports an LLM SDK, or if `tenancy`, `contacts`, `workflow` or `integrations`
+  depends on `ai`.
+- **Never logged.** The records' `toString` shows no instructions, FAQ, field values, message text, reply or tool
+  arguments; only IDs, names, codes and counts.
+- **No provider yet.** Main code has no `AiService` bean until a caller exists. Whichever of step 4.1b and step 4.4
+  wires the first caller decides what the app does with no provider configured.
+- **The fake** (`FakeAiService`, test sources, the `AiService` bean in every test context) is deterministic: tests script
+  each lead's turns, or an unusable output, in order; failures are scripted per idempotency key with the fake-provider
+  kit (5xx, 429 with Retry-After, a client timeout, a hang, a delay, a lost response, a rejected key). An unscripted call
+  gets a neutral turn (no reply, nothing extracted, no tool calls, no escalation) and is recorded as unscripted, so a
+  test can assert whether, and how, the AI was called. It refuses a call outside a tenant scope
+  (`MissingTenantContextException`) or not as the system actor.
+
 **PDF service (Gotenberg)**
 
 - Internal-only container; reachable from the worker, never from the internet.
@@ -723,7 +764,9 @@ Staging and production never share credentials, and staging uses only provider t
 - [ ] Who pays WhatsApp message charges: business's own Meta payment method (default assumption) or Northstar?
 - [ ] Should leads without a click ID be sent to Meta using hashed phone, given matching is limited?
 - [ ] Google Picker for existing sheets, or always create a new Northstar sheet?
-- [ ] First LLM provider and model, and per-tenant monthly token budget
+- [ ] First LLM provider and model, and per-tenant monthly token budget (step 4.1b): also the budget's unit, what a call
+  does when the budget is spent, per-tenant rate limits, the provider's data-retention and training settings, the
+  timeout for one call, and a Spring AI version that supports Spring Boot 4.1
 - [ ] **Before any live tenant traffic:** build `ad_referrals` capture (the first message's `referral` object with its
   `ctwa_clid`, Phase 7). Until then step 2.4b tags every lead `direct`, and the webhook payload holding the referral is
   kept only 30 days (`data-model.md` section 14), so ad attribution missed in that time cannot be recovered (noted 20 Nov
