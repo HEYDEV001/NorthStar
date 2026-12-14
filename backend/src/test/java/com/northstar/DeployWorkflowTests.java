@@ -5,10 +5,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.yaml.snakeyaml.Yaml;
@@ -18,7 +20,9 @@ import org.yaml.snakeyaml.Yaml;
  * STAGING_DEPLOY_ENABLED switch, a push to main, and both required checks green; the required checks themselves run on
  * every pull request and push, whatever the switch says. Tests: both required checks load the test database image
  * before their tests, from the cache or by a bounded pull, and the tests never pull it (an ECR Public pull limit once
- * ran the cross-tenant job into its timeout). Every action is pinned to a commit.
+ * ran the cross-tenant job into its timeout). Both cache the Maven repository under their own key, keyed on the poms
+ * they build and the wrapper's Maven version (Maven Central once answered 429 and failed the backend job). Every action is
+ * pinned to a commit.
  */
 class DeployWorkflowTests {
 
@@ -32,6 +36,17 @@ class DeployWorkflowTests {
             "Restore the test database image",
             "Load or pull the test database image",
             "Cache the test database image");
+
+    private static final String MAVEN_RESTORE = "Restore the Maven repository";
+
+    private static final String MAVEN_SAVE = "Cache the Maven repository";
+
+    /** The files each required check's Maven cache key hashes: the poms it builds and the wrapper's Maven version. */
+    private static final Map<String, List<String>> MAVEN_KEY_FILES = Map.of(
+            "backend",
+            List.of("backend/pom.xml", "backend/.mvn/wrapper/maven-wrapper.properties", "db/migrate/pom.xml"),
+            "cross-tenant",
+            List.of("backend/pom.xml", "backend/.mvn/wrapper/maven-wrapper.properties"));
 
     /** Every condition the deploy job's if must AND together. */
     private static final List<String> DEPLOY_CONDITIONS = List.of(
@@ -189,6 +204,79 @@ class DeployWorkflowTests {
     }
 
     @Test
+    void bothRequiredChecksRestoreTheMavenRepositoryBeforeMavenRunsAndSaveItAfterAGreenBuild() {
+        String cacheCommit = commit(String.valueOf(imageSteps("backend").get(1).get("uses")));
+        for (String check : REQUIRED_CHECKS) {
+            List<Map<String, Object>> steps = list(job(check).get("steps")).stream()
+                    .map(DeployWorkflowTests::map)
+                    .toList();
+            List<String> names =
+                    steps.stream().map(step -> String.valueOf(step.get("name"))).toList();
+            List<Integer> maven = new ArrayList<>();
+            for (int i = 0; i < steps.size(); i++) {
+                if (String.valueOf(steps.get(i).get("run")).contains("mvnw")) {
+                    maven.add(i);
+                }
+            }
+            assertThat(maven).as(check).isNotEmpty();
+            assertThat(names).as(check).containsOnlyOnce(MAVEN_RESTORE, MAVEN_SAVE);
+            int restoreAt = names.indexOf(MAVEN_RESTORE);
+            int saveAt = names.indexOf(MAVEN_SAVE);
+            assertThat(restoreAt)
+                    .as(check + ": restored before Maven first runs")
+                    .isLessThan(maven.getFirst());
+            assertThat(saveAt).as(check + ": saved after Maven last runs").isGreaterThan(maven.getLast());
+
+            Map<String, Object> restore = steps.get(restoreAt);
+            Map<String, Object> save = steps.get(saveAt);
+            assertThat(String.valueOf(restore.get("uses"))).startsWith("actions/cache/restore@");
+            assertThat(String.valueOf(save.get("uses"))).startsWith("actions/cache/save@");
+            assertThat(List.of(commit(String.valueOf(restore.get("uses"))), commit(String.valueOf(save.get("uses")))))
+                    .as(check + ": the same actions/cache commit as the image cache")
+                    .containsOnly(cacheCommit);
+
+            Map<String, Object> with = map(restore.get("with"));
+            String prefix = "maven-" + check + "-${{ runner.os }}-";
+            String hashed = MAVEN_KEY_FILES.get(check).stream()
+                    .map(file -> "'" + file + "'")
+                    .collect(Collectors.joining(", "));
+            assertThat(with)
+                    .as(check)
+                    .containsEntry("path", "~/.m2/repository")
+                    .containsEntry("key", prefix + "${{ hashFiles(" + hashed + ") }}")
+                    .containsEntry("restore-keys", prefix);
+            assertThat(map(save.get("with")))
+                    .as(check + ": saved under the key and path it is restored from")
+                    .isEqualTo(Map.of("path", with.get("path"), "key", with.get("key")));
+
+            assertThat(String.valueOf(save.get("if")))
+                    .as(check + ": saved only after a green build, and only when the key had nothing")
+                    .isEqualTo("steps." + restore.get("id") + ".outputs.cache-hit != 'true'");
+            for (Map<String, Object> cacheStep : List.of(restore, save)) {
+                assertThat(cacheStep)
+                        .as(check + ": a cache problem never fails the job")
+                        .containsEntry("continue-on-error", true)
+                        .containsKey("timeout-minutes");
+            }
+
+            assertThat(steps)
+                    .as(check + ": one cache of the Maven repository, not setup-java's as well")
+                    .filteredOn(step -> String.valueOf(step.get("uses")).startsWith("actions/setup-java@"))
+                    .singleElement()
+                    .satisfies(setup -> assertThat(map(setup.get("with"))).doesNotContainKey("cache"));
+        }
+    }
+
+    @Test
+    void theMavenCacheKeysHashFilesThatExist() {
+        // hashFiles of a path that matches nothing is an empty string, which would key every pom on one cache.
+        for (List<String> files : MAVEN_KEY_FILES.values()) {
+            assertThat(files)
+                    .allSatisfy(file -> assertThat(Path.of("..").resolve(file)).isRegularFile());
+        }
+    }
+
+    @Test
     void everyActionIsPinnedToACommitWithItsVersionAlongside() throws IOException {
         List<String> uses = Files.readAllLines(WORKFLOW).stream()
                 .map(String::trim)
@@ -202,6 +290,10 @@ class DeployWorkflowTests {
     }
 
     // Helpers.
+
+    private static String commit(String uses) {
+        return uses.substring(uses.indexOf('@') + 1);
+    }
 
     private List<Map<String, Object>> imageSteps(String check) {
         return list(job(check).get("steps")).stream()
