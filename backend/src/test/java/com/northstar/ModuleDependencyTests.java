@@ -85,6 +85,59 @@ class ModuleDependencyTests {
         // (quotes and the ledger are commercial's); workflow never depends on commercial.
         assertThat(graph.get("commercial")).contains("workflow");
         assertThat(graph.get("workflow")).doesNotContain("commercial");
+        // Step 4.1a: the AI sits above the modules it will use; none of them depends on it.
+        for (String below : List.of("tenancy", "contacts", "workflow", "integrations"))
+            assertThat(graph.getOrDefault(below, Set.of())).as(below).doesNotContain("ai");
+    }
+
+    /** LLM provider SDKs: only the ai module may use one (CLAUDE.md; integration-specs.md section 6). */
+    private static final Pattern LLM_SDK =
+            Pattern.compile("\\b(org\\.springframework\\.ai|com\\.anthropic|com\\.openai|com\\.google\\.genai"
+                    + "|dev\\.langchain4j)\\.");
+
+    /** The lead-less sends: the AI's messages name the lead (step 3.5b), so ai never uses these. */
+    private static final Pattern LEAD_LESS_SEND = Pattern.compile("\\b(queueText|queueTemplate)\\b");
+
+    @Test
+    void onlyTheAiModuleUsesAnLlmSdkAndItQueuesNoLeadLessSend() {
+        List<String> found = new ArrayList<>();
+        try (Stream<Path> files = Files.walk(MAIN)) {
+            for (Path file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
+                Path relative = MAIN.relativize(file);
+                String module =
+                        relative.getNameCount() > 1 ? relative.getName(0).toString() : "";
+                found.addAll(aiBoundaryViolations(module, relative, Files.readString(file)));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        assertThat(found).as("LLM SDKs outside ai, or lead-less sends in ai").isEmpty();
+    }
+
+    @Test
+    void theAiBoundaryCheckSeesCodeButNotCommentsOrLiterals() {
+        String sdk = "import org.springframework.ai.chat.client.ChatClient;\nclass A {}";
+        String send = "class B { void f() { messages.queueText(c, t, s, k); } }";
+        String quoted = "/** Never queueText; org.springframework.ai.x */\nclass C { String s = \"queueTemplate\"; }";
+
+        assertThat(aiBoundaryViolations("workflow", Path.of("A.java"), sdk)).hasSize(1);
+        assertThat(aiBoundaryViolations("ai", Path.of("A.java"), sdk))
+                .as("ai may use one")
+                .isEmpty();
+        assertThat(aiBoundaryViolations("ai", Path.of("B.java"), send)).hasSize(1);
+        assertThat(aiBoundaryViolations("integrations", Path.of("B.java"), send))
+                .as("other modules may queue lead-less sends")
+                .isEmpty();
+        assertThat(aiBoundaryViolations("ai", Path.of("C.java"), quoted)).isEmpty();
+        assertThat(aiBoundaryViolations("workflow", Path.of("C.java"), quoted)).isEmpty();
+    }
+
+    private static List<String> aiBoundaryViolations(String module, Path file, String source) {
+        String code = withoutCommentsOrLiterals(source);
+        List<String> found = new ArrayList<>();
+        if (!module.equals("ai") && LLM_SDK.matcher(code).find()) found.add(file + " uses an LLM SDK outside ai");
+        if (module.equals("ai") && LEAD_LESS_SEND.matcher(code).find()) found.add(file + " queues a lead-less send");
+        return found;
     }
 
     @Test
