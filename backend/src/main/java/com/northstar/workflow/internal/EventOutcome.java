@@ -22,7 +22,7 @@ enum EventOutcome {
     NO_EXIT,
     CONDITION_FALSE,
     CONDITION_UNKNOWN,
-    /** A step action's result for an earlier stage entry than the lead's current one (step 3.5a). */
+    /** A step action's result (step 3.5a) or an AI turn's event (step 4.4a) for an earlier stage entry. */
     STALE_ENTRY,
     /** timer.fired for a timer cancelled before the engine processed it (step 3.6a). */
     TIMER_CANCELLED,

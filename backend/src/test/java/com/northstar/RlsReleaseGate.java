@@ -121,6 +121,9 @@ record RlsReleaseGate(
                     Map.entry(
                             "northstar.workflow_migrations",
                             Set.of(adminOrSystemOnly("workflow_migrations_admin_only"))),
+                    // Step 4.4a: a lead's field values follow their lead; only the system actor writes the AI's, and
+                    // only a member a member's.
+                    Map.entry("northstar.lead_fields", leadFieldPolicies()),
                     // Step 4.2: the record of an AI turn's parts is admins' and the system actor's only.
                     Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only"))),
                     // Step 4.3a: the business's FAQ is admins' and the system actor's only.
@@ -139,6 +142,8 @@ record RlsReleaseGate(
                     "northstar.workflow_migrations",
                     // Step 4.2: the record of an AI turn's parts, written once per attempt.
                     "northstar.ai_tool_calls",
+                    // Step 4.4a: a lead's field values with their provenance, one row per value.
+                    "northstar.lead_fields",
                     // Step 3.8d: written only by northstar.set_platform_automation; app_user has no privilege at all.
                     "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
@@ -434,6 +439,22 @@ record RlsReleaseGate(
                 restrictivePolicy("notes_staff_assigned", "ALL", assigned, assigned),
                 restrictivePolicy("notes_member_own", "INSERT", null, ownAuthor),
                 restrictivePolicy("notes_author_or_admin_update", "UPDATE", authorOrAdmin, deleterIsMe));
+    }
+
+    /**
+     * The restrictive policies on lead_fields (step 4.4a): staff see and write only the fields of leads assigned to them;
+     * the system actor writes the AI's values, and an admin or a staff member a member's.
+     */
+    private static Set<String> leadFieldPolicies() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+                + " WHERE ((l.tenant_id = lead_fields.tenant_id) AND (l.id = lead_fields.lead_id) AND"
+                + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
+        String setByOwn = "(((set_by = 'ai'::text) AND (current_setting('app.role'::text, true) = 'system'::text)) OR"
+                + " ((set_by = 'staff'::text) AND (current_setting('app.role'::text, true) = ANY"
+                + " (ARRAY['admin'::text, 'staff'::text]))))";
+        return Set.of(
+                restrictivePolicy("lead_fields_staff_assigned", "ALL", assigned, assigned),
+                restrictivePolicy("lead_fields_set_by_own", "INSERT", null, setByOwn));
     }
 
     /**
