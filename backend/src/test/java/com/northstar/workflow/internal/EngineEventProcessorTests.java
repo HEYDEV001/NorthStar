@@ -291,7 +291,13 @@ class EngineEventProcessorTests {
     void anExitsConditionDecidesTheEventsOutcomeOnTheLeadAsTheEngineReadsIt() {
         Shop shop = shop(StageMoveConfigs.revision1());
         UUID lead = leadWithConversation(shop, "qualifying", null);
-        UUID early = event(shop, lead, "ai.fields_extracted", "{}", "2 seconds");
+        UUID entry = UUID.randomUUID();
+        admin.sql("update northstar.leads set stage_entry_id = :entry where id = :id")
+                .param("entry", entry)
+                .param("id", lead)
+                .update();
+        String turn = "{\"stage_entry_id\": \"" + entry + "\"}";
+        UUID early = event(shop, lead, "ai.fields_extracted", turn, "2 seconds");
 
         process(shop, early);
         assertThat(state(early))
@@ -304,7 +310,7 @@ class EngineEventProcessorTests {
                         set service = 'Car shoot', event_date = '2026-12-14', event_time = '10:00', location = 'Pune',
                             budget_paise = 2000000
                         where id = :id""").param("id", lead).update();
-        UUID captured = event(shop, lead, "ai.fields_extracted", "{}", "1 second");
+        UUID captured = event(shop, lead, "ai.fields_extracted", turn, "1 second");
         process(shop, captured);
         assertThat(state(captured)).isEqualTo("moved|0||false|true");
         assertThat(leadState(lead)).isEqualTo("scored||open|1");

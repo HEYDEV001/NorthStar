@@ -19,7 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * {@link EngineEvents} (steps 2.4b, 2.5, 2.7, 2.9c, 3.3 and 3.4a): {@code insert ... on conflict (tenant_id, dedupe_key)
+ * {@link EngineEvents} (steps 2.4b, 2.5, 2.7, 2.9c, 3.3, 3.4a and 4.4a): {@code insert ... on conflict (tenant_id, dedupe_key)
  * do nothing} (P1), native SQL with bind parameters and the tenant bound explicitly, inside the caller's transaction.
  * Every event stored queues its processing job ({@link ProcessEngineEvent}), created only once the caller's transaction
  * commits ({@link Jobs}); a duplicate queues nothing.
@@ -49,6 +49,11 @@ class EngineEventsService implements EngineEvents {
     static final String ACTION_SUCCEEDED = ConfigFormatV2.ACTION_SUCCEEDED;
     static final String ACTION_FAILED = ConfigFormatV2.ACTION_FAILED;
     static final String TIMER_FIRED = "timer.fired";
+
+    /** An AI turn's events (step 4.4a). */
+    static final String FIELDS_EXTRACTED = "ai.fields_extracted";
+
+    static final String ESCALATION = "ai.escalation";
 
     /** The events check allows 1 to 300 characters. */
     static final int MAX_DEDUPE_KEY_LENGTH = 300;
@@ -311,6 +316,27 @@ class EngineEventsService implements EngineEvents {
         payload.put("at", event.at().toString());
 
         return insert(context.tenantId(), event.leadId(), LEAD_CREATED, dedupeKey, payload);
+    }
+
+    @Override
+    public boolean recordFieldsExtracted(FieldsExtracted event) {
+        Objects.requireNonNull(event, "event");
+        return insertTurn(FIELDS_EXTRACTED, event.leadId(), event.stageEntryId(), event.actionId(), null);
+    }
+
+    @Override
+    public boolean recordEscalation(Escalation event) {
+        Objects.requireNonNull(event, "event");
+        return insertTurn(ESCALATION, event.leadId(), event.stageEntryId(), event.actionId(), event.reason());
+    }
+
+    /** An AI turn's event: IDs and, for a hand-over, its fixed reason only; never a field's name or value. */
+    private boolean insertTurn(String type, UUID leadId, UUID stageEntryId, UUID actionId, String reason) {
+        ObjectNode payload = json.createObjectNode();
+        payload.put("action_id", actionId.toString());
+        payload.put("stage_entry_id", stageEntryId.toString());
+        if (reason != null) payload.put("reason", reason);
+        return insert(leadId, type, type + ":" + leadId + ":" + actionId, payload);
     }
 
     /**

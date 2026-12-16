@@ -27,8 +27,8 @@ import tools.jackson.databind.json.JsonMapper;
  * for every event, so its tasks and timers are always changed under it. Global triggers come next,
  * whatever the lead's stage: a take over moves the lead to Needs Human and a hand back returns it; a member's stage move,
  * or a rejection's move to Needs Human (step 3.7b), is a move already made; a member's Retry or Skip of a stopped step
- * (step 3.8b) is already done and follows no exit; an opt-out never changes stage. A step action's result for an earlier stage entry moves
- * nothing. A client's message to a returning contact's lead still in New (step 3.10) moves it on to Qualifying first. Every other event follows the stage's exits ({@link EngineMoves#followExit}), unless automation is paused
+ * (step 3.8b) is already done and follows no exit; an opt-out never changes stage; the AI's hand-over (step 4.4a) moves
+ * the lead to Needs Human. A step action's result, or an AI turn's event, for an earlier stage entry moves nothing. A client's message to a returning contact's lead still in New (step 3.10) moves it on to Qualifying first. Every other event follows the stage's exits ({@link EngineMoves#followExit}), unless automation is paused
  * for the lead's conversation, when nothing moves.
  *
  * <p>Then, for the lead as it now is: the side stages' effects of a move ({@link StageEffects}); while automation runs,
@@ -134,8 +134,11 @@ class EventDispatcher {
                     return EventOutcome.MEMBER_STEP;
                 }
             }
-            case EngineEventsService.ACTION_SUCCEEDED, EngineEventsService.ACTION_FAILED -> {
-                // A late result never moves a lead that has moved on (section 6).
+            case EngineEventsService.ACTION_SUCCEEDED,
+                    EngineEventsService.ACTION_FAILED,
+                    EngineEventsService.FIELDS_EXTRACTED,
+                    EngineEventsService.ESCALATION -> {
+                // A late result, an AI turn's (step 4.4a) included, never moves a lead that has moved on (section 6).
                 String entry = text(payload, "stage_entry_id");
                 if (before.stageEntryId() == null
                         || !before.stageEntryId().toString().equals(entry)) {
@@ -154,6 +157,13 @@ class EventDispatcher {
             default -> {}
         }
         if (paused(before)) return EventOutcome.AUTOMATION_PAUSED;
+        if (EngineEventsService.ESCALATION.equals(event.type())) {
+            // The AI's hand-over (step 4.4a) goes to a person whatever the stage's exits say: one could not tell its
+            // reason from another.
+            String reason = text(payload, "reason");
+            if (reason == null) throw new IllegalStateException("An ai.escalation event names its reason");
+            return EventOutcome.of(moves.toNeedsHuman(leadId, trigger, reason));
+        }
         if (EngineEventsService.MESSAGE_RECEIVED.equals(event.type())) {
             // A returning contact's lead moves on from New before New's exits and steps (step 3.10, W2), once.
             EngineMoves.Result returning = returning(leadId, trigger, before);
@@ -362,7 +372,7 @@ class EventDispatcher {
         Actor actor = switch (event.type()) {
             case "message.received", "button.clicked", "optout.received" -> Actor.CONTACT;
             case "staff.action", "lead.created" -> Actor.STAFF;
-            case "ai.fields_extracted", "ai.escalation" -> Actor.AI;
+            case EngineEventsService.FIELDS_EXTRACTED, EngineEventsService.ESCALATION -> Actor.AI;
             default -> Actor.SYSTEM;
         };
         Map<String, String> fields = eventFields(event.type(), payload);

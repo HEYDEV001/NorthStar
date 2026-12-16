@@ -256,6 +256,14 @@ final class TenantFixtures {
                     values (:t, :lead, :action, 1, 0, 'field', 'service', 'qualifying', gen_random_uuid(), 'accepted',
                             null, 'fixture-model', 'v1') returning id""", Map.of("t", side.tenantId(), "lead", lead, "action", action));
             }),
+            // Step 4.4a: a field value on the staff member's lead, which is how staff see one, set by a member.
+            Map.entry("northstar.lead_fields", (side, seed) -> {
+                UUID lead = seed.data()
+                        .lead(side.tenantId(), seed.data().workflowVersion(side.tenantId()), side.staffMembership());
+                return seed.returningId("""
+                    insert into northstar.lead_fields (tenant_id, lead_id, field, value, set_by, outcome)
+                    values (:t, :lead, 'service', '"Fixture service"', 'staff', 'accepted') returning id""", Map.of("t", side.tenantId(), "lead", lead));
+            }),
             // Step 4.3a: an entry of the business's FAQ (staff see none).
             Map.entry(
                     "northstar.faq_entries",

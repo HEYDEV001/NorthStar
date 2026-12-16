@@ -306,6 +306,46 @@ public interface EngineEvents {
         }
     }
 
+    /**
+     * Records {@code ai.fields_extracted} for an AI turn whose fields were saved (step 4.4a, workflow-spec.md section 6),
+     * on its lead, under the dedupe key {@code ai.fields_extracted:<lead>:<the turn's action>}: the engine then follows
+     * the stage's exits on it. Returns false if it was already recorded.
+     */
+    boolean recordFieldsExtracted(FieldsExtracted event);
+
+    /**
+     * Records {@code ai.escalation} for an AI turn that hands its lead to a person, or that failed for good (step 4.4a,
+     * workflow-spec.md section 6), on its lead, under the dedupe key {@code ai.escalation:<lead>:<the turn's action>}:
+     * the engine then moves the lead to Needs Human. Returns false if it was already recorded.
+     */
+    boolean recordEscalation(Escalation event);
+
+    /** An AI turn's extracted fields, saved: the lead, the stage entry the turn was made for and its action. */
+    record FieldsExtracted(UUID leadId, UUID stageEntryId, UUID actionId) {
+
+        public FieldsExtracted {
+            Objects.requireNonNull(leadId, "leadId");
+            Objects.requireNonNull(stageEntryId, "stageEntryId");
+            Objects.requireNonNull(actionId, "actionId");
+        }
+    }
+
+    /**
+     * An AI turn's hand-over: the lead, the stage entry the turn was made for, its action, and the reason, a fixed code:
+     * one the model gave (integration-specs.md section 6) or the platform's own. Never the model's words.
+     */
+    record Escalation(UUID leadId, UUID stageEntryId, UUID actionId, String reason) {
+
+        public Escalation {
+            Objects.requireNonNull(leadId, "leadId");
+            Objects.requireNonNull(stageEntryId, "stageEntryId");
+            Objects.requireNonNull(actionId, "actionId");
+            if (reason == null || !EngineMoves.REASON.matcher(reason).matches()) {
+                throw new IllegalArgumentException("An escalation's reason is a fixed code");
+            }
+        }
+    }
+
     /** An inbound message stored by step 2.4b. leadId is null when the message joined or opened no lead. */
     record MessageReceived(
             String providerMessageId,

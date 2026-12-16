@@ -659,7 +659,9 @@ class ShootProductionEndToEndTests {
     private UUID fieldsExtracted(Business business, UUID lead) {
         UUID event = admin.sql("""
                         insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload)
-                        values (:t, :lead, 'ai.fields_extracted', 'ai.fields_extracted:' || gen_random_uuid(), '{}')
+                        select tenant_id, id, 'ai.fields_extracted', 'ai.fields_extracted:' || gen_random_uuid(),
+                               jsonb_build_object('action_id', gen_random_uuid(), 'stage_entry_id', stage_entry_id)
+                        from northstar.leads where tenant_id = :t and id = :lead
                         returning id""")
                 .param("t", business.tenant())
                 .param("lead", lead)
