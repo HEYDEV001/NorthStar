@@ -50,6 +50,15 @@ public interface AiTurns {
 
     // Why a part of the answer is refused (check). One refused part makes the whole turn unusable.
 
+    /** The reply states an amount (step 4.4b, workflow-spec.md section 11, How step 4.4b checks and sends a reply). */
+    String REPLY_STATES_AMOUNT = "reply_states_amount";
+
+    /** The reply holds U+0000, which Postgres cannot store. */
+    String REPLY_INVALID = "reply_invalid";
+
+    /** The index a refused reply has: it comes before the turn's parts, and has no {@code ai_tool_calls} row. */
+    int REPLY_INDEX = -1;
+
     /** A tool call to a tool the stage does not offer. */
     String TOOL_NOT_OFFERED = "tool_not_offered";
 
@@ -87,9 +96,9 @@ public interface AiTurns {
     /**
      * Checks the model's answer for the turn, after the caller has taken the engine's locks (the contact, the
      * conversation, the lead), and records each of its parts once for the context's attempt (P1): accepted when the
-     * whole turn may be used, refused with the first refused part's code, or skipped when the turn no longer applies
-     * (the guard's codes, or {@link #STALE_ENTRY}). A skipped turn is dropped, not retried; a refused one is the caller's
-     * {@link AiService.Unusable} with {@link #TOOL_REFUSED}.
+     * whole turn may be used, refused with the first refusal's code (the reply's before any part's), or skipped when
+     * the turn no longer applies (the guard's codes, or {@link #STALE_ENTRY}). A skipped turn is dropped, not retried;
+     * a refused one is the caller's {@link AiService.Unusable} with {@link #TOOL_REFUSED}.
      *
      * @throws IllegalStateException for any caller but the system actor
      */
@@ -170,8 +179,8 @@ public interface AiTurns {
     }
 
     /**
-     * A part was refused, so nothing in the turn is used: the first refused part's code and its index (fields first,
-     * then tool calls, then the escalation, counted from 0).
+     * The reply or a part was refused, so nothing in the turn is used: the first refusal's code and its index, the reply
+     * first ({@link #REPLY_INDEX}), then the parts from 0 (fields, then tool calls, then the escalation).
      */
     record Refused(String code, int partIndex) implements Check {
 

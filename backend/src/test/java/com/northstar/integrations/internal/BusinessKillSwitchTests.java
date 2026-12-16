@@ -253,6 +253,34 @@ class BusinessKillSwitchTests {
         }
     }
 
+    /** Step 4.4b: the AI's reply is automated, and an action waiting for its start keeps it through a pause. */
+    @Test
+    void aReplyFromTheAiIsHeldAndAPauseKeepsADelayedActionsStart() {
+        Shop shop = shop();
+        UUID lead = lead(shop);
+        UUID reply = fromAi(shop, lead);
+        UUID delayed = fromAi(shop, lead);
+        // Not due for ten minutes, as an action created to start later is.
+        admin.sql("update northstar.actions set next_attempt_at = now() + interval '10 minutes' where id = :id")
+                .param("id", delayed)
+                .update();
+        String start = nextAttemptAt(delayed);
+        pause(shop);
+
+        executeAction.run(new ExecuteAction(shop.tenant(), reply));
+        executeAction.run(new ExecuteAction(shop.tenant(), delayed));
+
+        assertThat(actionState(reply)).isEqualTo("paused|blocked|automation_held|0");
+        assertThat(actionState(delayed)).as("not due, so not held").isEqualTo("pending|||0");
+        resume(shop);
+        assertThat(actionState(reply)).startsWith("pending|");
+        assertThat(nextAttemptAt(delayed)).isEqualTo(start);
+        executeAction.run(new ExecuteAction(shop.tenant(), reply));
+        executeAction.run(new ExecuteAction(shop.tenant(), delayed));
+        assertThat(whatsApp.sent(messageOf(reply))).hasSize(1);
+        assertThat(whatsApp.sent(messageOf(delayed))).as("still not due").isEmpty();
+    }
+
     @Test
     void theActionSweepReleasesASendHeldJustAfterAResumeButNeverAPausedBusinesss() {
         Shop shop = shop();
@@ -414,6 +442,30 @@ class BusinessKillSwitchTests {
                                 ClientMessages.Choice.BY_WINDOW))
                         .action()
                         .id()));
+    }
+
+    /** A reply of the AI's, queued as its turn will queue one. */
+    private UUID fromAi(Shop shop, UUID lead) {
+        return SystemScope.call(
+                shop.tenant(),
+                () -> transactions.execute(status -> ((ClientMessages.Queued) clients.queue(
+                                ClientMessages.Send.fromAi(
+                                        lead,
+                                        shop.conversation(),
+                                        null,
+                                        "ai:" + UUID.randomUUID(),
+                                        ActionMode.AUTOMATIC),
+                                new ClientMessages.Message("Test reply", null),
+                                ClientMessages.Choice.BY_WINDOW))
+                        .action()
+                        .id()));
+    }
+
+    private String nextAttemptAt(UUID action) {
+        return admin.sql("select cast(next_attempt_at as text) from northstar.actions where id = :id")
+                .param("id", action)
+                .query(String.class)
+                .single();
     }
 
     private AutomationSwitch.Change pause(Shop shop) {

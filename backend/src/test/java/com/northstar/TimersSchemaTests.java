@@ -100,6 +100,10 @@ class TimersSchemaTests {
                 .hasMessageContaining("actions_timer_fk");
         assertThat(appUserColumns("northstar.actions", "INSERT")).contains("timer_id");
         assertThat(appUserColumns("northstar.actions", "UPDATE")).doesNotContain("timer_id");
+        assertThat(appUserColumns("northstar.actions", "INSERT"))
+                .as("an action's later start is written once too (step 4.4b)")
+                .contains("start_at");
+        assertThat(appUserColumns("northstar.actions", "UPDATE")).doesNotContain("start_at");
     }
 
     @Test

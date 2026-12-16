@@ -7,7 +7,8 @@ import java.util.List;
 /**
  * An action type's retries (workflow-spec.md section 10): a first try, then one retry after each wait in order, so
  * attempts in total = waits + 1. A Retry-After longer than the scheduled wait moves the next attempt later, but never
- * beyond the type's overall window, counted from when the action first became runnable.
+ * beyond the type's overall window, counted from when the action first became runnable (created,
+ * approved, or its start time).
  */
 public record RetryPolicy(List<Duration> waits, Duration window) {
 

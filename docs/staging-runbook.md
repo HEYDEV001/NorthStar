@@ -85,8 +85,8 @@ Plain variables, typed in the dashboard (not secret, but kept out of the repo be
 and `SUPABASE_URL` on `api` and `worker`; `SECRETS_DB_USER` (`secrets_user.<project-ref>`) and
 `NORTHSTAR_CREDENTIAL_ACTIVE_KEY` (the key ID, not the key) on `worker` only. Both URLs end in `?sslmode=require` and
 never carry a password. The fixed
-values (`NORTHSTAR_WORKER_ENABLED`, `NORTHSTAR_EMAIL_PROVIDER`, `NORTHSTAR_EMAIL_FROM`, `NORTHSTAR_APP_URL`) are in the
-spec file.
+values (`NORTHSTAR_WORKER_ENABLED`, `NORTHSTAR_EMAIL_PROVIDER`, `NORTHSTAR_EMAIL_FROM`, `NORTHSTAR_AI_PROVIDER`,
+`NORTHSTAR_APP_URL`) are in the spec file.
 
 **Generating a secret.** In a terminal, `openssl rand -base64 32 | pbcopy` puts 32 random bytes on the clipboard without
 showing them. Paste where it goes, then clear the clipboard with `pbcopy < /dev/null`. Before any password step, turn
@@ -115,6 +115,14 @@ Staging sends through a free Resend account (company email, two-factor on) with 
 address.** An invite to anyone else fails permanently as `sender_not_allowed`: it shows in Failed Actions with an alert,
 and nothing is paused. To invite other people, verify a staging sub-domain in Resend (SPF, DKIM), change
 `NORTHSTAR_EMAIL_FROM` in `.do/staging.app.yaml` and in the dashboard to an address on it, and deploy.
+
+## AI on staging
+
+Staging has no AI provider until step 4.1b: `NORTHSTAR_AI_PROVIDER` is `none` on `worker` (not a secret). With it every
+AI turn fails as `ai_not_configured` and its lead goes to Needs Human (`integration-specs.md` section 6). Any other value
+stops the worker at startup. An app made before step 4.4b needs the variable added once, before the first deploy that
+includes it, or the deploy job's drift check fails: App → Settings → `worker` → Environment Variables →
+`NORTHSTAR_AI_PROVIDER` = `none`, Encrypt not ticked. Save.
 
 ## WhatsApp webhooks on staging
 

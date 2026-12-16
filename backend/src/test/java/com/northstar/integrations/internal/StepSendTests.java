@@ -6,7 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
+import com.northstar.contacts.OutboundMessages;
 import com.northstar.fakes.WhatsAppPayloads;
+import com.northstar.integrations.WhatsAppMessages;
 import com.northstar.jobs.SystemScope;
 import com.northstar.tenancy.MissingTenantContextException;
 import com.northstar.tenancy.Role;
@@ -49,7 +51,8 @@ import org.springframework.web.context.request.RequestContextHolder;
  * after a text the window refused, once), W34 (a template not approved when the send runs), nothing queued for a lead
  * with no conversation, an unknown template or values that do not fit, a paused conversation, a
  * thank-you that never waits for review whatever the config's approval says (step 3.7a), message.status recorded on the send's lead, the publish check ({@code message_template_unknown}),
- * P1, P9 and P10. The texts and templates are neutral test values, never a business's.
+ * P1, P9 and P10. And the AI's sends through the same port (step 4.4b): stored as the AI's, once, never waiting for
+ * review, refused and cancelled as the system's are. The texts and templates are neutral test values, never a business's.
  */
 @SpringBootTest
 @Import({TestcontainersConfiguration.class, WhatsAppSendTests.WorkerCredentials.class})
@@ -448,6 +451,99 @@ class StepSendTests {
                         new MessageTemplateNames.Name(theirs, "en"), new MessageTemplateNames.Name(deleted, "en"));
     }
 
+    // The AI's sends (step 4.4b)
+
+    @Test
+    void P1_aReplyFromTheAiIsQueuedOnceAsTheAisAndNeverWaitsForReview() {
+        Shop shop = shop(textOnly(), true, true);
+        ClientMessages.Send reply = ClientMessages.Send.fromAi(
+                shop.lead(), shop.conversation(), entry(shop), "ai:" + UUID.randomUUID(), ActionMode.APPROVAL);
+
+        ClientMessages.Queued first = (ClientMessages.Queued)
+                asSystem(shop, () -> clients.queue(reply, message(), ClientMessages.Choice.BY_WINDOW));
+        ClientMessages.Queued again = (ClientMessages.Queued)
+                asSystem(shop, () -> clients.queue(reply, message(), ClientMessages.Choice.BY_WINDOW));
+
+        assertThat(first.created()).isTrue();
+        assertThat(again.created()).isFalse();
+        assertThat(again.action().id()).isEqualTo(first.action().id());
+        assertThat(sends(shop)).containsExactly(first.action().id());
+        assertThat(first.action().status())
+                .as("in approval mode too (section 9)")
+                .isEqualTo("pending");
+        assertThat(first.action().approval()).isNull();
+        UUID message = messageOf(first.action().id());
+        assertThat(messageRow(message)).isEqualTo("text|" + TEXT + "|" + shop.lead() + "|queued");
+        assertThat(sender(message)).isEqualTo("ai");
+
+        executeAction.run(new ExecuteAction(shop.tenant(), first.action().id()));
+        executeAction.run(new ExecuteAction(shop.tenant(), first.action().id()));
+        assertThat(whatsApp.sent(message))
+                .singleElement()
+                .satisfies(sent -> assertThat(sent.body()).isEqualTo(new WhatsAppSender.Text(TEXT)));
+
+        UUID system = ((ClientMessages.Queued) asSystem(
+                        shop,
+                        () -> clients.queue(send(shop, "port:system"), message(), ClientMessages.Choice.BY_WINDOW)))
+                .action()
+                .id();
+        assertThat(sender(messageOf(system))).as("every other send, unchanged").isEqualTo("system");
+    }
+
+    @Test
+    void W32_aReplyFromTheAiToAnOptedOutClientIsNeverSent() {
+        Shop shop = shop(textOnly(), true);
+        admin.sql("""
+                        update northstar.contacts set consent_state = 'opted_out', opt_out_at = now(),
+                          last_opt_out_at = now() where id = :id""").param("id", shop.contact()).update();
+
+        ClientMessages.Queued queued = (ClientMessages.Queued)
+                asSystem(shop, () -> clients.queue(aiSend(shop), message(), ClientMessages.Choice.BY_WINDOW));
+
+        assertThat(queued.action().status()).isEqualTo("cancelled");
+        assertThat(queued.action().cancelReason()).isEqualTo("contact_opted_out");
+        executeAction.run(new ExecuteAction(shop.tenant(), queued.action().id()));
+        assertThat(whatsApp.sent(messageOf(queued.action().id()))).isEmpty();
+    }
+
+    @Test
+    void aReplyFromTheAiIsRefusedWhileTheConversationIsPausedAndNeverTakesAnApproval() {
+        Shop shop = shop(textOnly(), true);
+        admin.sql("update northstar.conversations set needs_human = true, automation_paused = true where id = :id")
+                .param("id", shop.conversation())
+                .update();
+        assertThat(asSystem(shop, () -> clients.queue(aiSend(shop), message(), ClientMessages.Choice.BY_WINDOW)))
+                .isEqualTo(new ClientMessages.Refused(ClientMessages.AUTOMATION_PAUSED));
+        assertThat(sends(shop)).isEmpty();
+
+        for (ActionApproval approval : List.of(ActionApproval.STAFF, ActionApproval.ADMIN)) {
+            assertThatThrownBy(() -> new ClientMessages.Send(
+                            shop.lead(),
+                            shop.conversation(),
+                            null,
+                            null,
+                            "ai:approval",
+                            ActionMode.APPROVAL,
+                            approval,
+                            null,
+                            ClientMessages.Sender.AI))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new WhatsAppMessages.ForLead(
+                            shop.lead(),
+                            "ai:approval",
+                            ActionMode.APPROVAL,
+                            approval,
+                            null,
+                            null,
+                            null,
+                            OutboundMessages.Sender.AI))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> asSystem(shop, () -> clients.retry(aiSend(shop), null, message())))
+                .as("a member's Retry sends a step's own message")
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     // P9, P10
 
     @Test
@@ -559,6 +655,18 @@ class StepSendTests {
     private static ClientMessages.Send send(Shop shop, String key) {
         return new ClientMessages.Send(
                 shop.lead(), shop.conversation(), null, null, key, ActionMode.AUTOMATIC, ActionApproval.NONE);
+    }
+
+    private static ClientMessages.Send aiSend(Shop shop) {
+        return ClientMessages.Send.fromAi(
+                shop.lead(), shop.conversation(), null, "ai:" + UUID.randomUUID(), ActionMode.AUTOMATIC);
+    }
+
+    private String sender(UUID message) {
+        return admin.sql("select sender_type from northstar.messages where id = :id")
+                .param("id", message)
+                .query(String.class)
+                .single();
     }
 
     /** An approved (or other status) template "Thank you {{1}}" in English; returns its name. */

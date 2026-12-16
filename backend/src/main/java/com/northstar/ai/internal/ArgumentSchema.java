@@ -23,7 +23,8 @@ import tools.jackson.databind.JsonNode;
  * {@code minLength}, {@code maxLength} (Unicode code points), {@code pattern} (found anywhere in the text, as JSON
  * Schema's), {@code enum} and {@code format} ({@code date}: {@code yyyy-MM-dd}, a real date; {@code time}: 24-hour
  * {@code HH:mm}) on strings; {@code minimum} and {@code maximum} on integers. An integer is a JSON integer that fits in
- * a {@code long} (a fraction such as {@code 1.0} is not one). Values are never logged or put in an exception.
+ * a {@code long} (a fraction such as {@code 1.0} is not one). A string holding U+0000, which Postgres cannot store, never
+ * matches, whatever the schema says (step 4.4b). Values are never logged or put in an exception.
  */
 final class ArgumentSchema {
 
@@ -67,6 +68,11 @@ final class ArgumentSchema {
         return value != null && root.accepts(value);
     }
 
+    /** Whether the text holds U+0000, which Postgres stores in neither text nor jsonb (step 4.4b). */
+    static boolean hasNull(String text) {
+        return text.indexOf('\u0000') >= 0;
+    }
+
     private sealed interface Node {
         boolean accepts(JsonNode value);
     }
@@ -92,6 +98,7 @@ final class ArgumentSchema {
         public boolean accepts(JsonNode value) {
             if (!value.isString()) return false;
             String text = value.stringValue();
+            if (hasNull(text)) return false;
             int length = text.codePointCount(0, text.length());
             if (minLength != null && length < minLength) return false;
             if (maxLength != null && length > maxLength) return false;

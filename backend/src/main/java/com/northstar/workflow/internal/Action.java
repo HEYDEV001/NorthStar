@@ -119,6 +119,10 @@ public class Action {
     /** A fixed code, set exactly when the action is cancelled (step 2.5). */
     private String cancelReason;
 
+    /** The time it first runs, when it was created to start later (step 4.4b); null for one that runs at once. */
+    @Column(updatable = false)
+    private Instant startAt;
+
     @Column(insertable = false, updatable = false)
     private Instant createdAt;
 
@@ -264,9 +268,13 @@ public class Action {
         leaseExpiresAt = null;
     }
 
-    /** When the action first became runnable: its approval, or its creation. The retry window counts from here. */
+    /**
+     * When the action first became runnable: its approval, its start if it was created to start later (step 4.4b), or
+     * its creation. The retry window counts from here.
+     */
     Instant runnableSince() {
-        return approvedAt != null ? approvedAt : createdAt;
+        if (approvedAt != null) return approvedAt;
+        return startAt != null ? startAt : createdAt;
     }
 
     ActionView view() {

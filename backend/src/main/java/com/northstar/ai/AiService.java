@@ -17,7 +17,8 @@ import tools.jackson.databind.JsonNode;
 /**
  * The LLM behind Northstar's own interface (step 4.1a, integration-specs.md section 6): one model call per
  * {@link #turn}, so the provider can change without touching the engine. Adapters implement it inside this module, the
- * only one allowed a provider SDK: the Spring AI adapter in step 4.1b, and a deterministic fake in the test kit.
+ * only one allowed a provider SDK: the Spring AI adapter in step 4.1b, and a deterministic fake in the test kit. Until
+ * then NORTHSTAR_AI_PROVIDER is {@code none}, whose every turn fails as {@code ai_not_configured} (step 4.4b).
  *
  * <p>A turn has no side effect in Northstar: it sends nothing, writes nothing and changes no lead. It runs only in the
  * worker, inside the action that makes the call (from step 4.4), as the system actor in the lead's tenant; never

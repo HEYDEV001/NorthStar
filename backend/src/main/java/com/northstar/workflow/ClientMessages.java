@@ -90,9 +90,18 @@ public interface ClientMessages {
         TEMPLATE
     }
 
+    /** Who a send is from: the message's sender_type (step 4.4b). */
+    enum Sender {
+        /** The business's automation: every step's and timer's message. */
+        SYSTEM,
+        /** The AI: the reply of one of its turns (workflow-spec.md section 11). It never waits for approval. */
+        AI
+    }
+
     /**
-     * The send: the lead and its own conversation, the action's idempotency key, mode and approval, and the stage entry
-     * and step that send it (a step's {@link NewAction.Step}, with the failed send it replaces for W33).
+     * The send: the lead and its own conversation, the action's idempotency key, mode and approval, the stage entry and
+     * step that send it (a step's {@link NewAction.Step}, with the failed send it replaces for W33), and who it is from.
+     * One from the AI takes no approval (section 9).
      */
     record Send(
             UUID leadId,
@@ -102,14 +111,32 @@ public interface ClientMessages {
             String idempotencyKey,
             ActionMode mode,
             ActionApproval approval,
-            UUID timerId) {
+            UUID timerId,
+            Sender sender) {
 
         public Send {
             Objects.requireNonNull(leadId, "leadId");
             Objects.requireNonNull(conversationId, "conversationId");
             Objects.requireNonNull(idempotencyKey, "idempotencyKey");
             Objects.requireNonNull(mode, "mode");
+            Objects.requireNonNull(sender, "sender");
             if (approval == null) approval = ActionApproval.NONE;
+            if (sender == Sender.AI && approval.needsReview()) {
+                throw new IllegalArgumentException("The AI's messages never wait for approval");
+            }
+        }
+
+        /** The business's automation's send: a timer's (step 3.6b), or with no timer a step's. */
+        public Send(
+                UUID leadId,
+                UUID conversationId,
+                UUID stageEntryId,
+                NewAction.Step step,
+                String idempotencyKey,
+                ActionMode mode,
+                ActionApproval approval,
+                UUID timerId) {
+            this(leadId, conversationId, stageEntryId, step, idempotencyKey, mode, approval, timerId, Sender.SYSTEM);
         }
 
         /** A send no timer queued: a step's (step 3.5b). */
@@ -122,6 +149,21 @@ public interface ClientMessages {
                 ActionMode mode,
                 ActionApproval approval) {
             this(leadId, conversationId, stageEntryId, step, idempotencyKey, mode, approval, null);
+        }
+
+        /** The AI's reply to a lead in a stage entry (step 4.4b): no step, no timer and no approval. */
+        public static Send fromAi(
+                UUID leadId, UUID conversationId, UUID stageEntryId, String idempotencyKey, ActionMode mode) {
+            return new Send(
+                    leadId,
+                    conversationId,
+                    stageEntryId,
+                    null,
+                    idempotencyKey,
+                    mode,
+                    ActionApproval.NONE,
+                    null,
+                    Sender.AI);
         }
     }
 
@@ -214,7 +256,7 @@ public interface ClientMessages {
      * which then fails as {@code window_closed_no_template} when it runs. {@link Choice#TEMPLATE} queues the template
      * whatever the window (W33). The template is looked up by name and language and its values checked against its
      * variables now; its status is read when the send runs (W34). Queueing the same key again queues nothing more and
-     * returns the first send (P1).
+     * returns the first send (P1). The message is from the send's {@link Sender} (step 4.4b).
      *
      * @throws IllegalArgumentException for {@link Choice#TEMPLATE} on a message without one
      */
@@ -258,8 +300,9 @@ public interface ClientMessages {
      * it, never the step's message; otherwise the step's message is queued as {@link #queue} does by the window, an
      * automated message. Refusals answer as {@link #queue}'s do ({@value #AUTOMATION_PAUSED}, {@value #MESSAGE_MISSING}
      * for a null message, the template's codes), except an edit's resend, whose refusals throw. Queueing the same key
-     * again queues nothing more and returns the first send.
+     * again queues nothing more and returns the first send. Never a send from the AI: a step's messages are the system's.
      *
+     * @throws IllegalArgumentException for a send from {@link Sender#AI}
      * @throws com.northstar.api.ConflictException {@code window_closed} or {@code contact_opted_out} for an edit's resend
      * @throws com.northstar.api.NotFoundException for a conversation or message the caller may not see (P9, P11)
      */

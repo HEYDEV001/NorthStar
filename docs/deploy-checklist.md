@@ -59,6 +59,13 @@ and rotate secrets on staging: `docs/staging-runbook.md`.
 - [ ] `NORTHSTAR_EMAIL_PROVIDER` is unset or `resend`; `mailpit` is for local development only and refuses any host but localhost.
 - [ ] `NORTHSTAR_INVITE_TOKEN_KEY` is 32+ random bytes (base64), generated per environment, in the worker container only. Rotating it affects only invite emails still being retried at that moment: their retries fail with an alert, and the admin resends those invites. Already-sent links keep working.
 
+## AI provider
+
+- [ ] `NORTHSTAR_AI_PROVIDER` is `none` (or unset) until step 4.1b adds a provider; any other value stops the app at
+      startup (`integration-specs.md` section 6). With `none`, every AI turn fails as `ai_not_configured` and its lead
+      goes to Needs Human, so before a business with a `qualify` step goes live, choose a provider or tell the business
+      its staff answer every enquiry.
+
 ## WhatsApp webhooks
 
 - [ ] `NORTHSTAR_WHATSAPP_APP_SECRET` is the App Secret of this environment's own Meta app (staging: the separate test

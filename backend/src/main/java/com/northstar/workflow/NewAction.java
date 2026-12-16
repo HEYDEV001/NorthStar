@@ -1,5 +1,6 @@
 package com.northstar.workflow;
 
+import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -11,7 +12,9 @@ import java.util.regex.Pattern;
  * existing action. payloadJson is the drafted content; leadId and stageEntryId may be null. step names the step of the
  * stage entry that created it (step 3.5a: its index and the action's name), only with a lead and a stage entry; null for
  * an action no step created. timerId (step 3.6b) is the timer whose firing created it (a follow-up attempt's send), only
- * with a lead; null for most.
+ * with a lead; null for most. startAt (step 4.4b, workflow-spec.md section 10, A later start) is the time it first runs,
+ * never before; null, or a time that is not after now, runs it at once. An action that waits for review takes none: its
+ * approval runs it.
  *
  * <p>recipientContactId is the contact the action sends something to: required for a type whose handler's recipient is
  * {@link ActionRecipient#CONTACT}, and refused for any other (step 2.5). An action for a contact who has opted out is
@@ -29,7 +32,8 @@ public record NewAction(
         UUID stageEntryId,
         UUID recipientContactId,
         Step step,
-        UUID timerId) {
+        UUID timerId,
+        Instant startAt) {
 
     private static final Pattern ACTION_NAME = Pattern.compile("[a-z][a-z0-9_]{0,63}");
 
@@ -46,6 +50,35 @@ public record NewAction(
             throw new IllegalArgumentException("A step's action names its lead and stage entry");
         }
         if (timerId != null && leadId == null) throw new IllegalArgumentException("A timer's action names its lead");
+        if (startAt != null && approval.needsReview()) {
+            throw new IllegalArgumentException("An action that waits for review takes no start time");
+        }
+    }
+
+    /** An action that runs at once. */
+    public NewAction(
+            String type,
+            String idempotencyKey,
+            ActionMode mode,
+            ActionApproval approval,
+            String payloadJson,
+            UUID leadId,
+            UUID stageEntryId,
+            UUID recipientContactId,
+            Step step,
+            UUID timerId) {
+        this(
+                type,
+                idempotencyKey,
+                mode,
+                approval,
+                payloadJson,
+                leadId,
+                stageEntryId,
+                recipientContactId,
+                step,
+                timerId,
+                null);
     }
 
     /** An action no timer created. */
