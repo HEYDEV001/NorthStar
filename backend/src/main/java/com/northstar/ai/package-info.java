@@ -7,6 +7,9 @@
  *
  * <p>The business's FAQ, the only source the AI may answer from, is this module's too, with its admin API (step 4.3a).
  *
+ * <p>What a turn is sent is put together here too (step 4.3b): the reviewed instruction files in {@code ai-prompts}, sent
+ * as written, and everything else as one JSON object of data, the client's words included (W7).
+ *
  * <p>Other modules use this module only through its public service interfaces, never its repositories or tables.
  */
 package com.northstar.ai;

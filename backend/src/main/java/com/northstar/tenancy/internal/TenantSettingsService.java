@@ -26,6 +26,8 @@ class TenantSettingsService implements TenantSettings {
     private static final String TIMEZONE = "select timezone from northstar.tenants where id = ?";
     private static final String APPROVAL_MODE = "select approval_mode from northstar.tenants where id = ?";
 
+    private static final String VOICE = "select name, brand_tone, locale from northstar.tenants where id = ?";
+
     // tenants_quiet_hours_shape: null, or a start and an end in HH:MM.
     private static final String QUIET_HOURS =
             "select quiet_hours ->> 'start' as start, quiet_hours ->> 'end' as \"end\" from northstar.tenants where id = ?";
@@ -74,6 +76,16 @@ class TenantSettingsService implements TenantSettings {
         return jdbc.sql(APPROVAL_MODE)
                 .param(TenantScope.require().tenantId())
                 .query(Boolean.class)
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));
+    }
+
+    @Override
+    public BusinessVoice voice() {
+        return jdbc.sql(VOICE)
+                .param(TenantScope.require().tenantId())
+                .query((row, index) ->
+                        new BusinessVoice(row.getString("name"), row.getString("brand_tone"), row.getString("locale")))
                 .optional()
                 .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));
     }
