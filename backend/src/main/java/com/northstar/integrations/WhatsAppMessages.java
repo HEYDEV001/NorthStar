@@ -38,7 +38,9 @@ public interface WhatsAppMessages {
     /**
      * A send for a lead (step 3.5b): the lead, the action's own idempotency key (a step's is
      * {@code step:<stage entry>:<step index>:<action name>}, workflow-spec.md section 10; at most 200 characters), its
-     * mode and who may approve it (step 3.7a; none: it does not wait for review), and the stage entry and step that send it (null for a send no step makes).
+     * mode and who may approve it (step 3.7a; none: it does not wait for review), the stage entry and step that send it
+     * (null for a send no step makes), the timer, and who the message is from (step 4.4b: the system, or the AI, whose
+     * messages never wait for review). An edit and its resend are always a staff member's, whatever the sender here.
      */
     record ForLead(
             UUID leadId,
@@ -47,7 +49,20 @@ public interface WhatsAppMessages {
             ActionApproval approval,
             UUID stageEntryId,
             NewAction.Step step,
-            UUID timerId) {
+            UUID timerId,
+            OutboundMessages.Sender sender) {
+
+        /** The system's send. */
+        public ForLead(
+                UUID leadId,
+                String idempotencyKey,
+                ActionMode mode,
+                ActionApproval approval,
+                UUID stageEntryId,
+                NewAction.Step step,
+                UUID timerId) {
+            this(leadId, idempotencyKey, mode, approval, stageEntryId, step, timerId, OutboundMessages.Sender.SYSTEM);
+        }
 
         /** A send no timer queued. */
         public ForLead(
@@ -64,7 +79,11 @@ public interface WhatsAppMessages {
             Objects.requireNonNull(leadId, "leadId");
             Objects.requireNonNull(idempotencyKey, "idempotencyKey");
             Objects.requireNonNull(mode, "mode");
+            Objects.requireNonNull(sender, "sender");
             if (approval == null) approval = ActionApproval.NONE;
+            if (sender == OutboundMessages.Sender.AI && approval.needsReview()) {
+                throw new IllegalArgumentException("The AI's messages never wait for approval");
+            }
             if (idempotencyKey.isBlank() || idempotencyKey.length() > 200) {
                 throw new IllegalArgumentException("An action's idempotency key is 1 to 200 characters");
             }
@@ -75,7 +94,8 @@ public interface WhatsAppMessages {
      * Queues a send for a lead in the lead's own conversation (step 3.5b), as the system actor: the message names the
      * lead ({@code messages.lead_id}), so its delivery statuses are recorded on the lead, and the send action carries
      * the lead, the key, mode, approval, stage entry, step and timer (step 3.6b) given. The message ID derives from the tenant and the key,
-     * so queueing the same key again stores and creates nothing more and returns the first (P1). The window and the
+     * so queueing the same key again stores and creates nothing more and returns the first (P1). The message is from the
+     * send's own sender, the system or the AI (step 4.4b). The window and the
      * template's status are read when the send runs (W33, W34).
      *
      * @throws com.northstar.contacts.AutomationPausedException if automation is paused for the conversation
@@ -118,6 +138,7 @@ public interface WhatsAppMessages {
      * (sender {@code system}) naming the lead and its send action, with the same message ID for the key, after the
      * caller has locked the conversation. A conversation the caller may not see is not found (P9, P11).
      *
+     * @throws IllegalArgumentException for a send from the AI, which no step makes
      * @throws com.northstar.contacts.AutomationPausedException if automation is paused for the conversation
      */
     Queued queueRetryForLead(UUID conversationId, OutboundContent content, ForLead lead);

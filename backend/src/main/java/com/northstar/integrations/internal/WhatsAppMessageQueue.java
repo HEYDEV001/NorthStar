@@ -96,11 +96,14 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
         Objects.requireNonNull(conversationId, "conversationId");
         Objects.requireNonNull(content, "content");
         Objects.requireNonNull(lead, "lead");
+        if (retry && lead.sender() != OutboundMessages.Sender.SYSTEM) {
+            throw new IllegalArgumentException("A member's Retry sends a step's own message, which is the system's");
+        }
         UUID messageId = leadMessageIdFor(context.tenantId(), lead.idempotencyKey());
         return transactions.execute(status -> {
             OutboundMessages.Queued message = retry
                     ? messages.queueRetry(messageId, conversationId, content, lead.leadId())
-                    : messages.queue(messageId, conversationId, OutboundMessages.Sender.SYSTEM, content, lead.leadId());
+                    : messages.queue(messageId, conversationId, lead.sender(), content, lead.leadId());
             Actions.Created created = actions.create(new NewAction(
                     SEND_TYPE,
                     lead.idempotencyKey(),
@@ -113,10 +116,11 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     lead.step(),
                     lead.timerId()));
             log.info(
-                    "whatsapp.send.queued message_id={} action_id={} lead_id={} created={} status={}",
+                    "whatsapp.send.queued message_id={} action_id={} lead_id={} sender={} created={} status={}",
                     messageId,
                     created.action().id(),
                     lead.leadId(),
+                    lead.sender().code(),
                     created.created(),
                     created.action().status());
             return new Queued(messageId, created.action(), created.created());

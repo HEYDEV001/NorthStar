@@ -142,6 +142,11 @@ workers:
       - key: NORTHSTAR_CREDENTIAL_ACTIVE_KEY
         scope: RUN_TIME
         type: GENERAL
+      # No AI provider until step 4.1b (docs/integration-specs.md section 6): every AI turn fails as ai_not_configured.
+      - key: NORTHSTAR_AI_PROVIDER
+        scope: RUN_TIME
+        type: GENERAL
+        value: none
       # No staging frontend before the frontend phase; change it then (roadmap 1.15 note).
       - key: NORTHSTAR_APP_URL
         scope: RUN_TIME

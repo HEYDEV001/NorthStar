@@ -65,6 +65,9 @@ class ClientMessagesAdapter implements ClientMessages {
     @Override
     public Result retry(Send send, String replacedPayloadJson, Message message) {
         Objects.requireNonNull(send, "send");
+        if (send.sender() != Sender.SYSTEM) {
+            throw new IllegalArgumentException("A member's Retry sends a step's own message, which is the system's");
+        }
         // The caller already holds the conversation's lock, so this holds until it commits.
         if (conversations.automationPaused(send.conversationId())) return new Refused(AUTOMATION_PAUSED);
         if (replacedPayloadJson != null) {
@@ -121,7 +124,11 @@ class ClientMessagesAdapter implements ClientMessages {
                 send.approval(),
                 send.stageEntryId(),
                 send.step(),
-                send.timerId());
+                send.timerId(),
+                switch (send.sender()) {
+                    case SYSTEM -> OutboundMessages.Sender.SYSTEM;
+                    case AI -> OutboundMessages.Sender.AI;
+                });
     }
 
     /**

@@ -43,6 +43,7 @@ class StagingAppSpecTests {
                             "NORTHSTAR_EMAIL_FROM",
                             "RESEND_API_KEY",
                             "NORTHSTAR_INVITE_TOKEN_KEY",
+                            "NORTHSTAR_AI_PROVIDER",
                             "NORTHSTAR_APP_URL",
                             "SECRETS_DB_USER",
                             "SECRETS_DB_PASSWORD",
@@ -133,6 +134,14 @@ class StagingAppSpecTests {
                 assertThat(present).as(name + ": only the api serves webhooks").isEmpty();
             }
         });
+    }
+
+    /** Step 4.4b: no AI provider until step 4.1b adds one. */
+    @Test
+    void stagingHasNoAiProviderYet() {
+        assertThat(variables(components().get("worker")).get("NORTHSTAR_AI_PROVIDER"))
+                .containsEntry("type", "GENERAL")
+                .containsEntry("value", "none");
     }
 
     @Test

@@ -132,16 +132,10 @@ class AiTurnsService implements AiTurns {
 
         StageTools.StageOffer offer = stageTools.offer(state.stage()).orElseThrow();
         List<Verdict> verdicts = verdicts(turn, state, offer);
-        int refused = -1;
-        for (int index = 0; index < verdicts.size(); index++) {
-            if (verdicts.get(index).code() != null) {
-                refused = index;
-                break;
-            }
-        }
+        Refusal refusal = refusal(turn, verdicts);
         List<ToolCallRows.Part> parts = new ArrayList<>();
         for (Verdict verdict : verdicts) {
-            if (refused < 0) {
+            if (refusal == null) {
                 parts.add(new ToolCallRows.Part(verdict.kind(), verdict.name(), ToolCallRows.Outcome.ACCEPTED, null));
             } else if (verdict.code() != null) {
                 parts.add(new ToolCallRows.Part(
@@ -152,18 +146,40 @@ class AiTurnsService implements AiTurns {
             }
         }
         rows.record(record, parts);
-        if (refused < 0) return new Accepted(turn);
-        Verdict first = verdicts.get(refused);
+        if (refusal == null) return new Accepted(turn);
         log.warn(
                 "ai.turn_refused lead_id={} action_id={} attempt={} part_index={} kind={} name={} reason={}",
                 context.leadId(),
                 context.actionId(),
                 context.attempt(),
-                refused,
-                first.kind().name().toLowerCase(Locale.ROOT),
-                first.name(),
-                first.code());
-        return new Refused(first.code(), refused);
+                refusal.index(),
+                refusal.kind(),
+                refusal.name(),
+                refusal.code());
+        return new Refused(refusal.code(), refusal.index());
+    }
+
+    /** The first thing refused in a turn: its index, kind and name for the log, and its code. */
+    private record Refusal(int index, String kind, String name, String code) {}
+
+    /** The turn's first refusal, the reply before any part (step 4.4b), or null when the whole turn may be used. */
+    private static Refusal refusal(AiService.Turn turn, List<Verdict> verdicts) {
+        String reply = replyRefusal(turn.reply());
+        if (reply != null) return new Refusal(REPLY_INDEX, "reply", "reply", reply);
+        for (int index = 0; index < verdicts.size(); index++) {
+            Verdict verdict = verdicts.get(index);
+            if (verdict.code() != null) {
+                return new Refusal(
+                        index, verdict.kind().name().toLowerCase(Locale.ROOT), verdict.name(), verdict.code());
+            }
+        }
+        return null;
+    }
+
+    private static String replyRefusal(String reply) {
+        if (reply == null) return null;
+        if (ArgumentSchema.hasNull(reply)) return REPLY_INVALID;
+        return ReplyAmounts.states(reply) ? REPLY_STATES_AMOUNT : null;
     }
 
     /** A skip code, or the stage's offer when the turn may happen. */

@@ -23,6 +23,8 @@ import com.northstar.workflow.Actions;
 import com.northstar.workflow.Approvals;
 import com.northstar.workflow.NewAction;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -480,6 +482,121 @@ class ActionsTests {
         assertThat(jobsFor(id)).isOne();
     }
 
+    // A later start (step 4.4b)
+
+    @Test
+    void P1_anActionCreatedToStartLaterRunsOnceAndNeverBeforeItsStart() {
+        TestData.Member member = data.member("admin");
+        String key = key();
+        Instant start = Instant.now().plus(Duration.ofMinutes(30));
+
+        Actions.Created first = as(member, () -> actions.create(startingAt(key, start)));
+        Actions.Created again = as(member, () -> actions.create(startingAt(key, start.plus(Duration.ofMinutes(5)))));
+
+        UUID id = first.action().id();
+        assertThat(first.action().status()).isEqualTo("pending");
+        assertThat(first.action().nextAttemptAt()).isEqualTo(start.truncatedTo(ChronoUnit.MICROS));
+        assertThat(again.created()).isFalse();
+        assertThat(again.action().nextAttemptAt())
+                .as("the same key again moves nothing")
+                .isEqualTo(first.action().nextAttemptAt());
+        assertThat(startAt(id)).isEqualTo(first.action().nextAttemptAt());
+        assertThat(jobStates(id)).as("one job, for that time").containsExactly("SCHEDULED");
+
+        run(member.tenantId(), id); // early
+        tenantSweeperRun(member.tenantId());
+        assertThat(provider.calls(key)).isZero();
+        assertThat(state(id)).isEqualTo("pending|0|||");
+        assertThat(jobsFor(id)).as("the sweep leaves it alone until it is due").isOne();
+
+        makeDue(id);
+        run(member.tenantId(), id);
+        run(member.tenantId(), id);
+        assertThat(provider.effects(key)).isOne();
+        assertThat(state(id)).isEqualTo("succeeded|1|||");
+    }
+
+    @Test
+    void aDelayedActionWhoseJobWasLostIsSweptOnceItIsDue() {
+        TestData.Member member = data.member("admin");
+        UUID id = as(
+                        member,
+                        () -> actions.create(startingAt(key(), Instant.now().plus(Duration.ofMinutes(30)))))
+                .action()
+                .id();
+        admin.sql("delete from jobrunr.jobrunr_jobs where jobasjson like :id")
+                .param("id", "%" + id + "%")
+                .update();
+
+        tenantSweeperRun(member.tenantId());
+        assertThat(jobsFor(id)).as("not due").isZero();
+
+        makeDue(id);
+        tenantSweeperRun(member.tenantId());
+        assertThat(jobsFor(id)).isOne();
+    }
+
+    @Test
+    void aStartThatIsNotAheadIsNoStart() {
+        TestData.Member member = data.member("admin");
+        String key = key();
+        ActionView created = as(
+                        member,
+                        () -> actions.create(startingAt(key, Instant.now().minusSeconds(60))))
+                .action();
+
+        assertThat(startAt(created.id())).isNull();
+        assertThat(created.nextAttemptAt()).isCloseTo(created.createdAt(), within(5, ChronoUnit.SECONDS));
+        run(member.tenantId(), created.id());
+        assertThat(provider.calls(key)).isOne();
+    }
+
+    @Test
+    void aDelayedActionsRetryWindowCountsFromItsStart() {
+        TestData.Member member = data.member("admin");
+        String key = key();
+        UUID id = as(member, () -> actions.create(startingAt(key, Instant.now().plus(Duration.ofHours(3)))))
+                .action()
+                .id();
+        // Its start is now: it was created three hours ago, longer than the whole 81.5-minute window.
+        admin.sql("""
+                        update northstar.actions
+                        set created_at = now() - interval '3 hours', start_at = now(), next_attempt_at = now()
+                        where id = :id""").param("id", id).update();
+        provider.script(key, FakeCall.rateLimited(Duration.ofMinutes(10)));
+
+        run(member.tenantId(), id);
+
+        assertThat(secondsUntilNextAttempt(id))
+                .as("the provider's Retry-After still fits")
+                .isCloseTo(600, within(5.0));
+    }
+
+    @Test
+    void anActionThatWaitsForReviewTakesNoStart() {
+        assertThatThrownBy(() -> new NewAction(
+                        FakeActionHandlers.TYPE,
+                        key(),
+                        ActionMode.APPROVAL,
+                        ActionApproval.ADMIN,
+                        "{}",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Instant.now().plusSeconds(60)))
+                .isInstanceOf(IllegalArgumentException.class);
+        TestData.Member member = data.member("admin");
+        UUID waiting = create(member, key(), true).id();
+        assertThatThrownBy(() -> admin.sql("update northstar.actions set start_at = now() where id = :id")
+                        .param("id", waiting)
+                        .update())
+                .as("the database's own rule")
+                .rootCause()
+                .hasMessageContaining("actions_start_without_review");
+    }
+
     @Test
     void P10_jobWithoutATenantFailsLoudlyAndRunsNothing(CapturedOutput output) {
         TestData.Member member = data.member("admin");
@@ -543,6 +660,38 @@ class ActionsTests {
                 null,
                 null,
                 null);
+    }
+
+    private static NewAction startingAt(String key, Instant start) {
+        return new NewAction(
+                FakeActionHandlers.TYPE,
+                key,
+                ActionMode.AUTOMATIC,
+                ActionApproval.NONE,
+                "{}",
+                null,
+                null,
+                null,
+                null,
+                null,
+                start);
+    }
+
+    private Instant startAt(UUID id) {
+        return admin.sql("select start_at from northstar.actions where id = :id")
+                .param("id", id)
+                .query((row, n) -> row.getTimestamp("start_at") == null
+                        ? null
+                        : row.getTimestamp("start_at").toInstant())
+                .optional()
+                .orElse(null);
+    }
+
+    private List<String> jobStates(UUID actionId) {
+        return admin.sql("select state from jobrunr.jobrunr_jobs where jobasjson like :id")
+                .param("id", "%" + actionId + "%")
+                .query(String.class)
+                .list();
     }
 
     private static <T> T as(TestData.Member member, Supplier<T> work) {

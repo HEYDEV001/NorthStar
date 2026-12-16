@@ -180,7 +180,9 @@ How step 2.6a sends (decided 21 Nov 2026):
   has not deleted, with the step's values, checked against its variables then; its status is read when the send runs.
   Nothing is queued for a paused conversation, a lead with no conversation, a template the business does not have, or
   values that do not match, and the step stops with that code. Sends with no lead stay as they were: `queueText` and
-  `queueTemplate` (the Phase 2 gate's tool) and staff replies name none.
+  `queueTemplate` (the Phase 2 gate's tool) and staff replies name none. Since step 4.4b a send names its sender:
+  `system` (every step's, the default) or `ai` (an AI turn's reply, `workflow-spec.md` section 11), stored as the
+  message's sender_type. An `ai` send takes no approval: asking for one is refused before anything is queued.
 - **A retried send** (step 3.8b; `workflow-spec.md` section 10). A member's Retry of a stopped step queues its send in
   the member's own transaction, through the same port: the step's message chosen by the window as above, an automated
   message (sender `system`) naming the lead, through `WhatsAppMessages.queueRetryForLead`, which an admin or a staff
@@ -724,13 +726,16 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
   depends on `ai`.
 - **Never logged.** The records' `toString` shows no instructions, FAQ, field values, message text, reply or tool
   arguments; only IDs, names, codes and counts.
-- **No provider yet.** Main code has no `AiService` bean until a caller exists. Whichever of step 4.1b and step 4.4
-  wires the first caller decides what the app does with no provider configured.
-- **The fake** (`FakeAiService`, test sources, the `AiService` bean in every test context) is deterministic: tests script
-  each lead's turns, or an unusable output, in order; failures are scripted per idempotency key with the fake-provider
-  kit (5xx, 429 with Retry-After, a client timeout, a hang, a delay, a lost response, a rejected key). An unscripted call
-  gets a neutral turn (no reply, nothing extracted, no tool calls, no escalation) and is recorded as unscripted, so a
-  test can assert whether, and how, the AI was called. It refuses a call outside a tenant scope
+- **Choosing the provider** (step 4.4b, decided 17 Dec 2026, the 4.4 plan). `NORTHSTAR_AI_PROVIDER` names the adapter
+  behind `AiService`, as `NORTHSTAR_EMAIL_PROVIDER` does for email. `none`, the default (unset or blank), is the only
+  value until step 4.1b adds a provider: it calls nothing, and answers every turn as a permanent failure,
+  `ai_not_configured`, so the lead goes to Needs Human rather than wait for an answer that cannot come. Any other value
+  stops the app at startup, in every process, naming the setting and not the value. It is not a secret.
+- **The fake** (`FakeAiService`, test sources, the primary `AiService` bean in every test context) is deterministic:
+  tests script each lead's turns, or an unusable output, in order; failures are scripted per idempotency key with the
+  fake-provider kit (5xx, 429 with Retry-After, a client timeout, a hang, a delay, a lost response, a rejected key). An
+  unscripted call gets a neutral turn (no reply, nothing extracted, no tool calls, no escalation) and is recorded as
+  unscripted, so a test can assert whether, and how, the AI was called. It refuses a call outside a tenant scope
   (`MissingTenantContextException`) or not as the system actor.
 
 **PDF service (Gotenberg)**
@@ -749,7 +754,7 @@ Staging and production never share credentials, and staging uses only provider t
 | Razorpay | Test mode keys; test card and UPI flows | Each business's live account |
 | Google | Separate OAuth client; test users only | Verified OAuth client |
 | Meta CAPI | Test events code in Events Manager | Live dataset per business |
-| LLM | Separate API key with a low budget | Production key with per-tenant budgets |
+| LLM | None until step 4.1b (`NORTHSTAR_AI_PROVIDER=none`); then a separate API key with a low budget | Production key with per-tenant budgets |
 | Email | Sandbox or test domain | Verified sending domain |
 
 **Platform secrets** (Northstar's own app secrets, signing keys, database roles) live in DigitalOcean App Platform encrypted environment variables, never in the repo, each set only on the component that reads it. The one exception is the deploy token (`DIGITALOCEAN_ACCESS_TOKEN`: custom scopes app read/update and registry read/update/delete, 90-day expiry), a GitHub environment secret per environment that only `main` may use. Staging email uses Resend's shared test sender until a staging sub-domain is verified; it delivers only to the Resend account owner (`docs/staging-runbook.md`). **Tenant secrets** (business tokens, refresh tokens, Razorpay keys) live encrypted in `secrets.integration_credentials`, decrypted only inside the worker at call time. Rotation: platform secrets every 90 days or on staff change; tenant tokens refreshed per provider rules.

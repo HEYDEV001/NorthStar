@@ -13,6 +13,7 @@ import com.northstar.workflow.NewAction;
 import com.northstar.workflow.OutboundCancellation;
 import com.northstar.workflow.RecipientConsent;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,6 +32,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * read under the contact's shared lock in the creating transaction, so an opt-out being recorded at the same time is
  * waited for and seen; the database refuses any runnable insert for such a contact as the backstop (NSA01). Its
  * handler hears of the cancellation through {@link ActionHandler#closed} in the creating transaction (step 2.6a).
+ *
+ * <p>An action created to start later (step 4.4b) is pending with its start as the time it is due, so nothing claims it
+ * before then, and its job is scheduled for that time; if the job is lost, the action sweep finds it once it is due.
  */
 @Service
 class ActionService implements Actions {
@@ -82,6 +86,7 @@ class ActionService implements Actions {
             if (optedOut) initialStatus = Action.CANCELLED;
             else if (request.approval().needsReview()) initialStatus = Action.NEEDS_REVIEW;
             else initialStatus = Action.PENDING;
+            Instant startAt = laterThan(now, request.startAt());
             int inserted = actions.insertIfAbsent(
                     UUID.randomUUID(),
                     context.tenantId(),
@@ -92,17 +97,21 @@ class ActionService implements Actions {
                     request.mode().databaseValue(),
                     request.approval().databaseValue(),
                     request.payloadJson(),
-                    Action.PENDING.equals(initialStatus) ? now : null,
+                    dueAt(initialStatus, startAt, now),
                     request.stageEntryId(),
                     request.step() == null ? null : (short) request.step().index(),
                     request.step() == null ? null : request.step().action(),
                     request.step() == null ? null : request.step().replaces(),
                     request.timerId(),
                     request.recipientContactId(),
-                    optedOut ? OutboundCancellation.CONTACT_OPTED_OUT : null);
+                    optedOut ? OutboundCancellation.CONTACT_OPTED_OUT : null,
+                    startAt);
             Action action =
                     actions.findByIdempotencyKey(request.idempotencyKey()).orElseThrow();
-            if (inserted == 1 && Action.PENDING.equals(action.getStatus())) queue(action);
+            if (inserted == 1 && Action.PENDING.equals(action.getStatus())) {
+                if (startAt == null) queue(action);
+                else jobs.schedule(ActionExecutor.jobIdFor(action), action.getNextAttemptAt(), job(action));
+            }
             // A lead's action that starts waiting for review is reminded at 30 minutes and 2 hours (step 3.7d, W35).
             if (inserted == 1 && Action.NEEDS_REVIEW.equals(action.getStatus()) && action.getLeadId() != null) {
                 reminders.schedule(
@@ -157,6 +166,23 @@ class ActionService implements Actions {
 
     /** Queues the action's next attempt; the job is created after this transaction commits. */
     private void queue(Action action) {
-        jobs.enqueue(ActionExecutor.jobIdFor(action), new ExecuteAction(action.getTenantId(), action.getId()));
+        jobs.enqueue(ActionExecutor.jobIdFor(action), job(action));
+    }
+
+    private static ExecuteAction job(Action action) {
+        return new ExecuteAction(action.getTenantId(), action.getId());
+    }
+
+    /** When a new action is due: a pending one at its start, or now; null for one that does not run yet, or ever. */
+    private static Instant dueAt(String status, Instant startAt, Instant now) {
+        if (!Action.PENDING.equals(status)) return null;
+        return startAt == null ? now : startAt;
+    }
+
+    /** A requested start, in the microseconds Postgres stores, if it is still ahead; else null: it runs at once. */
+    private static Instant laterThan(Instant now, Instant requested) {
+        if (requested == null) return null;
+        Instant start = requested.truncatedTo(ChronoUnit.MICROS);
+        return start.isAfter(now) ? start : null;
     }
 }
