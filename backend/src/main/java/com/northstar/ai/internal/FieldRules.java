@@ -1,5 +1,6 @@
 package com.northstar.ai.internal;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -34,11 +35,19 @@ final class FieldRules {
             "budget", schema("""
                     {"type": "integer", "minimum": 0}"""));
 
+    /** The fields every lead has, in the order the model is told of them (step 4.3b). */
+    static final List<String> STANDARD = List.of("service", "date", "time", "location", "budget");
+
     private FieldRules() {}
+
+    /** Whether the field is a {@code requirements.<key>}. */
+    static boolean isRequirement(String field) {
+        return REQUIREMENT.matcher(field).matches();
+    }
 
     /** The schema of a field the AI may write, or empty for any other field. */
     static Optional<ArgumentSchema> rule(String field) {
-        if (REQUIREMENT.matcher(field).matches()) return Optional.of(TEXT_VALUE);
+        if (isRequirement(field)) return Optional.of(TEXT_VALUE);
         return Optional.ofNullable(FIELDS.get(field));
     }
 

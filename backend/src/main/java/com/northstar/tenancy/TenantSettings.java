@@ -2,6 +2,7 @@ package com.northstar.tenancy;
 
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The current tenant's settings that other modules act on (data-model.md section 3). Every method reads the tenant of
@@ -31,4 +32,23 @@ public interface TenantSettings {
      * are ignored at run time.
      */
     boolean approvalMode();
+
+    /** How the business presents itself to its clients (step 4.3b, workflow-spec.md section 11). */
+    BusinessVoice voice();
+
+    /**
+     * The business's name, and its own tone and locale as stored (null: not set). The business's text, so toString
+     * leaves it out.
+     */
+    record BusinessVoice(String name, String tone, String locale) {
+
+        public BusinessVoice {
+            Objects.requireNonNull(name, "name");
+        }
+
+        @Override
+        public String toString() {
+            return "TenantSettings.BusinessVoice[redacted]";
+        }
+    }
 }

@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Stream;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -306,6 +307,16 @@ final class WorkflowGraph {
     List<Step> steps(String stage) {
         Stage found = stages.get(stage);
         return found == null ? List.of() : found.steps();
+    }
+
+    /**
+     * The {@code qualify} step whose settings apply in this stage (step 4.3b, workflow-spec.md section 11): its own or,
+     * when it has none, the version's first one in stage order, as the AI asks the configured questions in New too.
+     */
+    Optional<Step> qualifyStep(String stage) {
+        return Stream.concat(steps(stage).stream(), stages.values().stream().flatMap(each -> each.steps().stream()))
+                .filter(step -> ConfigFormatV1.QUALIFY.equals(step.type()))
+                .findFirst();
     }
 
     /** The config's step conditions, in list order. */

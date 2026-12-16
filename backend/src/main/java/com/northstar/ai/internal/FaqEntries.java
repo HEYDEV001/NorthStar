@@ -1,5 +1,6 @@
 package com.northstar.ai.internal;
 
+import com.northstar.ai.AiService;
 import com.northstar.api.ConflictException;
 import com.northstar.api.ForbiddenException;
 import com.northstar.api.NotFoundException;
@@ -52,6 +53,10 @@ class FaqEntries {
     private static final String ONE =
             "select " + COLUMNS + " from northstar.faq_entries where tenant_id = ? and id = ?";
 
+    private static final String ACTIVE = """
+            select question, answer from northstar.faq_entries where tenant_id = ? and is_active
+            order by created_at, id""";
+
     private static final String ACTIVE_COUNT = """
             select count(*) from northstar.faq_entries where tenant_id = ? and is_active""";
 
@@ -86,6 +91,14 @@ class FaqEntries {
     /** Every entry, active or not, oldest first. */
     List<FaqEntryView> list() {
         return jdbc.sql(ALL).param(tenant()).query(ROW).list();
+    }
+
+    /** The approved entries, oldest first (step 4.3b): what every turn is sent, and all the AI may answer from. */
+    List<AiService.FaqEntry> active() {
+        return jdbc.sql(ACTIVE)
+                .param(tenant())
+                .query((rs, row) -> new AiService.FaqEntry(rs.getString(1), rs.getString(2)))
+                .list();
     }
 
     FaqEntryView get(UUID id) {

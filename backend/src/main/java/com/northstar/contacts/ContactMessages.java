@@ -1,10 +1,14 @@
 package com.northstar.contacts;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Where a message came from (step 4.2, workflow-spec.md section 11): the AI's extracted fields each name the message
- * they came from, which must be a client's message in the lead's own conversation. Runs only inside the caller's
+ * A conversation's messages as the AI's turns need them (workflow-spec.md section 11): where a message came from (step
+ * 4.2: the AI's extracted fields each name the message they came from, which must be a client's message in the lead's
+ * own conversation), and the recent messages a turn is sent (step 4.3b). Runs only inside the caller's
  * transaction (none is opened here), in the current tenant, as RLS lets the caller see.
  */
 public interface ContactMessages {
@@ -14,4 +18,32 @@ public interface ContactMessages {
      * tenant. False for any other message: the business's own, another conversation's, another tenant's, or none.
      */
     boolean isClientMessage(UUID conversationId, UUID messageId);
+
+    /**
+     * The conversation's latest messages stored at or after {@code since}, newest first, at most {@code limit}. Leaves
+     * out a message that failed (the client never got it) and one sent for another lead than this one. No contact's name
+     * or number is read. Empty for a conversation the current tenant does not have.
+     *
+     * @throws IllegalStateException for any caller but the system actor
+     */
+    List<RecentMessage> recent(UUID conversationId, UUID leadId, Instant since, int limit);
+
+    /**
+     * A message: whether the client wrote it (else the business, its staff or its automation), when (a client's: the
+     * time WhatsApp gives it; the business's: when it was stored), and its text, empty for one without any (media).
+     * Text: never logged.
+     */
+    record RecentMessage(UUID id, boolean fromClient, Instant at, String text) {
+
+        public RecentMessage {
+            Objects.requireNonNull(id, "id");
+            Objects.requireNonNull(at, "at");
+            Objects.requireNonNull(text, "text");
+        }
+
+        @Override
+        public String toString() {
+            return "ContactMessages.RecentMessage[id=" + id + ", fromClient=" + fromClient + ", text=redacted]";
+        }
+    }
 }

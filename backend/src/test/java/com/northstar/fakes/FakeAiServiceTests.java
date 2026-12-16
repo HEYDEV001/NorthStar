@@ -4,10 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.northstar.ai.AiService.Answered;
+import com.northstar.ai.AiService.Business;
 import com.northstar.ai.AiService.EscalationReason;
 import com.northstar.ai.AiService.Failed;
 import com.northstar.ai.AiService.Result;
 import com.northstar.ai.AiService.Turn;
+import com.northstar.ai.AiService.TurnData;
 import com.northstar.ai.AiService.TurnRequest;
 import com.northstar.ai.AiService.Unusable;
 import com.northstar.fakes.FakeAiService.Source;
@@ -19,6 +21,7 @@ import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionOutcome;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -206,7 +209,20 @@ class FakeAiServiceTests {
 
     private static TurnRequest request(UUID lead, String key) {
         return new TurnRequest(
-                key, lead, "qualifying", "v1", "Ask for the shoot date.", List.of(), Map.of(), List.of(), List.of());
+                key,
+                lead,
+                "qualifying",
+                "v1",
+                "Ask for the shoot date.",
+                new TurnData(
+                        LocalDate.of(2027, 1, 10),
+                        new Business("Fixture studio", null, "English", List.of()),
+                        List.of(),
+                        Map.of(),
+                        List.of(),
+                        List.of(),
+                        List.of()),
+                List.of());
     }
 
     private static Turn reply(String text) {

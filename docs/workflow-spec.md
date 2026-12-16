@@ -531,7 +531,7 @@ The AI gets a different, narrow set of tools in each stage; anything outside tha
 
 | Stage | AI may | AI hands off when |
 | --- | --- | --- |
-| New / Qualifying | Greet, ask configured questions, answer from approved FAQ, `update_allowed_fields` (the engine moves the lead to Scored along its exit once the fields meet its condition) | Confidence < threshold, complaint, client asks for a person, question not in FAQ |
+| New / Qualifying | Greet, ask configured questions, answer from approved FAQ, `update_allowed_fields` (the engine moves the lead to Scored along its exit once the fields meet its condition) | Confidence < threshold, complaint, client asks for a person, question not in FAQ, price negotiation or discount request (→ Needs Human, `negotiation`: Negotiating is entered from Quoted only, section 3) |
 | Scored | Explain next step; `check_availability`; `draft_quote` | No open slot; client asks for custom work outside catalogue |
 | Quoted | Answer questions about the quote from its lines; detect Accept / Request Changes in free text | Any price negotiation or discount request (→ Negotiating) |
 | Payment pending | Resend link, answer payment questions from FAQ | Payment problem, refund question |
@@ -576,6 +576,30 @@ The API, under `/api/v1`, for admins only: staff get 403 `admin_only` before the
 - **Idempotency-Key** (P21): required (400 `idempotency_key_required` or `idempotency_key_invalid`, after the admin check) and stored in `request_keys` with the write, so a write that fails keeps no key. A repeat answers 200 with the entry as it is now and saves nothing again, so a late retry never overwrites a newer edit; the same key with another request is 422 `idempotency_key_reused`.
 - **An update that changes nothing** answers 200 and writes nothing, its last editor and time included.
 - **Audited** as `faq_entry.created`, `faq_entry.updated` (its text changed), `faq_entry.deactivated` and `faq_entry.reactivated`, with the entry's ID and never its text. Logs carry IDs only.
+
+**How step 4.3b builds the prompt** (decided 16 Dec 2026, the 4.3 plan). A turn sends the model two things that never mix: fixed instructions, and one JSON object holding everything else as data (W7).
+
+- **Instructions are reviewed files**, `ai-prompts/<prompt>/<n>.md` in the backend's resources, sent exactly as written: no placeholders, and nothing is added in code. The prompt version is the file's name without its extension (`qualifying/1`). A merged revision is never edited: a change is a new file with the next number, and a test pins each file's SHA-256. Every revision is read when the app starts, and it does not start if one is missing or is not UTF-8 text.
+- **Which stage gets which prompt.** `new` and `qualifying` get `qualifying`. Every other stage the AI acts in has none yet: the turn is skipped as `no_prompt`, with no model call, until its step writes one.
+- **The tools are the guard's offer** (step 4.2), unchanged. Nothing read while the request is put together, from the conversation or anywhere else, changes the instructions, their version or the tools.
+- **The data** is one JSON object, written by one class with every text escaped, so no text can end its own value or start another. A client's message is one entry in its `conversation`, never a chat turn of its own. Its members, always in this order:
+
+| Member | Holds |
+| --- | --- |
+| `today` | Today's date in the business's timezone, `yyyy-MM-dd` |
+| `business` | `name`, `tone` (left out when none is set), `language` and `questions` |
+| `faq` | The active FAQ entries, oldest first, each `question` and `answer` |
+| `known_fields` | The allowed fields that have a value, by name |
+| `required_fields` | The names of the fields to collect |
+| `allowed_fields` | The fields the AI may fill in, each `name` and `format`: the JSON Schema step 4.2 checks its value against, the same document, so the two cannot disagree |
+| `conversation` | The messages, oldest first, each `id`, `from` (`client` or `business`), `at` (its time in the business's timezone, with the offset) and `text` (empty for media, until step 4.5) |
+
+- **The qualify step's settings** (`questions`, `required_fields`, `language`, `tone`) come from the lead's own workflow version: its stage's `qualify` step or, when the stage has none (New, in the default template), the version's first one, as the AI asks the configured questions in New too. With no such step there are no questions and no required fields.
+- **Tone and language** are the step's if set, else the business's `brand_tone` and `locale`; with no language, English. Step 4.5 adds the client's own language (W5).
+- **Fields.** The model is told only of `service`, `date`, `time`, `location` and `budget`, and of each `requirements.<key>` the step requires. A required field the AI may not write (`source`, `score`, `band`) is never sent, and neither is any other requirement the lead holds.
+- **The conversation** is the last 20 messages of the lead's conversation since the lead was created, the one that created it included, up to 20,000 characters of text (Unicode code points). The oldest are dropped whole, and the newest is always kept. A message that failed is left out, as the client never got it, and so is one sent for another lead of the same contact. A client's message has the time WhatsApp gives it; the business's has the time it was stored.
+- **Never sent:** the client's name and phone number (unless a message's own text says them), staff notes, the score, band and source, and anything of another lead or business.
+- **Who reads it.** Only the system actor, in the lead's tenant, inside the caller's transaction. A lead that is gone is `not_found`, and one whose version the engine cannot run is `version_unsupported`, as the guard says. Logs carry the lead's ID and the code only.
 
 ## 12. WhatsApp messages per stage
 

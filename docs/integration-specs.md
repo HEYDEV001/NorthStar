@@ -681,7 +681,7 @@ These four are smaller integrations, but each follows the same adapter, retry an
 **LLM provider**
 
 - Accessed through Spring AI behind Northstar's own `AiService` interface, so the provider can change without touching the engine.
-- Each call sends: system prompt (versioned), tenant's approved FAQ and catalogue excerpt, the lead's current fields, the last N messages, and only the tools allowed for the lead's stage.
+- Each call sends: system prompt (versioned), the business's name, tone, language and questions, its approved FAQ and catalogue excerpt, today's date in its timezone, the lead's current fields, the required fields and the fields the AI may fill in with their formats, the last 20 messages with their times, and only the tools allowed for the lead's stage (`workflow-spec.md` section 11, How step 4.3b builds the prompt).
 - Structured output validated against a schema; invalid output → one retry, then Needs Human.
 - Per-tenant token budgets and rate limits; usage written to `usage_daily`.
 - Provider data-retention and training settings configured to the most restrictive option offered.
@@ -693,10 +693,15 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
   action that makes the call (from step 4.4), as the system actor in the lead's tenant; never inline in a request or
   webhook handler. A lead's score is a separate operation, added in step 4.6.
 - **The request** carries what each call sends: the action's idempotency key, the lead and its stage, the prompt version
-  and its instructions, the business's FAQ entries, the lead's current fields (each value as JSON, as `lead_fields`
-  stores it), the recent messages (each with its message ID and whether the client or the business wrote it) and the
-  tools allowed in the stage. Instructions and client text are separate fields, so a client's message is never part of
-  the instructions (W7).
+  and its instructions, the tools allowed in the stage and, since step 4.3b, the turn's data as one record: today's date,
+  the business's name, tone, language and questions, its FAQ entries, the lead's current fields (each value as JSON, as
+  `lead_fields` stores it), the required fields, the allowed fields with their formats, and the recent messages (each
+  with its message ID, whether the client or the business wrote it, and its time). Instructions and data are separate, so
+  a client's message is never part of the instructions (W7).
+- **What an adapter sends** (decided 16 Dec 2026, the 4.3 plan): the instructions, exactly as given, as the system
+  message; the data, written by `TurnDocument` as a single JSON object, as the one user message; the tools through the
+  provider's own tool parameter. A client's message is never a chat message of its own, and an adapter adds no text to
+  either. The lead's ID, the stage and the idempotency key are not sent.
 - **The turn** is `workflow-spec.md` section 11's structured output: the reply (none, or 1 to 4,096 characters, the
   most a WhatsApp text holds), extracted fields (a lead field's name, `snake_case` or since step 4.2 `requirements.<key>`, a JSON value, a confidence from 0.00 to 1.00 with
   at most two decimals, as `lead_fields.confidence` stores it, and the message it came from), tool calls (a name and a

@@ -3,6 +3,8 @@ package com.northstar.ai;
 import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.FailureClass;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,20 +78,93 @@ public interface AiService {
     }
 
     /**
-     * One message of the conversation: its ID (the source an extracted field names), who wrote it, and its text, empty
-     * for a message without any (media, step 4.5). Text: never logged.
+     * One message of the conversation: its ID (the source an extracted field names), who wrote it, when (in the
+     * business's timezone, step 4.3b), and its text, empty for a message without any (media, step 4.5). Text: never
+     * logged.
      */
-    record ConversationMessage(UUID messageId, Author author, String text) {
+    record ConversationMessage(UUID messageId, Author author, OffsetDateTime at, String text) {
 
         public ConversationMessage {
             Objects.requireNonNull(messageId, "messageId");
             Objects.requireNonNull(author, "author");
+            Objects.requireNonNull(at, "at");
             Objects.requireNonNull(text, "text");
         }
 
         @Override
         public String toString() {
             return "AiService.ConversationMessage[messageId=" + messageId + ", author=" + author + ", text=redacted]";
+        }
+    }
+
+    /**
+     * The business as a turn describes it (step 4.3b): its name, its tone (null: none set), the language to write in and
+     * the questions to ask. The business's text, so data like the rest: never logged.
+     */
+    record Business(String name, String tone, String language, List<String> questions) {
+
+        public Business {
+            requireText(name, "name");
+            if (tone != null) requireText(tone, "tone");
+            requireText(language, "language");
+            questions = List.copyOf(questions);
+        }
+
+        @Override
+        public String toString() {
+            return "AiService.Business[questions=" + questions.size() + "]";
+        }
+    }
+
+    /** A field the model may fill in (step 4.3b): its name and its value's JSON Schema, the one its value is checked by. */
+    record AllowedField(String name, JsonNode format) {
+
+        public AllowedField {
+            requireFieldName(name, "name");
+            Objects.requireNonNull(format, "format");
+            if (!format.isObject()) throw new IllegalArgumentException("A field's format is a JSON object");
+            format = format.deepCopy();
+        }
+    }
+
+    /**
+     * Everything a turn tells the model that is not an instruction (step 4.3b, workflow-spec.md section 11): today's
+     * date in the business's timezone, the business, its approved FAQ, the lead's fields that have a value (as JSON, as
+     * lead_fields stores them), the fields to collect, the fields the model may fill in, and the recent messages, oldest
+     * first. All of it is data, whoever wrote it (W7): an adapter sends it as one JSON object, apart from the
+     * instructions. Text and values: never logged.
+     */
+    record TurnData(
+            LocalDate today,
+            Business business,
+            List<FaqEntry> faq,
+            Map<String, JsonNode> leadFields,
+            List<String> requiredFields,
+            List<AllowedField> allowedFields,
+            List<ConversationMessage> messages) {
+
+        public TurnData {
+            Objects.requireNonNull(today, "today");
+            Objects.requireNonNull(business, "business");
+            faq = List.copyOf(faq);
+            requiredFields = List.copyOf(requiredFields);
+            requiredFields.forEach(name -> requireFieldName(name, "required field name"));
+            allowedFields = List.copyOf(allowedFields);
+            messages = List.copyOf(messages);
+            LinkedHashMap<String, JsonNode> fields = new LinkedHashMap<>();
+            leadFields.forEach((name, value) -> {
+                requireFieldName(name, "lead field name");
+                fields.put(
+                        name, Objects.requireNonNull(value, "lead field value").deepCopy());
+            });
+            leadFields = Collections.unmodifiableMap(fields);
+        }
+
+        @Override
+        public String toString() {
+            return "AiService.TurnData[faq=" + faq.size() + ", leadFields=" + leadFields.keySet() + ", requiredFields="
+                    + requiredFields + ", allowedFields="
+                    + allowedFields.stream().map(AllowedField::name).toList() + ", messages=" + messages.size() + "]";
         }
     }
 
@@ -112,9 +187,8 @@ public interface AiService {
 
     /**
      * What one call sends (integration-specs.md section 6): the action's idempotency key, the lead and its stage, the
-     * prompt version and its instructions, the FAQ, the lead's current fields (values as JSON, as lead_fields stores
-     * them), the recent messages and the tools allowed in the stage. Instructions and client text are separate, so a
-     * client's message never becomes part of the instructions (W7). Text and values: never logged.
+     * prompt version and its instructions, the turn's data and the tools allowed in the stage. Instructions and data are
+     * separate, so a client's message never becomes part of the instructions (W7). Text and values: never logged.
      */
     record TurnRequest(
             String idempotencyKey,
@@ -122,9 +196,7 @@ public interface AiService {
             String stage,
             String promptVersion,
             String instructions,
-            List<FaqEntry> faq,
-            Map<String, JsonNode> leadFields,
-            List<ConversationMessage> messages,
+            TurnData data,
             List<Tool> tools) {
 
         public TurnRequest {
@@ -136,16 +208,8 @@ public interface AiService {
             requireName(stage, "stage");
             requireText(promptVersion, "promptVersion");
             requireText(instructions, "instructions");
-            faq = List.copyOf(faq);
-            messages = List.copyOf(messages);
+            Objects.requireNonNull(data, "data");
             tools = List.copyOf(tools);
-            LinkedHashMap<String, JsonNode> fields = new LinkedHashMap<>();
-            leadFields.forEach((name, value) -> {
-                requireFieldName(name, "lead field name");
-                fields.put(
-                        name, Objects.requireNonNull(value, "lead field value").deepCopy());
-            });
-            leadFields = Collections.unmodifiableMap(fields);
             if (tools.stream().map(Tool::name).distinct().count() != tools.size()) {
                 throw new IllegalArgumentException("A tool is offered once");
             }
@@ -154,8 +218,7 @@ public interface AiService {
         @Override
         public String toString() {
             return "AiService.TurnRequest[idempotencyKey=" + idempotencyKey + ", leadId=" + leadId + ", stage=" + stage
-                    + ", promptVersion=" + promptVersion + ", faq=" + faq.size() + ", leadFields=" + leadFields.keySet()
-                    + ", messages=" + messages.size() + ", tools="
+                    + ", promptVersion=" + promptVersion + ", data=" + data + ", tools="
                     + tools.stream().map(Tool::name).toList() + "]";
         }
     }

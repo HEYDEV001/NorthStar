@@ -3,8 +3,10 @@ package com.northstar.ai;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.northstar.ai.AiService.AllowedField;
 import com.northstar.ai.AiService.Answered;
 import com.northstar.ai.AiService.Author;
+import com.northstar.ai.AiService.Business;
 import com.northstar.ai.AiService.ConversationMessage;
 import com.northstar.ai.AiService.EscalationReason;
 import com.northstar.ai.AiService.ExtractedField;
@@ -13,11 +15,14 @@ import com.northstar.ai.AiService.FaqEntry;
 import com.northstar.ai.AiService.Tool;
 import com.northstar.ai.AiService.ToolCall;
 import com.northstar.ai.AiService.Turn;
+import com.northstar.ai.AiService.TurnData;
 import com.northstar.ai.AiService.TurnRequest;
 import com.northstar.ai.AiService.Unusable;
 import com.northstar.ai.AiService.Usage;
 import com.northstar.workflow.ActionOutcome;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -37,6 +42,9 @@ class AiServiceContractTests {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String SECRET = "SECRET-TEXT-9876";
+    private static final LocalDate TODAY = LocalDate.of(2027, 1, 10);
+    private static final OffsetDateTime AT = OffsetDateTime.parse("2027-01-10T18:00:00+05:30");
+    private static final TurnData NO_DATA = data(List.of(), Map.of(), List.of());
 
     @Test
     void aRequestKeepsCopiesOfWhatItWasGiven() {
@@ -54,90 +62,63 @@ class AiServiceContractTests {
         schema.put("type", "array");
         tools.clear();
 
-        assertThat(request.messages()).hasSize(1);
-        assertThat(request.leadFields()).containsOnlyKeys("location");
-        assertThat(request.leadFields().get("location").get("city").asString()).isEqualTo("Pune");
+        assertThat(request.data().messages()).hasSize(1);
+        assertThat(request.data().leadFields()).containsOnlyKeys("location");
+        assertThat(request.data().leadFields().get("location").get("city").asString())
+                .isEqualTo("Pune");
         assertThat(request.tools())
                 .singleElement()
                 .satisfies(tool ->
                         assertThat(tool.inputSchema().get("type").asString()).isEqualTo("object"));
-        assertThatThrownBy(() -> request.messages().add(clientSays("x")))
+        assertThatThrownBy(() -> request.data().messages().add(clientSays("x")))
                 .isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> request.leadFields().put("x", location))
+        assertThatThrownBy(() -> request.data().leadFields().put("x", location))
                 .isInstanceOf(UnsupportedOperationException.class);
     }
 
     @Test
     void aRequestRefusesTheWrongShape() {
         UUID lead = UUID.randomUUID();
-        assertThatThrownBy(() -> new TurnRequest(
-                        " ", lead, "qualifying", "v1", "Be brief.", List.of(), Map.of(), List.of(), List.of()))
+        assertThatThrownBy(() -> new TurnRequest(" ", lead, "qualifying", "v1", "Be brief.", NO_DATA, List.of()))
                 .as("a blank key")
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new TurnRequest(
-                        "k".repeat(201),
-                        lead,
-                        "qualifying",
-                        "v1",
-                        "Be brief.",
-                        List.of(),
-                        Map.of(),
-                        List.of(),
-                        List.of()))
+        assertThatThrownBy(() ->
+                        new TurnRequest("k".repeat(201), lead, "qualifying", "v1", "Be brief.", NO_DATA, List.of()))
                 .as("a key longer than an action's")
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThat(new TurnRequest(
-                                "k".repeat(200),
-                                lead,
-                                "qualifying",
-                                "v1",
-                                "Be brief.",
-                                List.of(),
-                                Map.of(),
-                                List.of(),
-                                List.of())
+        assertThat(new TurnRequest("k".repeat(200), lead, "qualifying", "v1", "Be brief.", NO_DATA, List.of())
                         .idempotencyKey())
                 .hasSize(200);
-        assertThatThrownBy(() -> new TurnRequest(
-                        "k", lead, "Qualifying", "v1", "Be brief.", List.of(), Map.of(), List.of(), List.of()))
+        assertThatThrownBy(() -> new TurnRequest("k", lead, "Qualifying", "v1", "Be brief.", NO_DATA, List.of()))
                 .as("a stage that is not snake_case")
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() ->
-                        new TurnRequest("k", lead, "qualifying", "v1", " ", List.of(), Map.of(), List.of(), List.of()))
+        assertThatThrownBy(() -> new TurnRequest("k", lead, "qualifying", "v1", " ", NO_DATA, List.of()))
                 .as("no instructions")
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new TurnRequest(
-                        "k",
-                        lead,
-                        "qualifying",
-                        "v1",
-                        "Be brief.",
-                        List.of(),
-                        Map.of("Shoot Date", JSON.getNodeFactory().stringNode("x")),
-                        List.of(),
-                        List.of()))
+        assertThatThrownBy(() -> data(
+                        List.of(), Map.of("Shoot Date", JSON.getNodeFactory().stringNode("x")), List.of()))
                 .as("a lead field name that is not snake_case")
                 .isInstanceOf(IllegalArgumentException.class);
         Tool tool = new Tool("get_lead", "Reads the lead", objectSchema());
-        assertThatThrownBy(() -> new TurnRequest(
-                        "k",
-                        lead,
-                        "qualifying",
-                        "v1",
-                        "Be brief.",
-                        List.of(),
-                        Map.of(),
-                        List.of(),
-                        List.of(tool, tool)))
+        assertThatThrownBy(
+                        () -> new TurnRequest("k", lead, "qualifying", "v1", "Be brief.", NO_DATA, List.of(tool, tool)))
                 .as("a tool offered twice")
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Tool("get_lead", "Reads the lead", JSON.createArrayNode()))
                 .as("a schema that is not an object")
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Business("Studio", null, " ", List.of()))
+                .as("a turn always has a language")
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AllowedField("Shoot Date", objectSchema()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AllowedField("date", JSON.createArrayNode()))
+                .as("a format that is not a schema object")
+                .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new FaqEntry("Where?", " ")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ConversationMessage(UUID.randomUUID(), null, "hi"))
+        assertThatThrownBy(() -> new ConversationMessage(UUID.randomUUID(), null, AT, "hi"))
                 .isInstanceOf(NullPointerException.class);
-        assertThat(new ConversationMessage(UUID.randomUUID(), Author.CLIENT, "").text())
+        assertThat(new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, "").text())
                 .as("a message without text (media) is empty, not null")
                 .isEmpty();
     }
@@ -237,9 +218,14 @@ class AiServiceContractTests {
                 "qualifying",
                 "v1",
                 "Instructions " + SECRET,
-                List.of(new FaqEntry("Q " + SECRET, "A " + SECRET)),
-                Map.of("location", JSON.getNodeFactory().stringNode(SECRET)),
-                List.of(new ConversationMessage(message, Author.CLIENT, SECRET)),
+                new TurnData(
+                        TODAY,
+                        new Business("Name " + SECRET, "Tone " + SECRET, "Language " + SECRET, List.of(SECRET)),
+                        List.of(new FaqEntry("Q " + SECRET, "A " + SECRET)),
+                        Map.of("location", JSON.getNodeFactory().stringNode(SECRET)),
+                        List.of("location"),
+                        List.of(new AllowedField("location", objectSchema())),
+                        List.of(new ConversationMessage(message, Author.CLIENT, AT, SECRET))),
                 List.of(new Tool("get_lead", "Tool " + SECRET, objectSchema())));
         Turn turn = new Turn(
                 "Reply " + SECRET,
@@ -254,8 +240,10 @@ class AiServiceContractTests {
                 request,
                 turn,
                 answered,
-                request.faq().getFirst(),
-                request.messages().getFirst())) {
+                request.data(),
+                request.data().business(),
+                request.data().faq().getFirst(),
+                request.data().messages().getFirst())) {
             assertThat(record.toString()).as(record.getClass().getSimpleName()).doesNotContain(SECRET);
         }
         assertThat(request.toString())
@@ -272,14 +260,23 @@ class AiServiceContractTests {
                 "qualifying",
                 "v1",
                 "Be brief.",
-                List.of(),
-                fields,
-                messages,
+                data(List.of(), fields, messages),
                 tools);
     }
 
+    private static TurnData data(List<FaqEntry> faq, Map<String, JsonNode> fields, List<ConversationMessage> messages) {
+        return new TurnData(
+                TODAY,
+                new Business("Fixture studio", null, "English", List.of()),
+                faq,
+                fields,
+                List.of(),
+                List.of(),
+                messages);
+    }
+
     private static ConversationMessage clientSays(String text) {
-        return new ConversationMessage(UUID.randomUUID(), Author.CLIENT, text);
+        return new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, text);
     }
 
     @Test
