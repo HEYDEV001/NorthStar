@@ -40,9 +40,11 @@ class EndpointIsolationTests {
 
     /**
      * Path variables whose table is not simply the variable without "Id", plus "s": a needs-attention item (step 3.8a)
-     * is a row of the table its kind names, here an engine event (the kind in {@link #SAMPLE_PATH_VALUES}).
+     * is a row of the table its kind names, here an engine event (the kind in {@link #SAMPLE_PATH_VALUES}), and an FAQ
+     * entry's (step 4.3a) plural is irregular.
      */
-    private static final Map<String, String> TABLE_FOR_VARIABLE = Map.of("itemId", "northstar.events");
+    private static final Map<String, String> TABLE_FOR_VARIABLE =
+            Map.of("itemId", "northstar.events", "faqEntryId", "northstar.faq_entries");
 
     /** A valid body per request body type, so validation passes and the lookup is what is tested. */
     private static final Map<String, String> SAMPLE_BODIES = Map.ofEntries(
@@ -58,6 +60,9 @@ class EndpointIsolationTests {
             Map.entry("ReassignRequest", "{\"membershipId\": \"" + UUID.randomUUID() + "\", \"reason\": \"workload\"}"),
             Map.entry("DeleteLeadRequest", "{\"reason\": \"other\"}"),
             Map.entry("CreateNoteRequest", "{\"kind\": \"note\", \"body\": \"Test note\"}"),
+            Map.entry(
+                    "UpdateFaqEntryRequest",
+                    "{\"question\": \"Test question\", \"answer\": \"Test answer\", \"isActive\": true}"),
             Map.entry("CreateTaskRequest", "{\"title\": \"Test task\"}"),
             Map.entry("MigrateLeadsRequest", "{\"targetVersion\": 1, \"leadIds\": [\"" + UUID.randomUUID() + "\"]}"));
 

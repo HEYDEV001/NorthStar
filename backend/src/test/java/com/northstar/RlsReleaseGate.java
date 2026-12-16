@@ -122,7 +122,9 @@ record RlsReleaseGate(
                             "northstar.workflow_migrations",
                             Set.of(adminOrSystemOnly("workflow_migrations_admin_only"))),
                     // Step 4.2: the record of an AI turn's parts is admins' and the system actor's only.
-                    Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only")))),
+                    Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only"))),
+                    // Step 4.3a: the business's FAQ is admins' and the system actor's only.
+                    Map.entry("northstar.faq_entries", Set.of(adminOrSystemOnly("faq_entries_admin_only")))),
             // app_user may insert and read, never update or delete.
             Set.of(
                     "northstar.workflow_versions",
@@ -196,10 +198,11 @@ record RlsReleaseGate(
                     Map.entry("northstar.refunds", Set.of())),
             // Tables app_user may update only in these columns, and never delete from. The declaration must match the
             // column grants exactly, so a migration that widens one fails the build.
-            Map.of(
-                    "northstar.memberships", Set.of("role", "status", "whatsapp_phone"),
-                    "northstar.invites", Set.of("revoked_at"),
-                    "northstar.tenants",
+            Map.ofEntries(
+                    Map.entry("northstar.memberships", Set.of("role", "status", "whatsapp_phone")),
+                    Map.entry("northstar.invites", Set.of("revoked_at")),
+                    Map.entry(
+                            "northstar.tenants",
                             Set.of(
                                     "name",
                                     "industry",
@@ -214,12 +217,13 @@ record RlsReleaseGate(
                                     "quiet_hours",
                                     // The business's automation switch (step 3.8c), set by an admin's pause and resume.
                                     "automation_paused_at",
-                                    "automation_paused_by_membership_id"),
-                    "northstar.user_profiles", Set.of("full_name", "phone", "avatar_path"),
+                                    "automation_paused_by_membership_id")),
+                    Map.entry("northstar.user_profiles", Set.of("full_name", "phone", "avatar_path")),
                     // Step 3.8d: app_user only reads the platform's switch; northstar.set_platform_automation writes
                     // it.
-                    "northstar.platform_automation", Set.of(),
-                    "northstar.integrations",
+                    Map.entry("northstar.platform_automation", Set.of()),
+                    Map.entry(
+                            "northstar.integrations",
                             Set.of(
                                     "status",
                                     "account_label",
@@ -227,12 +231,19 @@ record RlsReleaseGate(
                                     "credential_id",
                                     "last_success_at",
                                     "last_error_code",
-                                    "last_error_at"),
-                    "northstar.whatsapp_accounts",
-                            Set.of("display_phone", "display_name", "quality_rating", "messaging_limit", "verified_at"),
+                                    "last_error_at")),
+                    Map.entry(
+                            "northstar.whatsapp_accounts",
+                            Set.of(
+                                    "display_phone",
+                                    "display_name",
+                                    "quality_rating",
+                                    "messaging_limit",
+                                    "verified_at")),
                     // window_expires_at is generated; the contact, channel and WhatsApp number never change.
                     // last_message_at (step 2.9a) is moved forward by every stored message.
-                    "northstar.conversations",
+                    Map.entry(
+                            "northstar.conversations",
                             Set.of(
                                     "status",
                                     "automation_paused",
@@ -242,11 +253,12 @@ record RlsReleaseGate(
                                     "assigned_membership_id",
                                     "last_inbound_at",
                                     "last_message_at",
-                                    "last_contact_message_at"),
+                                    "last_contact_message_at")),
                     // Step 3.1: tenant, template and creation time are written once; a workflow is never deleted.
-                    "northstar.workflows", Set.of("name", "draft_config", "current_version_id"),
+                    Map.entry("northstar.workflows", Set.of("name", "draft_config", "current_version_id")),
                     // A template's name and language are its identity.
-                    "northstar.message_templates",
+                    Map.entry(
+                            "northstar.message_templates",
                             Set.of(
                                     "body",
                                     "variables",
@@ -258,6 +270,10 @@ record RlsReleaseGate(
                                     "status",
                                     "approved_at",
                                     "meta_updated_at")),
+                    // Step 4.3a: an entry is edited, deactivated and reactivated, never deleted.
+                    Map.entry(
+                            "northstar.faq_entries",
+                            Set.of("question", "answer", "is_active", "updated_by_membership_id"))),
             // SECURITY DEFINER functions, as "schema.name(argument types)". Each must also pin search_path and be
             // executable by app_user only, but set_platform_automation by app_admin only (its own test checks each).
             Set.of(

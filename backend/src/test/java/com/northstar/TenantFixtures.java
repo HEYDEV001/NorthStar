@@ -22,11 +22,10 @@ final class TenantFixtures {
 
     /**
      * Tables staff never see a row of, their own tenant's included (step 3.11: a migration's answer; step 4.2: the
-     * record of an AI turn's parts), so the suite's
-     * positive control expects none for staff. Admins and the system actor still see their own tenant's row.
+     * record of an AI turn's parts; step 4.3a: the FAQ), so the suite's positive control expects none for staff. Admins and the system actor still see their own tenant's row.
      */
     static final java.util.Set<String> ADMIN_ONLY =
-            java.util.Set.of("northstar.workflow_migrations", "northstar.ai_tool_calls");
+            java.util.Set.of("northstar.workflow_migrations", "northstar.ai_tool_calls", "northstar.faq_entries");
 
     /** Table name → seed one row for this side, returning its id. */
     static final Map<String, BiFunction<Side, Seeding, UUID>> FIXTURES = Map.ofEntries(
@@ -257,6 +256,12 @@ final class TenantFixtures {
                     values (:t, :lead, :action, 1, 0, 'field', 'service', 'qualifying', gen_random_uuid(), 'accepted',
                             null, 'fixture-model', 'v1') returning id""", Map.of("t", side.tenantId(), "lead", lead, "action", action));
             }),
+            // Step 4.3a: an entry of the business's FAQ (staff see none).
+            Map.entry(
+                    "northstar.faq_entries",
+                    (side, seed) -> seed.returningId("""
+                    insert into northstar.faq_entries (tenant_id, question, answer, updated_by_membership_id)
+                    values (:t, 'Fixture question', 'Fixture answer', :m) returning id""", Map.of("t", side.tenantId(), "m", side.adminMembership()))),
             // Step 2.10: the staff member's own key, which is how staff see one.
             Map.entry(
                     "northstar.request_keys",

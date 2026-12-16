@@ -95,6 +95,12 @@ public interface RequestKeys {
     /** An admin re-publishing an older version as the newest (step 3.11): the record is the version it made. */
     String WORKFLOW_REPUBLISH = "workflow.republish";
 
+    /** An admin adding an entry to the business's FAQ (step 4.3a): the record is the entry. */
+    String FAQ_CREATE = "faq.create";
+
+    /** An admin editing, deactivating or reactivating an FAQ entry (step 4.3a): the record is the entry. */
+    String FAQ_UPDATE = "faq.update";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is

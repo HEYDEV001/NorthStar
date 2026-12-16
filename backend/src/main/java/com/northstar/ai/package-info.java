@@ -5,6 +5,8 @@
  * lead: they go through {@code WhatsAppMessages.queueForLead} or workflow's {@code ClientMessages} port, never the
  * lead-less sends (ModuleDependencyTests).
  *
+ * <p>The business's FAQ, the only source the AI may answer from, is this module's too, with its admin API (step 4.3a).
+ *
  * <p>Other modules use this module only through its public service interfaces, never its repositories or tables.
  */
 package com.northstar.ai;
