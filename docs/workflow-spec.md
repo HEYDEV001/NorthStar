@@ -558,6 +558,25 @@ The AI gets a different, narrow set of tools in each stage; anything outside tha
 - **A paused business or platform.** The action that runs a turn (step 4.4) is automated (`ActionHandler.automated`), so its claim holds it as blocked `automation_held` (section 10) and a resume releases it, to run then on the latest messages: no model call and no stale reply while paused. A pause that begins during a call holds the reply's send at its claim.
 - **Recorded.** Each part (an extracted field, a tool call, the escalation) is one `ai_tool_calls` row (`data-model.md` section 10): its kind and name, the stage and stage entry, its outcome (`accepted`; `refused` with its code; or `discarded`, a part of a turn that was not used, with `turn_refused` or the skip's code), the model and the prompt version; never its arguments or values. Checking the same attempt again records nothing new (P1). A turn whose lead is not found (none in the business, or a deleted one) records nothing. Logs carry IDs, names and codes only (`ai.turn_skipped`, `ai.turn_refused`).
 
+**How step 4.3a builds the FAQ** (decided 16 Dec 2026, the 4.3 plan). A business's approved FAQ is its active `faq_entries` (`data-model.md` section 4), written by its admins. Northstar ships none.
+
+- **Approved means active.** An admin saving an entry is its approval: a new entry is active at once, and every active entry is what the AI may answer from (step 4.3b sends them with each turn). An inactive entry is kept and never sent.
+- **Limits.** A question is 1 to 300 characters and an answer 1 to 1,000, counted as Unicode code points, not only white space, with no U+0000; both are kept exactly as sent. A business has at most 50 active entries, as every one is sent on every turn: creating or reactivating one more is 409 `faq_limit_reached`. Inactive entries are not counted, and two admins saving at once cannot pass the limit (the FAQ's writes are ordered by a lock per business).
+- **Life cycle.** An entry is created, edited, deactivated and reactivated, never deleted.
+
+The API, under `/api/v1`, for admins only: staff get 403 `admin_only` before the Idempotency-Key is looked at, and another business's entry is a 404, exactly like a missing one (P9).
+
+| Method and path | Idempotency-Key | Body | Answer |
+| --- | --- | --- | --- |
+| `GET /faq-entries` | — | — | 200 `{"items": [...]}`: every entry, active or not, oldest first |
+| `POST /faq-entries` | Required | `{"question", "answer"}` | 201 the entry, active; 409 `faq_limit_reached` |
+| `PUT /faq-entries/{faqEntryId}` | Required | `{"question", "answer", "isActive"}` | 200 the entry; 409 `faq_limit_reached` when it would be reactivated past the limit |
+
+- **An entry** is `id`, `question`, `answer`, `isActive`, `updatedByMembershipId`, `createdAt` and `updatedAt`. A body that breaks a limit is 400 `validation_failed`.
+- **Idempotency-Key** (P21): required (400 `idempotency_key_required` or `idempotency_key_invalid`, after the admin check) and stored in `request_keys` with the write, so a write that fails keeps no key. A repeat answers 200 with the entry as it is now and saves nothing again, so a late retry never overwrites a newer edit; the same key with another request is 422 `idempotency_key_reused`.
+- **An update that changes nothing** answers 200 and writes nothing, its last editor and time included.
+- **Audited** as `faq_entry.created`, `faq_entry.updated` (its text changed), `faq_entry.deactivated` and `faq_entry.reactivated`, with the entry's ID and never its text. Logs carry IDs only.
+
 ## 12. WhatsApp messages per stage
 
 Inside the 24-hour customer-service window the system sends free-form messages; outside it, only pre-approved templates, so every timed message below needs a template ready.
