@@ -16,8 +16,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.context.request.RequestContextHolder;
 
 /**
- * The app's own step executors (steps 3.5c and 3.6c, workflow-spec.md section 5), with no fakes, against Postgres
- * with RLS on: {@code close} and {@code review_request} are the types built so far, and every other type's step is
+ * The app's own step executors (steps 3.5c, 3.6c, 3.9c and 4.4c, workflow-spec.md section 5), with no fakes, against
+ * Postgres with RLS on: {@code close}, {@code review_request}, {@code job} and {@code qualify} are the types built so far, and every other type's step is
  * skipped as {@code not_built} through the engine's event processor, so a lead goes on as it did before steps ran. Each
  * type's step is named in backend-roadmap.md (step 3.5c); when one is built, this test changes with it. The real
  * close's sends are StepSendTests', the review request's ReviewRequestTests'.
@@ -72,7 +72,7 @@ class StepExecutorsTests {
     }
 
     @Test
-    void closeReviewRequestAndJobAreTheStepTypesBuiltSoFar() {
+    void closeReviewRequestJobAndQualifyAreTheStepTypesBuiltSoFar() {
         for (String type : ConfigFormatV1.STEPS.keySet()) {
             if ("close".equals(type)) {
                 assertThat(executors.get(type)).get().isInstanceOf(CloseStep.class);
@@ -80,6 +80,8 @@ class StepExecutorsTests {
                 assertThat(executors.get(type)).get().isInstanceOf(ReviewRequestStep.class);
             } else if ("job".equals(type)) {
                 assertThat(executors.get(type)).get().isInstanceOf(JobStep.class);
+            } else if ("qualify".equals(type)) {
+                assertThat(executors.get(type)).get().isInstanceOf(QualifyStep.class);
             } else {
                 assertThat(executors.get(type)).as(type).isEmpty();
             }
@@ -110,7 +112,7 @@ class StepExecutorsTests {
 
         assertThat(runs(first))
                 .containsExactly(
-                        "0|qualify|skipped|not_built",
+                        "0|qualify|finished|",
                         "1|score|skipped|not_built",
                         "2|call|skipped|not_built",
                         "3|site_visit|skipped|not_built",
@@ -136,12 +138,13 @@ class StepExecutorsTests {
                         .param("id", lead)
                         .query(Long.class)
                         .single())
+                .as("qualify creates nothing itself; these events name no client message, so no AI turn starts")
                 .isZero();
         assertThat(admin.sql("""
                         select count(*) from northstar.timeline_events
                         where lead_id = :id and type = 'step' and data->>'reason' = 'not_built'""").param("id", lead).query(Long.class).single())
                 .as("each skip is on the lead's timeline")
-                .isEqualTo(11L);
+                .isEqualTo(10L);
         assertThat(admin.sql("select count(*) from northstar.timers where lead_id = :id")
                         .param("id", lead)
                         .query(Long.class)

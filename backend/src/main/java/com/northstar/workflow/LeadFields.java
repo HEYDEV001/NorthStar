@@ -37,6 +37,16 @@ public interface LeadFields {
      */
     Optional<Saved> save(Turn turn);
 
+    /**
+     * For W6 (step 4.4c, workflow-spec.md section 11): for each field, how many of the AI's answers for it in the stage
+     * entry were {@link Outcome#UNCLEAR} since the lead last entered its stage (a hand back returns it to the entry it
+     * left, and starts the count again) and since the field was last {@link Outcome#ACCEPTED} (by the AI or a member).
+     * Fields with none are left out. A plain read: call it after {@link #save}, under the same locks.
+     *
+     * @throws IllegalStateException for any caller but the system actor
+     */
+    Map<String, Integer> unclearCounts(UUID leadId, UUID stageEntryId);
+
     /** What became of an extracted value (data-model.md section 6). */
     enum Outcome {
         /** Used: it is the lead's value now. */

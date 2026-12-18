@@ -8,6 +8,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -38,6 +39,19 @@ class ContactMessagesService implements ContactMessages {
             order by created_at desc, id desc
             limit ?""";
 
+    // The latest of each kind, in the inbox's order (messages_inbox): by when it was stored, then the ID.
+    private static final String LATEST_CLIENT_TURN = """
+            select id, created_at from northstar.messages
+            where tenant_id = ? and conversation_id = ? and direction = 'in' and type in ('text', 'interactive')
+            order by created_at desc, id desc
+            limit 1""";
+
+    private static final String LATEST_STAFF = """
+            select id, created_at from northstar.messages
+            where tenant_id = ? and conversation_id = ? and sender_type = 'staff'
+            order by created_at desc, id desc
+            limit 1""";
+
     private final JdbcClient jdbc;
 
     ContactMessagesService(JdbcClient jdbc) {
@@ -54,6 +68,32 @@ class ContactMessagesService implements ContactMessages {
                 .param(messageId)
                 .query(Boolean.class)
                 .single());
+    }
+
+    @Override
+    public Activity activity(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        TenantContext context = TenantScope.require();
+        if (!context.isSystem()) throw new IllegalStateException("Only the system actor reads a turn's timing");
+        Optional<Latest> client = latest(context.tenantId(), conversationId, LATEST_CLIENT_TURN);
+        Optional<Latest> staff = latest(context.tenantId(), conversationId, LATEST_STAFF);
+        return new Activity(
+                client.map(Latest::id).orElse(null),
+                client.map(Latest::at).orElse(null),
+                staff.map(Latest::id).orElse(null),
+                staff.map(Latest::at).orElse(null));
+    }
+
+    private record Latest(UUID id, Instant at) {}
+
+    private Optional<Latest> latest(UUID tenantId, UUID conversationId, String sql) {
+        return jdbc.sql(sql)
+                .param(tenantId)
+                .param(conversationId)
+                .query((rs, n) -> new Latest(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("created_at", OffsetDateTime.class).toInstant()))
+                .optional();
     }
 
     @Override

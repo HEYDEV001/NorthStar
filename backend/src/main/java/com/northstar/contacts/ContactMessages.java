@@ -29,6 +29,29 @@ public interface ContactMessages {
     List<RecentMessage> recent(UUID conversationId, UUID leadId, Instant since, int limit);
 
     /**
+     * Who wrote last in the conversation, for the AI's timing (step 4.4c, workflow-spec.md section 11): the client's
+     * latest text or button reply (an inbound {@code text} or {@code interactive} message, the kinds that start a turn)
+     * and a staff member's latest message, each by when it was stored (the inbox's order), with that time. Either is
+     * null when there is none. No text, name or number is read.
+     *
+     * @throws IllegalStateException for any caller but the system actor
+     */
+    Activity activity(UUID conversationId);
+
+    /** The conversation's latest client message that starts a turn, and its latest staff message (IDs and times). */
+    record Activity(UUID clientMessageId, Instant clientMessageAt, UUID staffMessageId, Instant staffMessageAt) {
+
+        public static final Activity NONE = new Activity(null, null, null, null);
+
+        public Activity {
+            if ((clientMessageId == null) != (clientMessageAt == null)
+                    || (staffMessageId == null) != (staffMessageAt == null)) {
+                throw new IllegalArgumentException("A message comes with its time");
+            }
+        }
+    }
+
+    /**
      * A message: whether the client wrote it (else the business, its staff or its automation), when (a client's: the
      * time WhatsApp gives it; the business's: when it was stored), and its text, empty for one without any (media).
      * Text: never logged.

@@ -97,6 +97,22 @@ class LeadFieldsService implements LeadFields {
         this.changes = changes;
     }
 
+    // W6 (step 4.4c): the AI's unclear answers per field in the stage entry since the lead last entered its stage (a
+    // hand back returns it to the entry it left and sets stage_entered_at again) and since the field was last accepted
+    // by anyone. created_at is clock_timestamp(), so rows written under the lead's lock are in order; the ID breaks a
+    // tie.
+    private static final String UNCLEAR_COUNTS = """
+            select f.field, count(*) as unclear
+            from northstar.lead_fields f
+            where f.tenant_id = ? and f.lead_id = ? and f.stage_entry_id = ? and f.set_by = 'ai' and f.outcome = 'unclear'
+              and f.created_at > (
+                select l.stage_entered_at from northstar.leads l where l.tenant_id = f.tenant_id and l.id = f.lead_id)
+              and not exists (
+                select from northstar.lead_fields a
+                where a.tenant_id = f.tenant_id and a.lead_id = f.lead_id and a.field = f.field
+                  and a.outcome = 'accepted' and (a.created_at, a.id) > (f.created_at, f.id))
+            group by f.field""";
+
     /** The new values of the lead's columns; null for one that stays. Client's words: never logged. */
     private static final class Values {
         private String service;
@@ -106,6 +122,23 @@ class LeadFieldsService implements LeadFields {
         private Long budget;
         private ObjectNode requirements;
         private boolean changed;
+    }
+
+    @Override
+    public Map<String, Integer> unclearCounts(UUID leadId, UUID stageEntryId) {
+        Objects.requireNonNull(leadId, "leadId");
+        Objects.requireNonNull(stageEntryId, "stageEntryId");
+        TenantContext context = TenantScope.require();
+        if (!context.isSystem()) throw new IllegalStateException("Only the system actor reads a turn's fields");
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        jdbc.sql(UNCLEAR_COUNTS)
+                .param(context.tenantId())
+                .param(leadId)
+                .param(stageEntryId)
+                .query(rs -> {
+                    counts.put(rs.getString("field"), rs.getInt("unclear"));
+                });
+        return counts;
     }
 
     @Override

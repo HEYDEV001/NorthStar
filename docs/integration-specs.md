@@ -731,6 +731,11 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
   value until step 4.1b adds a provider: it calls nothing, and answers every turn as a permanent failure,
   `ai_not_configured`, so the lead goes to Needs Human rather than wait for an answer that cannot come. Any other value
   stops the app at startup, in every process, naming the setting and not the value. It is not a secret.
+- **The caller** (step 4.4c, `workflow-spec.md` section 11, How step 4.4c runs the conversation) is the `ai.turn` action,
+  one per client message: it puts the request together and commits, calls `turn` outside any transaction, and uses the
+  answer under the engine's locks. A retryable failure is tried again (3 attempts in all, 10 s then 60 s, or the
+  provider's Retry-After); an unusable answer only once; a permanent one, `ai_not_configured` included, not at all. A
+  turn that fails for good hands the lead to Needs Human with its last error code as the reason.
 - **The fake** (`FakeAiService`, test sources, the primary `AiService` bean in every test context) is deterministic:
   tests script each lead's turns, or an unusable output, in order; failures are scripted per idempotency key with the
   fake-provider kit (5xx, 429 with Retry-After, a client timeout, a hang, a delay, a lost response, a rejected key). An

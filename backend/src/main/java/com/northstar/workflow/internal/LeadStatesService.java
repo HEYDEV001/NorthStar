@@ -3,6 +3,8 @@ package com.northstar.workflow.internal;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.LeadStates;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -20,12 +22,19 @@ import org.springframework.transaction.annotation.Transactional;
 class LeadStatesService implements LeadStates {
 
     private static final String LEAD = """
-            select contact_id, conversation_id, workflow_version_id, stage, stage_entry_id, closed_at is not null
+            select contact_id, conversation_id, workflow_version_id, stage, stage_entry_id, closed_at is not null,
+                   stage_entered_at
             from northstar.leads
             where tenant_id = ? and id = ? and deleted_at is null""";
 
     private record Row(
-            UUID contactId, UUID conversationId, UUID versionId, String stage, UUID stageEntryId, boolean closed) {}
+            UUID contactId,
+            UUID conversationId,
+            UUID versionId,
+            String stage,
+            UUID stageEntryId,
+            boolean closed,
+            Instant stageEnteredAt) {}
 
     private final JdbcClient jdbc;
     private final WorkflowGraphs graphs;
@@ -50,7 +59,8 @@ class LeadStatesService implements LeadStates {
                         rs.getObject(3, UUID.class),
                         rs.getString(4),
                         rs.getObject(5, UUID.class),
-                        rs.getBoolean(6)))
+                        rs.getBoolean(6),
+                        rs.getObject(7, OffsetDateTime.class).toInstant()))
                 .optional()
                 .map(row -> new LeadState(
                         leadId,
@@ -59,6 +69,7 @@ class LeadStatesService implements LeadStates {
                         row.stage(),
                         row.stageEntryId(),
                         row.closed(),
-                        graphs.forLead(tenant, row.versionId(), leadId).isPresent()));
+                        graphs.forLead(tenant, row.versionId(), leadId).isPresent(),
+                        row.stageEnteredAt()));
     }
 }

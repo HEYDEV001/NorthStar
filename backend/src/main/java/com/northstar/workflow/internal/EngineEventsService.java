@@ -330,6 +330,47 @@ class EngineEventsService implements EngineEvents {
         return insertTurn(ESCALATION, event.leadId(), event.stageEntryId(), event.actionId(), event.reason());
     }
 
+    @Override
+    public boolean turnRecorded(UUID leadId, UUID actionId) {
+        Objects.requireNonNull(leadId, "leadId");
+        Objects.requireNonNull(actionId, "actionId");
+        UUID tenant = systemTenant();
+        return Boolean.TRUE.equals(jdbc.sql("""
+                        select exists (
+                          select from northstar.events
+                          where tenant_id = ? and dedupe_key in (?, ?))""")
+                .param(tenant)
+                .param(FIELDS_EXTRACTED + ":" + leadId + ":" + actionId)
+                .param(ESCALATION + ":" + leadId + ":" + actionId)
+                .query(Boolean.class)
+                .single());
+    }
+
+    @Override
+    public int turnsRecorded(UUID leadId, UUID stageEntryId) {
+        Objects.requireNonNull(leadId, "leadId");
+        Objects.requireNonNull(stageEntryId, "stageEntryId");
+        UUID tenant = systemTenant();
+        // The stage entry's actions (actions_stage_entry) that have an AI event (the dedupe keys' unique index): events
+        // have no index by lead once processed.
+        return jdbc.sql("""
+                        select count(*) from northstar.actions a
+                        where a.tenant_id = ? and a.stage_entry_id = ? and a.lead_id = ?
+                          and exists (
+                            select from northstar.events e
+                            where e.tenant_id = a.tenant_id
+                              and e.dedupe_key in (? || ':' || a.lead_id::text || ':' || a.id::text,
+                                                   ? || ':' || a.lead_id::text || ':' || a.id::text))""")
+                .param(tenant)
+                .param(stageEntryId)
+                .param(leadId)
+                .param(FIELDS_EXTRACTED)
+                .param(ESCALATION)
+                .query(Long.class)
+                .single()
+                .intValue();
+    }
+
     /** An AI turn's event: IDs and, for a hand-over, its fixed reason only; never a field's name or value. */
     private boolean insertTurn(String type, UUID leadId, UUID stageEntryId, UUID actionId, String reason) {
         ObjectNode payload = json.createObjectNode();

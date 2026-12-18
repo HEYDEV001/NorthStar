@@ -2,6 +2,7 @@ package com.northstar.workflow.internal;
 
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ContactFacts;
+import com.northstar.workflow.ConversationTurns;
 import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.EngineMoves;
 import com.northstar.workflow.EngineMoves.Actor;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -34,13 +36,17 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Then, for the lead as it now is: the side stages' effects of a move ({@link StageEffects}); while automation runs,
  * an exit waiting for an action already succeeded in the current stage entry (so a result that could not move the lead
  * when it came, while it was paused or away in Needs Human, still does); and the stage entry's steps
- * ({@link StepRunner}), with a fired step's timer's send queued first (step 3.6c).
+ * ({@link StepRunner}), with a fired step's timer's send queued first (step 3.6c). Last, for a client's text or button
+ * reply in a stage with a {@code qualify} step of its own, the AI's turn for it ({@link ConversationTurns}, step 4.4c).
  */
 @Component
 class EventDispatcher {
 
     static final String TAKE_OVER = EngineEvents.StaffActionKind.TAKE_OVER.code();
     static final String HAND_BACK = EngineEvents.StaffActionKind.HAND_BACK.code();
+
+    /** The kinds of client message that start an AI turn (step 4.4c): text and button replies, until step 4.5. */
+    static final Set<String> TURN_MESSAGE_TYPES = Set.of("text", "interactive");
 
     /** At most this many exits followed after an event for actions already succeeded; each starts a new entry. */
     static final int MAX_CATCH_UP = 5;
@@ -56,6 +62,7 @@ class EventDispatcher {
     private final StageTimers timers;
     private final TimerRows timerRows;
     private final LeadActionCancellation actionCancellation;
+    private final ConversationTurns turns;
     private final JsonMapper json;
 
     EventDispatcher(
@@ -70,6 +77,7 @@ class EventDispatcher {
             StageTimers timers,
             TimerRows timerRows,
             LeadActionCancellation actionCancellation,
+            ConversationTurns turns,
             JsonMapper json) {
         this.moves = moves;
         this.rows = rows;
@@ -82,6 +90,7 @@ class EventDispatcher {
         this.timers = timers;
         this.timerRows = timerRows;
         this.actionCancellation = actionCancellation;
+        this.turns = turns;
         this.json = json;
     }
 
@@ -248,6 +257,36 @@ class EventDispatcher {
         }
         runner.drive(leadId, now, graph.get(), event.receivedAt());
         startTimers(leadId, event, before, now, graph.get());
+        startTurn(leadId, event, payload, now, graph.get());
+    }
+
+    /**
+     * The AI's turn for a client's text or button reply (step 4.4c, workflow-spec.md section 6, The AI's turns), once the
+     * event has done everything else, when the lead is now in a stage with a {@code qualify} step of its own: so the
+     * message that moves a lead into Qualifying gets the first turn. The caller has checked automation runs.
+     */
+    private void startTurn(
+            UUID leadId,
+            EngineEventRows.Head event,
+            JsonNode payload,
+            EngineEventRows.LeadRef now,
+            WorkflowGraph graph) {
+        if (!EngineEventsService.MESSAGE_RECEIVED.equals(event.type())) return;
+        String messageType = text(payload, "message_type");
+        if (messageType == null || !TURN_MESSAGE_TYPES.contains(messageType)) return;
+        if (now.stageEntryId() == null || now.conversationId() == null) return;
+        String messageId = text(payload, "message_id");
+        if (messageId == null || !now.conversationId().toString().equals(text(payload, "conversation_id"))) return;
+        boolean qualifies =
+                graph.steps(now.stage()).stream().anyMatch(step -> ConfigFormatV1.QUALIFY.equals(step.type()));
+        if (!qualifies) return;
+        turns.clientMessage(new ConversationTurns.ClientMessage(
+                leadId,
+                now.contactId(),
+                now.conversationId(),
+                now.stageEntryId(),
+                now.stage(),
+                UUID.fromString(messageId)));
     }
 
     /**
