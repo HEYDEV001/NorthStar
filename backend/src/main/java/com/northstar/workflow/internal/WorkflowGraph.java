@@ -8,15 +8,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.stream.Stream;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
  * What the state machine reads of a published version's config (step 3.3, workflow-spec.md sections 3 and 15): its
- * stages in order, each stage's name, step types and exits with their conditions (step 3.4b), and its filter rules' IDs.
+ * stages in order, each stage's name, step types and exits with their conditions (step 3.4b), and its filter rules, in
+ * list order, with their conditions (step 4.6a).
  * A version is run only when its {@code schema_version} names a format the engine knows ({@link ConfigFormat}: v1, and
  * v2 since step 3.4c, read by its own rules); one with none (the 2.11 dev seed's version 1, from before step 3.1) or
  * another one is unsupported, and so is one whose shape cannot be read (versions from before step 3.1 were never
@@ -88,6 +87,18 @@ final class WorkflowGraph {
      * condition, and whether it is a {@code skip_if} (else an {@code enabled_if}).
      */
     record StepCondition(String step, Condition condition, boolean skip) {}
+
+    /**
+     * A filter rule whose {@code then} is Junk (workflow-spec.md section 7, step 4.6a): its ID, its condition, and its
+     * reason, the business's own text, which the leads API shows and nothing logs (toString leaves it out).
+     */
+    record FilterRule(String id, Condition condition, String reason) {
+
+        @Override
+        public String toString() {
+            return "FilterRule[id=" + id + "]";
+        }
+    }
 
     /**
      * A stage's follow-up timer (workflow-spec.md sections 8 and 15, step 3.6a): the hours of each attempt, counted from
@@ -166,12 +177,12 @@ final class WorkflowGraph {
     static final String REQUIRES_APPROVAL = "requires_approval";
 
     private final Map<String, Stage> stages;
-    private final Set<String> junkRules;
+    private final List<FilterRule> filterRules;
     private final List<StepCondition> stepConditions;
 
-    private WorkflowGraph(Map<String, Stage> stages, Set<String> junkRules, List<StepCondition> stepConditions) {
+    private WorkflowGraph(Map<String, Stage> stages, List<FilterRule> filterRules, List<StepCondition> stepConditions) {
         this.stages = stages;
-        this.junkRules = junkRules;
+        this.filterRules = filterRules;
         this.stepConditions = stepConditions;
     }
 
@@ -229,14 +240,20 @@ final class WorkflowGraph {
             List<Step> runnable = steps.stream().map(WorkflowGraph::step).toList();
             stages.put(key, new Stage(name, runnable, List.copyOf(exits), followUp.orElse(null)));
         }
-        Set<String> junkRules = new TreeSet<>();
+        List<FilterRule> filterRules = new ArrayList<>();
         JsonNode rules = config.get("filter_rules");
         if (rules != null) {
             if (!rules.isArray()) return unsupported(CONFIG_UNREADABLE);
             for (JsonNode rule : rules) {
                 String id = text(rule, "id");
                 if (id == null) return unsupported(CONFIG_UNREADABLE);
-                if (ConfigFormatV1.JUNK.equals(text(rule, "then"))) junkRules.add(id);
+                // Only Junk is a filter rule's then (section 15); a rule with another is never run.
+                if (!ConfigFormatV1.JUNK.equals(text(rule, "then"))) continue;
+                JsonNode ifNode = rule.get("if");
+                if (ifNode == null) return unsupported(CONFIG_UNREADABLE);
+                Optional<Condition> condition = Condition.read(ifNode, List.of(), format, null);
+                if (condition.isEmpty()) return unsupported(CONFIG_UNREADABLE);
+                filterRules.add(new FilterRule(id, condition.get(), text(rule, "reason")));
             }
         }
         // Ignored at run time since step 3.7a, like each stage's approval.
@@ -244,7 +261,7 @@ final class WorkflowGraph {
         if (approvalMode != null && !approvalMode.isBoolean()) return unsupported(CONFIG_UNREADABLE);
         List<StepCondition> stepConditions = stepConditions(config.get("step_conditions"), format);
         if (stepConditions == null) return unsupported(CONFIG_UNREADABLE);
-        return new Parsed(new WorkflowGraph(stages, Set.copyOf(junkRules), stepConditions), null);
+        return new Parsed(new WorkflowGraph(stages, List.copyOf(filterRules), stepConditions), null);
     }
 
     /** A stage's follow-up (step 3.6a); empty for a stage with none, or an undeclared one. */
@@ -435,7 +452,18 @@ final class WorkflowGraph {
 
     /** Whether the version has a filter rule with this ID whose {@code then} is Junk. */
     boolean isJunkRule(String ruleId) {
-        return ruleId != null && junkRules.contains(ruleId);
+        return filterRule(ruleId).isPresent();
+    }
+
+    /** The version's filter rules whose {@code then} is Junk, in list order (step 4.6a). */
+    List<FilterRule> filterRules() {
+        return filterRules;
+    }
+
+    /** The filter rule with this ID whose {@code then} is Junk, if the version has one (its reason, for the leads API). */
+    Optional<FilterRule> filterRule(String ruleId) {
+        if (ruleId == null) return Optional.empty();
+        return filterRules.stream().filter(rule -> rule.id().equals(ruleId)).findFirst();
     }
 
     /** Whether a stage closes a lead (reserved keys only, so the same in every config). */

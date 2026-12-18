@@ -27,7 +27,8 @@ final class LeadResponses {
      * lead's own version, null for a version the engine cannot run. openTimers are its scheduled timers, by fire time
      * (step 3.9a); openTasks its open tasks, by due time with none last (step 3.9b). returning is true for a returning
      * contact's lead, and earlierLeads are the contact's other leads the caller can see, newest first (step 3.10, W2):
-     * never the ID of a lead the caller cannot see.
+     * never the ID of a lead the caller cannot see. junkRule is the filter rule that sent the lead to Junk, with its
+     * reason from the lead's own version (step 4.6a, W9), null unless it is there for a filter rule.
      */
     record LeadResponse(
             UUID id,
@@ -47,7 +48,8 @@ final class LeadResponses {
             List<OpenTimerResponse> openTimers,
             List<NoteTaskResponses.TaskResponse> openTasks,
             boolean returning,
-            List<EarlierLeadResponse> earlierLeads) {
+            List<EarlierLeadResponse> earlierLeads,
+            JunkRuleResponse junkRule) {
 
         static LeadResponse of(
                 LeadView lead,
@@ -73,7 +75,20 @@ final class LeadResponses {
                     timers.stream().map(OpenTimerResponse::of).toList(),
                     tasks.stream().map(NoteTaskResponses.TaskResponse::of).toList(),
                     lead.returning(),
-                    earlier.stream().map(EarlierLeadResponse::of).toList());
+                    earlier.stream().map(EarlierLeadResponse::of).toList(),
+                    lead.junkRuleId() == null ? null : new JunkRuleResponse(lead.junkRuleId(), lead.junkReason()));
+        }
+    }
+
+    /**
+     * The filter rule that sent a lead to Junk (step 4.6a, W9): its ID and its reason, the business's own text from the
+     * lead's version (null for a version the engine cannot run). toString leaves the reason out.
+     */
+    record JunkRuleResponse(String id, String reason) {
+
+        @Override
+        public String toString() {
+            return "JunkRuleResponse[id=" + id + "]";
         }
     }
 

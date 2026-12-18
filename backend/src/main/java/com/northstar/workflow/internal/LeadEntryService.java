@@ -47,7 +47,7 @@ class LeadEntryService implements LeadEntry {
     private static final String LEAD = """
             select id, contact_id, conversation_id, workflow_version_id, stage, previous_stage, stage_entered_at,
                    closed_at, version, origin, assigned_membership_id, created_at,
-                   returning_from_lead_id is not null as returning
+                   returning_from_lead_id is not null as returning, junk_rule_id
             from northstar.leads where tenant_id = ? and id = ? and deleted_at is null""";
 
     // The contact's other leads (step 3.10): RLS applies to both sides, so a staff member reads only their own.
@@ -161,9 +161,18 @@ class LeadEntryService implements LeadEntry {
                         row.getString("origin"),
                         row.getObject("assigned_membership_id", UUID.class),
                         instant(row.getObject("created_at", OffsetDateTime.class)),
-                        row.getBoolean("returning")))
+                        row.getBoolean("returning"),
+                        row.getString("junk_rule_id")))
                 .optional()
-                .map(lead -> lead.view(graphs.stageNames(tenant, lead.workflowVersionId(), lead.id())));
+                .map(lead -> {
+                    // The stage names and a Junk rule's reason (step 4.6a) from the lead's own version.
+                    Optional<WorkflowGraph> graph = graphs.forLead(tenant, lead.workflowVersionId(), lead.id());
+                    return lead.view(
+                            graph.map(WorkflowGraph::names).orElse(Map.of()),
+                            graph.flatMap(found -> found.filterRule(lead.junkRuleId()))
+                                    .map(WorkflowGraph.FilterRule::reason)
+                                    .orElse(null));
+                });
     }
 
     @Override
@@ -216,9 +225,10 @@ class LeadEntryService implements LeadEntry {
             String origin,
             UUID assignedMembershipId,
             Instant createdAt,
-            boolean returning) {
+            boolean returning,
+            String junkRuleId) {
 
-        LeadView view(Map<String, String> names) {
+        LeadView view(Map<String, String> names, String junkReason) {
             return new LeadView(
                     id,
                     contactId,
@@ -234,7 +244,9 @@ class LeadEntryService implements LeadEntry {
                     origin,
                     assignedMembershipId,
                     createdAt,
-                    returning);
+                    returning,
+                    junkRuleId,
+                    junkReason);
         }
     }
 

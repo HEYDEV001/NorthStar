@@ -154,7 +154,7 @@ The AI talks, extracts and scores, but it only proposes actions; the workflow en
 **Lead scoring**
 
 1. **Filter rules (set by the business):** location zone, minimum budget, service type, spam keywords. A failed rule → Junk (kept, not deleted, so staff can review).
-2. **AI score (0–100)** on leads that pass, with stated reasons, e.g. "budget matches, date available, location outside core zone".
+2. **AI score (0–100)** on leads that pass, with stated reasons: fixed codes such as `clear_needs`, `ready_to_book` or `just_browsing`, never the model's own text (decided 18 Dec 2026, `workflow-spec.md` section 11).
 3. **Bands:** Hot, Warm, Cold, Junk; thresholds set per business.
 4. **Score history** stored whenever the score changes during the conversation.
 

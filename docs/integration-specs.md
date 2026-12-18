@@ -693,7 +693,9 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
 - **One operation.** `AiService.turn(TurnRequest)` makes one call to the model and returns its result. It has no side
   effect in Northstar: it sends nothing, writes nothing and changes no lead. It runs only in the worker, inside the
   action that makes the call (from step 4.4), as the system actor in the lead's tenant; never inline in a request or
-  webhook handler. A lead's score is a separate operation, added in step 4.6.
+  webhook handler. A lead's score is a separate operation, `AiService.score` (step 4.6b, decided 18 Dec 2026,
+  `workflow-spec.md` section 11, How step 4.6b scores a lead): one call with the `scoring` prompt and the lead's data,
+  answering a score from 0 to 100 and 1 to 5 fixed reason codes, or unusable or failed as a turn is.
 - **The request** carries what each call sends: the action's idempotency key, the lead and its stage, the prompt version
   and its instructions, the tools allowed in the stage and, since step 4.3b, the turn's data as one record: today's date,
   the business's name, tone, language and questions, its FAQ entries, the lead's current fields (each value as JSON, as

@@ -49,6 +49,15 @@ class StageChanges {
               select 1 from northstar.leads
               where tenant_id = ? and contact_id = ? and id <> ? and closed_at is null and deleted_at is null)""";
 
+    // A member's move out of Junk (a restore, or an admin's forced move, step 4.6a): the lead's stage_changed rows,
+    // which
+    // are insert-only, with a member as actor and from 'junk'.
+    private static final String MEMBER_MOVED_OUT_OF_JUNK = """
+            select exists (
+              select 1 from northstar.timeline_events
+              where tenant_id = ? and lead_id = ? and type = 'stage_changed' and actor_type = 'staff'
+                and data->>'from' = 'junk')""";
+
     // closed_at is kept between two closing stages, set on entering one, and cleared on leaving one
     // (leads_closed_in_closing_stage). previous_stage is set exactly in Needs Human
     // (leads_previous_stage_in_needs_human), and with it the stage entry left for it (step 3.5a).
@@ -178,6 +187,18 @@ class StageChanges {
                 .param(leadId)
                 .query(LEAD_ROW)
                 .optional();
+    }
+
+    /**
+     * Whether a member has ever moved this lead out of Junk (step 4.6a: a restore, or an admin's forced move), after
+     * which its filter rules never run again (workflow-spec.md section 5).
+     */
+    boolean memberMovedOutOfJunk(UUID tenant, UUID leadId) {
+        return Boolean.TRUE.equals(jdbc.sql(MEMBER_MOVED_OUT_OF_JUNK)
+                .param(tenant)
+                .param(leadId)
+                .query(Boolean.class)
+                .single());
     }
 
     /** Whether the contact has an open lead other than this one that the caller can see. */

@@ -238,6 +238,48 @@ class LeadSchemaTests {
     }
 
     @Test
+    void W9_theBandIsJunkExactlyWhileTheLeadIsInJunkWhoeverMovesIt() {
+        TestData.Member owner = data.member("admin");
+        UUID lead = data.lead(owner.tenantId(), data.workflowVersion(owner.tenantId()), null);
+        admin.sql("update northstar.leads set score = 80, band = 'hot', score_reasons = '[\"engaged\"]' where id = :id")
+                .param("id", lead)
+                .update();
+
+        // Entering Junk sets the band, keeping the score and reasons; leaving it clears the band (step 4.6a).
+        admin.sql("update northstar.leads set stage = 'junk', closed_at = now() where id = :id")
+                .param("id", lead)
+                .update();
+        assertThat(bandOf(lead)).isEqualTo("junk|80|[\"engaged\"]");
+        admin.sql("update northstar.leads set stage = 'qualifying', closed_at = null where id = :id")
+                .param("id", lead)
+                .update();
+        assertThat(bandOf(lead)).isEqualTo("|80|[\"engaged\"]");
+
+        // A lead inserted into Junk gets the band, whatever the insert gave.
+        UUID inserted = data.leadInStage(owner.tenantId(), data.workflowVersion(owner.tenantId()), null, "junk", null);
+        assertThat(bandOf(inserted)).startsWith("junk|");
+
+        // A band written on its own is checked: never junk outside Junk, never another band in it.
+        for (UUID[] write : new UUID[][] {{lead}, {inserted}}) {
+            String band = write[0].equals(lead) ? "junk" : "hot";
+            assertThatThrownBy(() -> postgres.rolledBack(jdbc -> {
+                        jdbc.sql("set local role migrator").update();
+                        jdbc.sql("update northstar.leads set band = '" + band + "' where id = '" + write[0] + "'")
+                                .update();
+                    }))
+                    .as(band)
+                    .rootCause()
+                    .hasMessageContaining("leads_band_junk_in_junk");
+        }
+    }
+
+    private String bandOf(UUID lead) {
+        return admin.sql("""
+                        select coalesce(band, '') || '|' || coalesce(score::text, '') || '|' || coalesce(score_reasons::text, '')
+                        from northstar.leads where id = :id""").param("id", lead).query(String.class).single();
+    }
+
+    @Test
     void W2_closedAtIsSetExactlyInTheFourClosingStagesForEveryRole() {
         TestData.Member owner = data.member("admin");
         UUID lead = data.lead(owner.tenantId(), data.workflowVersion(owner.tenantId()), null);

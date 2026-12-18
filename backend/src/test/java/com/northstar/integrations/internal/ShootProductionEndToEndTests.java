@@ -64,7 +64,8 @@ import tools.jackson.databind.node.ObjectNode;
  * sections 14 and 17), on its latest revision (1), as a business runs it: created through the API, a number connected
  * as the Phase 2 gate does, the workflow created from the template and published unchanged, the client writing through
  * signed webhooks, and every job the run queues for the business run as the worker would, with the app's own step
- * executors ({@code score} skipped as not built) and the fake Cloud API. A timer's job runs ahead of its time; one due
+ * executors ({@code score} finishing at once: revision 1 has no filter rule, and the AI's score is step 4.6b's) and
+ * the fake Cloud API. A timer's job runs ahead of its time; one due
  * in quiet hours moves to their end and fires when run again (P22).
  *
  * <p>The AI (step 4.4c) is the fake {@code AiService}, scripted per lead: each client message in Qualifying starts a
@@ -78,6 +79,10 @@ import tools.jackson.databind.node.ObjectNode;
 class ShootProductionEndToEndTests {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    /** A test minimum budget's reason, the business's own words. */
+    private static final String MINIMUM_BUDGET_REASON = "Test minimum budget";
+
     private static final String REQUEST_ID = "shoot-production-e2e";
     private static final String NUDGE = "Test nudge";
 
@@ -260,9 +265,10 @@ class ShootProductionEndToEndTests {
                         "hand_back|staff|needs_human>qualifying",
                         "exit|ai|qualifying>scored");
         assertThat(steps(lead))
-                .as("the app's own executors: qualify opens the conversation; score is not built yet (4.6); the hand"
-                        + " back runs none again")
-                .containsExactly("qualify|finished|", "score|skipped|not_built");
+                .as("the app's own executors: qualify opens the conversation; score has no filter rule to run and"
+                        + " finishes (its AI score is 4.6b's); the hand back runs none again")
+                .containsExactly("qualify|finished|", "score|finished|");
+        assertThat(read.get("junkRule").isNull()).isTrue();
         assertThat(turns(lead)).containsExactly("succeeded|answered", "succeeded|answered", "succeeded|answered");
         assertThat(aiMessages(lead)).as("the last turn sent nothing").hasSize(2);
         assertThat(ai.callsFor(lead)).hasSize(3);
@@ -389,6 +395,95 @@ class ShootProductionEndToEndTests {
                 .isZero();
         assertThat(count("select count(*) from northstar.actions where timer_id = :id", followUp))
                 .isZero();
+        assertThat(queuedLeft(shop)).isEmpty();
+    }
+
+    @Test
+    void W9_aLeadBelowTheMinimumBudgetGoesToJunkWithItsRuleAndARestoredOneIsNotFilteredAgain() {
+        Business shop = business();
+
+        // The admin adds a minimum budget as onboarding will (workflow-spec.md section 17): Junk and one filter rule.
+        JsonNode workflow = json(call(HttpMethod.GET, "/api/v1/workflows/" + shop.workflow(), shop.owner(), null), 200);
+        JsonNode saved = json(
+                call(
+                        HttpMethod.PUT,
+                        "/api/v1/workflows/" + shop.workflow() + "/draft",
+                        shop.owner(),
+                        withMinimumBudget(workflow.get("draft"))),
+                200);
+        assertThat(saved.get("warnings")).isEmpty();
+        json(
+                call(
+                        HttpMethod.POST,
+                        "/api/v1/workflows/" + shop.workflow() + "/publish",
+                        shop.owner(),
+                        "{\"draftHash\": \"" + saved.get("draftHash").stringValue() + "\"}"),
+                201);
+
+        String phone = phone();
+        inbound(shop, phone, "Hi");
+        drain(shop);
+        UUID lead = openLead(shop, phone);
+        UUID first = latestClientMessage(lead);
+        ai.script(
+                lead,
+                new AiService.Turn(
+                        null,
+                        List.of(
+                                field("service", JSON.getNodeFactory().stringNode("Product shoot"), first),
+                                field("date", JSON.getNodeFactory().stringNode("2099-03-14"), first),
+                                field("time", JSON.getNodeFactory().stringNode("10:30"), first),
+                                field("location", JSON.getNodeFactory().stringNode("Test studio"), first),
+                                field("budget", JSON.getNodeFactory().numberNode(500_000L), first)),
+                        List.of(),
+                        null));
+        runTurns(shop, lead);
+
+        // W9: Scored's score step finds the rule true and the lead goes to Junk, with the rule and its reason.
+        JsonNode junk = lead(shop, lead);
+        assertThat(junk.get("stage").stringValue()).isEqualTo("junk");
+        assertThat(junk.get("closedAt").isNull()).isFalse();
+        assertThat(junk.get("junkRule").get("id").stringValue()).isEqualTo("min_budget");
+        assertThat(junk.get("junkRule").get("reason").stringValue()).isEqualTo(MINIMUM_BUDGET_REASON);
+        assertThat(band(lead)).isEqualTo("junk");
+        assertThat(stageChanges(shop, lead))
+                .containsExactly(
+                        "created|contact|>new",
+                        "exit|contact|new>qualifying",
+                        "exit|ai|qualifying>scored",
+                        "filter_rule|system|scored>junk");
+        assertThat(steps(lead)).containsExactly("qualify|finished|", "score|finished|");
+        assertThat(timelineRuleId(shop, lead))
+                .as("the timeline names the rule, never its reason")
+                .isEqualTo("min_budget");
+
+        // Staff restore it; the client writes again, the AI's turn completes Qualifying again, and no filter rule
+        // runs on a lead a member has restored.
+        JsonNode before = lead(shop, lead);
+        assertThat(call(
+                        HttpMethod.POST,
+                        "/api/v1/leads/" + lead + "/stage",
+                        shop.owner(),
+                        "{\"to\": \"qualifying\", \"expectedVersion\": "
+                                + before.get("version").intValue() + ", \"reason\": \"restored\"}"))
+                .hasStatusOk();
+        drain(shop);
+        JsonNode restored = lead(shop, lead);
+        assertThat(restored.get("stage").stringValue()).isEqualTo("qualifying");
+        assertThat(restored.get("junkRule").isNull()).isTrue();
+        assertThat(band(lead)).as("leaving Junk clears the band").isEqualTo("none");
+
+        inbound(shop, phone, "Still keen");
+        drain(shop);
+        ai.script(lead, reply("Test reply"));
+        runTurns(shop, lead);
+        assertThat(stageOf(shop, lead)).isEqualTo("scored");
+        assertThat(stageChanges(shop, lead))
+                .endsWith(
+                        "filter_rule|system|scored>junk", "restore|staff|junk>qualifying", "exit|ai|qualifying>scored");
+        assertThat(steps(lead))
+                .containsExactly("qualify|finished|", "score|finished|", "qualify|finished|", "score|finished|");
+        assertThat(band(lead)).isEqualTo("none");
         assertThat(queuedLeft(shop)).isEmpty();
     }
 
@@ -536,6 +631,18 @@ class ShootProductionEndToEndTests {
                 ((ObjectNode) timers.get(t)).putObject("message").put("text", NUDGE);
             }
         }
+        return config.toString();
+    }
+
+    /** Revision 1 as the admin edits it with a test minimum budget: the Junk stage and one filter rule. */
+    private static String withMinimumBudget(JsonNode draft) {
+        ObjectNode config = (ObjectNode) draft.deepCopy();
+        ((ArrayNode) config.get("stages")).addObject().put("key", "junk");
+        ObjectNode rule = config.putArray("filter_rules").addObject();
+        rule.put("id", "min_budget");
+        rule.putObject("if").putArray("lt").add("budget").add(1_500_000L);
+        rule.put("then", "junk");
+        rule.put("reason", MINIMUM_BUDGET_REASON);
         return config.toString();
     }
 
@@ -847,6 +954,27 @@ class ShootProductionEndToEndTests {
         return admin.sql("""
                         select type || '|' || attempt || '|' || status || '|' || coalesce(reason, '')
                         from northstar.timers where id = :id""").param("id", timer).query(String.class).single();
+    }
+
+    /** The lead's band, or "none", read as the database owner (the leads API shows it from step 4.6b). */
+    private String band(UUID lead) {
+        return admin.sql("select coalesce(band, 'none') from northstar.leads where id = :id")
+                .param("id", lead)
+                .query(String.class)
+                .single();
+    }
+
+    /** The rule_id of the lead's filter_rule stage change, through the API. */
+    private String timelineRuleId(Business business, UUID lead) {
+        JsonNode page = json(
+                call(HttpMethod.GET, "/api/v1/leads/" + lead + "/timeline?limit=100", business.owner(), null), 200);
+        for (JsonNode item : page.get("items")) {
+            if ("filter_rule".equals(item.get("summary").stringValue())) {
+                assertThat(item.get("data").toString()).doesNotContain(MINIMUM_BUDGET_REASON);
+                return item.get("data").get("rule_id").stringValue();
+            }
+        }
+        throw new AssertionError("No filter_rule stage change");
     }
 
     /** The lead's step runs, oldest first: type|status|reason. */
