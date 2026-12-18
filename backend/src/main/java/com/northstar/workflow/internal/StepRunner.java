@@ -49,6 +49,11 @@ import org.springframework.stereotype.Component;
  * open, stops as {@value #TIMER_CANCELLED} if it is cancelled, and when it fires ({@link #fired}) its send is queued as
  * the step's own, under the step's key; a send that cannot be queued then is the timer's reason, and stops the step.
  *
+ * <p>A {@code score} step (step 4.6a) evaluates the version's filter rules before its executor starts: the first whose
+ * condition is true finishes the step, and {@link #drive} returns the rule, which the caller sends the lead to Junk for;
+ * one whose condition is unknown makes the step wait, checked again each time the steps run. Once a member has moved
+ * the lead out of Junk, its filter rules never run again (decided 18 Dec 2026).
+ *
  * <p>A member's Retry (step 3.8b) starts a stopped step again with a new action in its place, which the step then waits
  * for (a review request too, whatever became of its timer); a member's Skip ends it as skipped, and the run goes on
  * ({@link StepResolutionService}).
@@ -62,6 +67,9 @@ class StepRunner {
     static final String NOT_BUILT = "not_built";
     static final String ACTION_FAILED = "action_failed";
     static final String ACTION_CANCELLED = "action_cancelled";
+
+    /** A score step waiting for a filter rule whose condition is unknown (step 4.6a). */
+    static final String FILTER_RULE_UNKNOWN = "filter_rule_unknown";
 
     /** A step's send for a lead with no conversation yet (a lead entered by hand before the client writes). */
     static final String NO_CONVERSATION = "no_conversation";
@@ -111,16 +119,17 @@ class StepRunner {
 
     /**
      * Runs the lead's current stage entry's steps as far as they go. {@code at} is the received time of the event being
-     * processed, from which a step's timer counts (step 3.6c).
+     * processed, from which a step's timer counts (step 3.6c). Returns the filter rule a {@code score} step found true
+     * (step 4.6a), which the caller sends the lead to Junk for; empty otherwise.
      */
-    void drive(UUID leadId, EngineEventRows.LeadRef lead, WorkflowGraph graph, Instant at) {
+    Optional<String> drive(UUID leadId, EngineEventRows.LeadRef lead, WorkflowGraph graph, Instant at) {
         Objects.requireNonNull(leadId, "leadId");
         Objects.requireNonNull(at, "at");
         UUID entry = lead.stageEntryId();
         // A lead that entered its stage before step 3.5a has no entry, and no steps run for it.
-        if (entry == null) return;
+        if (entry == null) return Optional.empty();
         List<WorkflowGraph.Step> steps = graph.steps(lead.stage());
-        if (steps.isEmpty()) return;
+        if (steps.isEmpty()) return Optional.empty();
         Map<Integer, String> runs = rows.runs(entry);
         Conditions.Facts[] known = new Conditions.Facts[1];
         for (int index = 0; index < steps.size(); index++) {
@@ -138,7 +147,7 @@ class StepRunner {
                             entry,
                             index,
                             step.type());
-                    return;
+                    return Optional.empty();
                 }
                 if (truth == Conditions.Truth.FALSE) {
                     skip(leadId, lead, entry, index, step, CONDITION_FALSE);
@@ -149,40 +158,106 @@ class StepRunner {
                     skip(leadId, lead, entry, index, step, NOT_BUILT);
                     continue;
                 }
+                if (ConfigFormatV1.SCORE.equals(step.type())) {
+                    Filtered filtered = filterRules(leadId, graph, () -> {
+                        if (known[0] == null) known[0] = facts.of(readLead(leadId));
+                        return known[0];
+                    });
+                    if (filtered.unknown()) {
+                        log.info(
+                                "step.waiting lead_id={} stage_entry_id={} step_index={} step_type={} reason={}",
+                                leadId,
+                                entry,
+                                index,
+                                step.type(),
+                                FILTER_RULE_UNKNOWN);
+                        return Optional.empty();
+                    }
+                    if (filtered.rule() != null) {
+                        // The step has done its work: the lead goes to Junk, which the caller moves it to.
+                        if (!rows.insertRun(
+                                leadId, entry, lead.stage(), index, step.type(), StepRunRows.STARTED, null)) {
+                            throw new IllegalStateException("A step ran twice in one entry");
+                        }
+                        rows.timeline(
+                                leadId,
+                                lead.contactId(),
+                                StepRunRows.STARTED,
+                                lead.stage(),
+                                entry,
+                                index,
+                                step.type(),
+                                null);
+                        end(leadId, lead, entry, index, step, StepRunRows.FINISHED, null);
+                        log.info(
+                                "step.filter_rule lead_id={} stage_entry_id={} step_index={} rule_id={}",
+                                leadId,
+                                entry,
+                                index,
+                                filtered.rule());
+                        return Optional.of(filtered.rule());
+                    }
+                }
                 String refused = start(leadId, lead, graph, entry, index, step, executor.get(), at);
                 if (refused != null) {
                     end(leadId, lead, entry, index, step, StepRunRows.STOPPED, refused);
-                    return;
+                    return Optional.empty();
                 }
                 status = StepRunRows.STARTED;
             }
             if (StepRunRows.FINISHED.equals(status) || StepRunRows.SKIPPED.equals(status)) continue;
-            if (StepRunRows.STOPPED.equals(status)) return;
+            if (StepRunRows.STOPPED.equals(status)) return Optional.empty();
             // Started: finished, stopped, or still waiting for its timer (step 3.6c) or its actions.
             TimerState timer = timerState(entry, index, step);
-            if (timer.open()) return;
+            if (timer.open()) return Optional.empty();
             List<StepRunRows.StepAction> created = rows.stepActions(entry, index);
             // A timer that ended without its send stops the step, unless a member's Retry has queued the send since
             // (step 3.8b): then the send decides.
             if (timer.stops() != null && created.isEmpty()) {
                 end(leadId, lead, entry, index, step, StepRunRows.STOPPED, timer.stops());
-                return;
+                return Optional.empty();
             }
             Replacements replaced = replaceRefusedTexts(leadId, lead, graph, entry, index, step, created);
             if (replaced.refused() != null) {
                 end(leadId, lead, entry, index, step, StepRunRows.STOPPED, replaced.refused());
-                return;
+                return Optional.empty();
             }
             if (replaced.queued()) created = rows.stepActions(entry, index);
             String ended = progress(created);
-            if (ended == null) return;
+            if (ended == null) return Optional.empty();
             if (StepRunRows.FINISHED.equals(ended)) {
                 end(leadId, lead, entry, index, step, StepRunRows.FINISHED, null);
                 continue;
             }
             end(leadId, lead, entry, index, step, StepRunRows.STOPPED, ended);
-            return;
+            return Optional.empty();
         }
+        return Optional.empty();
+    }
+
+    /** What a score step's filter rules say (step 4.6a): a rule found true, unknown, or neither (the lead passes). */
+    private record Filtered(String rule, boolean unknown) {
+        static final Filtered PASS = new Filtered(null, false);
+        static final Filtered UNKNOWN = new Filtered(null, true);
+    }
+
+    /**
+     * The version's filter rules on the lead (workflow-spec.md sections 5 and 7), in list order: the first true one, or
+     * unknown at the first whose condition is unknown, so a later rule never wins past a value the engine cannot know.
+     * None run on a lead a member has moved out of Junk. Facts are read only if a rule is evaluated.
+     */
+    private Filtered filterRules(UUID leadId, WorkflowGraph graph, Supplier<Conditions.Facts> facts) {
+        if (graph.filterRules().isEmpty()) return Filtered.PASS;
+        if (changes.memberMovedOutOfJunk(TenantScope.require().tenantId(), leadId)) {
+            log.info("step.filter_rules_skipped lead_id={} reason=restored", leadId);
+            return Filtered.PASS;
+        }
+        for (WorkflowGraph.FilterRule rule : graph.filterRules()) {
+            Conditions.Truth truth = Conditions.evaluate(rule.condition(), facts.get());
+            if (truth == Conditions.Truth.TRUE) return new Filtered(rule.id(), false);
+            if (truth == Conditions.Truth.UNKNOWN) return Filtered.UNKNOWN;
+        }
+        return Filtered.PASS;
     }
 
     /**

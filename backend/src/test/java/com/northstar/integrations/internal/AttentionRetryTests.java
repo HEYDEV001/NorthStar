@@ -55,7 +55,7 @@ class AttentionRetryTests {
     private static final String DRAFT = "Test draft text";
     private static final String EDITED = "Test edited text";
 
-    // Work's steps: close, whose message has a text and the business's template, then score, not built until 4.6.
+    // Work's steps: close, whose message has a text and the business's template, then call, not built until Phase 6.
     private static final String CLOSE_CONFIG = """
             {"schema_version": 2, "template": "shoot_production",
              "stages": [
@@ -63,7 +63,7 @@ class AttentionRetryTests {
                {"key": "work", "name": "Work",
                 "steps": [{"type": "close", "params": {"message": {"text": "%s",
                             "template": {"name": "%s", "language": "en", "values": ["Test value"]}}}},
-                          {"type": "score"}]},
+                          {"type": "call"}]},
                {"key": "needs_human"}
              ]}""";
 
@@ -175,7 +175,7 @@ class AttentionRetryTests {
         process(shop, eventByKey("action.succeeded:" + retried));
         assertThat(runs(shop))
                 .as("the failed send no longer counts: the step finished, and the run went on")
-                .containsExactly("0|close|finished|", "1|score|skipped|not_built");
+                .containsExactly("0|close|finished|", "1|call|skipped|not_built");
     }
 
     @Test
@@ -372,7 +372,7 @@ class AttentionRetryTests {
         assertThat(outcome(resolutionId)).isEqualTo("member_step");
         assertThat(runs(shop))
                 .as("the next step ran")
-                .containsExactly("0|close|skipped|staff_skipped", "1|score|skipped|not_built");
+                .containsExactly("0|close|skipped|staff_skipped", "1|call|skipped|not_built");
     }
 
     @Test
@@ -419,7 +419,7 @@ class AttentionRetryTests {
 
         paused(shop, false);
         process(shop, event(shop, "message.received"));
-        assertThat(runs(shop)).containsExactly("0|close|skipped|staff_skipped", "1|score|skipped|not_built");
+        assertThat(runs(shop)).containsExactly("0|close|skipped|staff_skipped", "1|call|skipped|not_built");
     }
 
     // Helpers

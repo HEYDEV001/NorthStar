@@ -16,6 +16,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -36,11 +38,14 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Then, for the lead as it now is: the side stages' effects of a move ({@link StageEffects}); while automation runs,
  * an exit waiting for an action already succeeded in the current stage entry (so a result that could not move the lead
  * when it came, while it was paused or away in Needs Human, still does); and the stage entry's steps
- * ({@link StepRunner}), with a fired step's timer's send queued first (step 3.6c). Last, for a client's text or button
+ * ({@link StepRunner}), with a fired step's timer's send queued first (step 3.6c), and a move to Junk for a filter rule
+ * a {@code score} step found true (step 4.6a). Last, for a client's text or button
  * reply in a stage with a {@code qualify} step of its own, the AI's turn for it ({@link ConversationTurns}, step 4.4c).
  */
 @Component
 class EventDispatcher {
+
+    private static final Logger log = LoggerFactory.getLogger(EventDispatcher.class);
 
     static final String TAKE_OVER = EngineEvents.StaffActionKind.TAKE_OVER.code();
     static final String HAND_BACK = EngineEvents.StaffActionKind.HAND_BACK.code();
@@ -255,9 +260,33 @@ class EventDispatcher {
                 timers.fired(leadId, timerId, now, graph.get(), event.id());
             }
         }
-        runner.drive(leadId, now, graph.get(), event.receivedAt());
+        Optional<String> junkRule = runner.drive(leadId, now, graph.get(), event.receivedAt());
+        if (junkRule.isPresent()) now = toJunk(leadId, event, now, junkRule.get(), graph.get());
         startTimers(leadId, event, before, now, graph.get());
         startTurn(leadId, event, payload, now, graph.get());
+    }
+
+    /**
+     * A score step's filter rule found true (step 4.6a, workflow-spec.md section 5): the engine's move to Junk for it, as
+     * the system, with the event being processed as the trigger, then Junk's effects and anything left of the entry
+     * (section 3), and Junk's own steps, if the version gives it any. The lead as it now is.
+     */
+    private EngineEventRows.LeadRef toJunk(
+            UUID leadId, EngineEventRows.Head event, EngineEventRows.LeadRef now, String rule, WorkflowGraph graph) {
+        Trigger system = new Trigger(event.type(), event.id(), Actor.SYSTEM, null, Map.of());
+        EngineMoves.Result result = moves.toJunkByFilterRule(leadId, rule, system);
+        if (result != EngineMoves.Result.MOVED) {
+            // A published version cannot get here (a filter rule needs a declared Junk and a score stage).
+            log.warn("step.filter_rule_not_applied lead_id={} rule_id={} result={}", leadId, rule, result);
+            return now;
+        }
+        EngineEventRows.LeadRef next = rows.lead(leadId).orElse(null);
+        if (next == null) return now;
+        effects.afterMove(leadId, now.stage(), next.stage(), next);
+        leftEntry(leadId, next);
+        // Junk's own steps: a filter rule there finds the lead already in Junk and moves nothing.
+        runner.drive(leadId, next, graph, event.receivedAt());
+        return next;
     }
 
     /**

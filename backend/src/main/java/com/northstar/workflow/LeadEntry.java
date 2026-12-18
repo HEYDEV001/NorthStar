@@ -49,7 +49,9 @@ public interface LeadEntry {
      * (set only in Needs Human) and closedAt (set only in a closing stage) may be null. The stage names come from the
      * lead's own version, a reserved stage's default when it has none; they are null for a version the engine cannot
      * run. returning is true for a returning contact's lead (step 3.10, W2); the earlier lead it returns from is never
-     * named here.
+     * named here. junkRuleId is the filter rule that sent the lead to Junk (step 4.6a, W9), set only while it is there,
+     * and junkReason that rule's reason from the lead's own version (the business's text; null for a version the engine
+     * cannot run). toString leaves the reason out.
      */
     record LeadView(
             UUID id,
@@ -66,11 +68,19 @@ public interface LeadEntry {
             String origin,
             UUID assignedMembershipId,
             Instant createdAt,
-            boolean returning) {
+            boolean returning,
+            String junkRuleId,
+            String junkReason) {
 
         public LeadView {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(contactId, "contactId");
+        }
+
+        @Override
+        public String toString() {
+            return "LeadView[id=" + id + ", stage=" + stage + ", version=" + version + ", junkRuleId=" + junkRuleId
+                    + "]";
         }
     }
 

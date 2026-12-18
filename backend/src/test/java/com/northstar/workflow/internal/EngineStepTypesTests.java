@@ -89,7 +89,7 @@ class EngineStepTypesTests {
     }
 
     @Test
-    void everyStepTypeHasOneExecutorHereAFakeWrappingTheRealOneForCloseTheReviewRequestTheJobAndQualify() {
+    void everyStepTypeHasOneExecutorHereAFakeWrappingTheRealOneForCloseTheReviewRequestTheJobQualifyAndScore() {
         for (String type : ConfigFormatV1.STEPS.keySet()) {
             StepExecutor executor = executors.get(type).orElseThrow();
             assertThat(executor).as(type).isInstanceOf(FakeStepExecutors.Fake.class);
@@ -102,6 +102,8 @@ class EngineStepTypesTests {
                 assertThat(real).as("since step 3.9c").isInstanceOf(JobStep.class);
             } else if ("qualify".equals(type)) {
                 assertThat(real).as("since step 4.4c").isInstanceOf(QualifyStep.class);
+            } else if ("score".equals(type)) {
+                assertThat(real).as("since step 4.6a").isInstanceOf(ScoreStep.class);
             } else {
                 assertThat(real).as("%s is not built yet", type).isNull();
             }

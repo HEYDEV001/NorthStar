@@ -311,6 +311,34 @@ class LeadApiTests {
     }
 
     @Test
+    void W9_aJunkLeadShowsItsFilterRuleWithTheReasonFromItsOwnVersionToWhoeverSeesIt() {
+        Team team = team(WITH_FILTER_RULE);
+        UUID filtered = data.leadInStage(team.tenant(), team.version(), team.staff(), "junk", null);
+        admin.sql("update northstar.leads set junk_rule_id = 'min_budget' where id = :id")
+                .param("id", filtered)
+                .update();
+        UUID forced = data.leadInStage(team.tenant(), team.version(), team.staff(), "junk", null);
+        UUID open = data.leadInStage(team.tenant(), team.version(), team.staff(), "qualifying", null);
+
+        for (UUID user : List.of(team.adminUser(), team.staffUser())) {
+            JsonNode rule = json(get(user, "/api/v1/leads/" + filtered), 200).get("junkRule");
+            assertThat(rule.get("id").stringValue()).isEqualTo("min_budget");
+            assertThat(rule.get("reason").stringValue()).isEqualTo("Test minimum budget");
+        }
+        assertThat(json(get(team.adminUser(), "/api/v1/leads/" + forced), 200)
+                        .get("junkRule")
+                        .isNull())
+                .as("an admin's move to Junk names no rule")
+                .isTrue();
+        JsonNode read = json(get(team.staffUser(), "/api/v1/leads/" + open), 200);
+        assertThat(read.has("junkRule")).as("always present").isTrue();
+        assertThat(read.get("junkRule").isNull()).isTrue();
+        assertThat(get(team.colleagueUser(), "/api/v1/leads/" + filtered))
+                .as("P11: another member's lead")
+                .hasStatus(404);
+    }
+
+    @Test
     void everyRefusalAnswersWithItsCodeAndKeepsNoKey() {
         Team team = team(fullConfig());
         Team old = team(SCHEMA_VERSION_3);
@@ -822,6 +850,18 @@ class LeadApiTests {
                    {"key": "cancelled"}, {"key": "junk"}, {"key": "lost"}, {"key": "needs_human"}
                  ]}""";
     }
+
+    // A score stage and one filter rule (step 4.6a).
+    private static final String WITH_FILTER_RULE = """
+            {"schema_version": 1, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "qualifying", "on": "message.received"}]},
+               {"key": "qualifying", "name": "Qualifying", "exits": [{"to": "scored", "on": "message.received"}]},
+               {"key": "scored", "name": "Scored", "step": "score"},
+               {"key": "junk"}, {"key": "needs_human"}
+             ],
+             "filter_rules": [{"id": "min_budget", "if": {"lt": ["budget", 1500000]}, "then": "junk",
+                               "reason": "Test minimum budget"}]}""";
 
     // Completed under the business's own name (step 3.10's earlier leads show each lead's stage name).
     private static final String WITH_COMPLETED = """
