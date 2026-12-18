@@ -55,6 +55,8 @@ public final class ApprovalRules {
 
     /** Section 5's action names, each with its row. */
     private static final Map<String, Rule> STEP_ACTIONS = Map.ofEntries(
+            // Step 4.6b: the AI's score, which messages no one.
+            Map.entry("score_lead", Rule.NEVER),
             Map.entry("send_lead_event", Rule.NEVER),
             Map.entry("book_call", Rule.STAFF_IN_APPROVAL_MODE),
             Map.entry("book_visit", Rule.STAFF_IN_APPROVAL_MODE),

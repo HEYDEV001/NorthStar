@@ -264,6 +264,20 @@ final class TenantFixtures {
                     insert into northstar.lead_fields (tenant_id, lead_id, field, value, set_by, outcome)
                     values (:t, :lead, 'service', '"Fixture service"', 'staff', 'accepted') returning id""", Map.of("t", side.tenantId(), "lead", lead));
             }),
+            // Step 4.6b: a score of the staff member's lead, which is how staff see one, written by the system actor.
+            Map.entry("northstar.lead_score_history", (side, seed) -> {
+                UUID lead = seed.data()
+                        .lead(side.tenantId(), seed.data().workflowVersion(side.tenantId()), side.staffMembership());
+                UUID action = seed.returningId(
+                        """
+                    insert into northstar.actions (tenant_id, lead_id, type, status, idempotency_key, mode, next_attempt_at)
+                    values (:t, :lead, 'test.fake', 'pending', :key, 'automatic', now() + interval '1 day') returning id""", Map.of("t", side.tenantId(), "lead", lead, "key", "fixture:" + UUID.randomUUID()));
+                return seed.returningId("""
+                    insert into northstar.lead_score_history
+                      (tenant_id, lead_id, score, band, reasons, model, prompt_version, stage_entry_id, action_id)
+                    values (:t, :lead, 80, 'hot', '["clear_needs"]', 'fixture-model', 'scoring/1', gen_random_uuid(),
+                            :action) returning id""", Map.of("t", side.tenantId(), "lead", lead, "action", action));
+            }),
             // Step 4.3a: an entry of the business's FAQ (staff see none).
             Map.entry(
                     "northstar.faq_entries",

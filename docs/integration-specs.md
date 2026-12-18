@@ -731,18 +731,28 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
 - **Choosing the provider** (step 4.4b, decided 17 Dec 2026, the 4.4 plan). `NORTHSTAR_AI_PROVIDER` names the adapter
   behind `AiService`, as `NORTHSTAR_EMAIL_PROVIDER` does for email. `none`, the default (unset or blank), is the only
   value until step 4.1b adds a provider: it calls nothing, and answers every turn as a permanent failure,
-  `ai_not_configured`, so the lead goes to Needs Human rather than wait for an answer that cannot come. Any other value
+  `ai_not_configured`, so the lead goes to Needs Human rather than wait for an answer that cannot come; since step 4.6b
+  it answers every score the same way, so the `score` step stops for Retry or Skip. Any other value
   stops the app at startup, in every process, naming the setting and not the value. It is not a secret.
 - **The caller** (step 4.4c, `workflow-spec.md` section 11, How step 4.4c runs the conversation) is the `ai.turn` action,
   one per client message: it puts the request together and commits, calls `turn` outside any transaction, and uses the
   answer under the engine's locks. A retryable failure is tried again (3 attempts in all, 10 s then 60 s, or the
   provider's Retry-After); an unusable answer only once; a permanent one, `ai_not_configured` included, not at all. A
   turn that fails for good hands the lead to Needs Human with its last error code as the reason.
+- **The score** (step 4.6b, `workflow-spec.md` section 11, How step 4.6b scores a lead). `AiService.score(ScoreRequest)`
+  sends the `scoring` prompt's instructions as the system message and the score's data, written by `ScoreDocument` as
+  one JSON object (`today`, `business` with its `name` only, `known_fields` and `conversation`, each as a turn's), as the
+  one user message; no tools. Its caller is the `score_lead` action (`ai.score`), in three parts as a turn's. The
+  answer is `Scored` (the score, 0 to 100, and 1 to 5 distinct reason codes from the fixed list, most important first;
+  the model and the tokens), unusable or failed, as a turn's. An adapter treats any other score or reason as output that
+  fails the schema. A score that fails for good stops the step; nothing hands the lead to Needs Human.
 - **The fake** (`FakeAiService`, test sources, the primary `AiService` bean in every test context) is deterministic:
   tests script each lead's turns, or an unusable output, in order; failures are scripted per idempotency key with the
   fake-provider kit (5xx, 429 with Retry-After, a client timeout, a hang, a delay, a lost response, a rejected key). An
   unscripted call gets a neutral turn (no reply, nothing extracted, no tool calls, no escalation) and is recorded as
-  unscripted, so a test can assert whether, and how, the AI was called. It refuses a call outside a tenant scope
+  unscripted, so a test can assert whether, and how, the AI was called. Since step 4.6b tests script each lead's scores
+  the same way, apart from its turns; an unscripted score is 60 with the reason `engaged` (Warm by the template's
+  thresholds), recorded as unscripted too. It refuses a call outside a tenant scope
   (`MissingTenantContextException`) or not as the system actor.
 
 **PDF service (Gotenberg)**

@@ -17,4 +17,10 @@ final class NoAiService implements AiService {
     public Result turn(TurnRequest request) {
         return new Failed((ActionOutcome.Failed) ActionOutcome.permanent(NOT_CONFIGURED));
     }
+
+    /** Every score fails the same way, so the score step stops for Retry or Skip (step 4.6b). */
+    @Override
+    public ScoreResult score(ScoreRequest request) {
+        return new Failed((ActionOutcome.Failed) ActionOutcome.permanent(NOT_CONFIGURED));
+    }
 }

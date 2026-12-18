@@ -51,7 +51,9 @@ public interface LeadEntry {
      * run. returning is true for a returning contact's lead (step 3.10, W2); the earlier lead it returns from is never
      * named here. junkRuleId is the filter rule that sent the lead to Junk (step 4.6a, W9), set only while it is there,
      * and junkReason that rule's reason from the lead's own version (the business's text; null for a version the engine
-     * cannot run). toString leaves the reason out.
+     * cannot run). score, band and scoreReasons are the AI's latest score of the lead, its band ({@code junk} while in
+     * Junk) and its reasons' codes, most important first (step 4.6b); null until scored, the {@code junk} band aside,
+     * and never sent to the client. toString leaves the reason and the score out.
      */
     record LeadView(
             UUID id,
@@ -70,11 +72,15 @@ public interface LeadEntry {
             Instant createdAt,
             boolean returning,
             String junkRuleId,
-            String junkReason) {
+            String junkReason,
+            Integer score,
+            String band,
+            List<String> scoreReasons) {
 
         public LeadView {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(contactId, "contactId");
+            if (scoreReasons != null) scoreReasons = List.copyOf(scoreReasons);
         }
 
         @Override

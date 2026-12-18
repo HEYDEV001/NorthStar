@@ -33,6 +33,7 @@ class ApprovalRulesTests {
 
         assertThat(table)
                 .containsExactlyInAnyOrderEntriesOf(Map.ofEntries(
+                        Map.entry("score_lead", "NONE/NONE"),
                         Map.entry("send_lead_event", "NONE/NONE"),
                         Map.entry("book_call", "STAFF/NONE"),
                         Map.entry("book_visit", "STAFF/NONE"),

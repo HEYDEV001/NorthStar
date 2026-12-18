@@ -124,6 +124,8 @@ record RlsReleaseGate(
                     // Step 4.4a: a lead's field values follow their lead; only the system actor writes the AI's, and
                     // only a member a member's.
                     Map.entry("northstar.lead_fields", leadFieldPolicies()),
+                    // Step 4.6b: a lead's scores follow their lead; only the system actor writes one.
+                    Map.entry("northstar.lead_score_history", leadScoreHistoryPolicies()),
                     // Step 4.2: the record of an AI turn's parts is admins' and the system actor's only.
                     Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only"))),
                     // Step 4.3a: the business's FAQ is admins' and the system actor's only.
@@ -455,6 +457,20 @@ record RlsReleaseGate(
         return Set.of(
                 restrictivePolicy("lead_fields_staff_assigned", "ALL", assigned, assigned),
                 restrictivePolicy("lead_fields_set_by_own", "INSERT", null, setByOwn));
+    }
+
+    /**
+     * The restrictive policies on lead_score_history (step 4.6b): staff see only the scores of leads assigned to them;
+     * only the system actor writes one.
+     */
+    private static Set<String> leadScoreHistoryPolicies() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar.leads l"
+                + " WHERE ((l.tenant_id = lead_score_history.tenant_id) AND (l.id = lead_score_history.lead_id) AND"
+                + " (l.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
+        String systemOnly = "(current_setting('app.role'::text, true) = 'system'::text)";
+        return Set.of(
+                restrictivePolicy("lead_score_history_staff_assigned", "ALL", assigned, assigned),
+                restrictivePolicy("lead_score_history_system_only", "INSERT", null, systemOnly));
     }
 
     /**

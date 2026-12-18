@@ -8,6 +8,11 @@ import com.northstar.ai.AiService.Business;
 import com.northstar.ai.AiService.EscalationReason;
 import com.northstar.ai.AiService.Failed;
 import com.northstar.ai.AiService.Result;
+import com.northstar.ai.AiService.Score;
+import com.northstar.ai.AiService.ScoreData;
+import com.northstar.ai.AiService.ScoreRequest;
+import com.northstar.ai.AiService.ScoreResult;
+import com.northstar.ai.AiService.Scored;
 import com.northstar.ai.AiService.Turn;
 import com.northstar.ai.AiService.TurnData;
 import com.northstar.ai.AiService.TurnRequest;
@@ -19,6 +24,7 @@ import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionOutcome;
+import com.northstar.workflow.LeadScores;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -197,6 +203,47 @@ class FakeAiServiceTests {
 
         assertThat(ai.calls()).isEmpty();
         assertThat(ai.provider().calls("k")).as("nothing reached the provider").isZero();
+    }
+
+    @Test
+    void scriptedScoresAnswerInOrderPerLeadApartFromTurnsThenTheNeutralScore() {
+        UUID lead = UUID.randomUUID();
+        Score hot = new Score(90, List.of(LeadScores.Reason.READY_TO_BOOK));
+        ai.scriptScore(lead, hot);
+        ai.scriptScoreUnusable(lead, "score_invalid");
+        ai.script(lead, reply("Test turn"));
+
+        assertThat(scoreOf(lead, "s1")).isEqualTo(new Scored(hot, FakeAiService.MODEL, FakeAiService.USAGE));
+        assertThat(scoreOf(lead, "s2"))
+                .isEqualTo(new Unusable("score_invalid", FakeAiService.MODEL, FakeAiService.USAGE));
+        assertThat(scoreOf(lead, "s3"))
+                .isEqualTo(new Scored(FakeAiService.NEUTRAL_SCORE, FakeAiService.MODEL, FakeAiService.USAGE));
+        assertThat(ai.scoreCallsFor(lead))
+                .extracting(FakeAiService.ScoreCall::source)
+                .containsExactly(Source.SCRIPTED, Source.SCRIPTED, Source.UNSCRIPTED);
+        assertThat(ai.remaining(lead)).as("a score never takes a turn's answer").isOne();
+        assertThat(ai.calls()).isEmpty();
+        assertThat(FakeAiService.NEUTRAL_SCORE.score()).isEqualTo(60);
+
+        ai.provider().script("s4", new FakeCall.Fail((ActionOutcome.Failed) ActionOutcome.retryable("http_503")));
+        assertThat(scoreOf(lead, "s4")).isInstanceOf(Failed.class);
+        assertThatThrownBy(() -> ai.score(scoreRequest(lead, "k"))).isInstanceOf(MissingTenantContextException.class);
+        TenantContext staff = new TenantContext(tenant, UUID.randomUUID(), Role.STAFF);
+        assertThatThrownBy(() -> TenantScope.call(staff, () -> ai.score(scoreRequest(lead, "k"))))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    private ScoreResult scoreOf(UUID lead, String key) {
+        return SystemScope.call(tenant, () -> ai.score(scoreRequest(lead, key)));
+    }
+
+    private static ScoreRequest scoreRequest(UUID lead, String key) {
+        return new ScoreRequest(
+                key,
+                lead,
+                "scoring/1",
+                "Score the enquiry.",
+                new ScoreData(LocalDate.of(2027, 1, 10), "Fixture studio", Map.of(), List.of()));
     }
 
     private Result turnOf(UUID lead, String key) {

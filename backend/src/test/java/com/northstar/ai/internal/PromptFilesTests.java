@@ -25,8 +25,11 @@ class PromptFilesTests {
      * SHA-256 of every revision's bytes. Never change a line: recorded turns name the version, so a change of wording is
      * a new revision with a line of its own, reviewed as prompt text.
      */
-    private static final Map<String, String> PINNED =
-            Map.of("qualifying/1", "53443c0d146c030e3ec52324eed145b5d351fd0a7ab262d0a0b4a686e381b240");
+    private static final Map<String, String> PINNED = Map.of(
+            "qualifying/1",
+            "53443c0d146c030e3ec52324eed145b5d351fd0a7ab262d0a0b4a686e381b240",
+            "scoring/1",
+            "d2f4a696d69882538a1288a3f1014a9cecd7c104d7d41fac24d0fe023d028277");
 
     private static final Path RESOURCES = Path.of("src/main/resources/ai-prompts");
 
@@ -63,6 +66,40 @@ class PromptFilesTests {
                 .as("the rule approved with it (the 4.3 plan, Q1)")
                 .contains("- Never ask for or accept card numbers, UPI PINs, OTPs, passwords or bank details. If the"
                         + " client sends any, do not repeat them.\n");
+    }
+
+    /**
+     * Step 4.6b: the scoring prompt is the text approved on 18 Dec 2026, copied unchanged from the roadmap (where it is
+     * quoted with {@code > } at each line's start), and is given out as written.
+     */
+    @Test
+    void theScoringPromptIsTheApprovedTextGivenOutAsWritten() throws IOException {
+        String written = Files.readString(RESOURCES.resolve("scoring/1.md"), StandardCharsets.UTF_8);
+        List<String> roadmap = Files.readAllLines(Path.of("../docs/backend-roadmap.md"), StandardCharsets.UTF_8);
+        int start = 0;
+        while (!roadmap.get(start).contains("The approved text of `scoring/1`")) start++;
+        StringBuilder approved = new StringBuilder();
+        for (int i = start + 1; i < roadmap.size(); i++) {
+            String line = roadmap.get(i).strip();
+            if (line.isEmpty() && approved.isEmpty()) continue;
+            if (!line.startsWith(">")) break;
+            approved.append(line.equals(">") ? "" : line.substring(2)).append('\n');
+        }
+        assertThat(written).isEqualTo(approved.toString());
+
+        PromptFiles.Instructions instructions = new PromptFiles().scoring();
+        assertThat(instructions.version()).isEqualTo("scoring/1");
+        assertThat(instructions.text()).isEqualTo(written);
+        assertThat(instructions.toString()).doesNotContain("score one enquiry");
+        assertThat(written)
+                .as("no placeholder of any kind")
+                .doesNotContain("{", "}", "$", "%", "<<", "[[")
+                .as("every reason code the answer may give, and no other")
+                .contains("`clear_needs`, `vague_needs`, `ready_to_book`, `just_browsing`, `engaged`, `disengaged`,"
+                        + " `comparing_providers`, `suspicious_content`, `not_a_real_enquiry`.");
+        assertThat(new PromptFiles().forStage("scored"))
+                .as("scoring is no stage's turn")
+                .isEmpty();
     }
 
     @Test

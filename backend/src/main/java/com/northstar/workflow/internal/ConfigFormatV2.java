@@ -34,7 +34,7 @@ final class ConfigFormatV2 {
      */
     static final Map<String, Set<String>> STEP_ACTIONS = Map.ofEntries(
             Map.entry("qualify", Set.of()),
-            Map.entry("score", Set.of("send_lead_event")),
+            Map.entry("score", Set.of("score_lead", "send_lead_event")),
             Map.entry("call", Set.of("book_call")),
             Map.entry("site_visit", Set.of("book_visit")),
             Map.entry("quote", Set.of("send_quote")),

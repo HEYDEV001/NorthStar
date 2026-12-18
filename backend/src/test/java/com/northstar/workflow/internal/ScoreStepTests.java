@@ -27,7 +27,9 @@ import org.springframework.web.context.request.RequestContextHolder;
  * lead to Junk with its rule (the system as actor, the step finished first, the band {@code junk}); a lead that passes
  * every rule, or whose field is missing, stays and its step finishes; an unknown rule makes the step wait; a step its
  * step conditions skip runs no rule; and once a member has moved a lead out of Junk no rule runs on it again, while the
- * engine's own move out of Junk does not count. Processing an event twice changes nothing (P1).
+ * engine's own move out of Junk does not count. Processing an event twice changes nothing (P1). Since step 4.6b a lead
+ * that passes starts the step's score: one {@code score_lead} action ({@code ai.score}, no recipient, no review) with
+ * the step's band thresholds, or hot 75 and warm 50, which the step waits for; a junked lead gets none.
  */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
@@ -84,6 +86,7 @@ class ScoreStepTests {
                 .as("the engine's move, as the system, after the step finished")
                 .containsExactly("exit|contact|new>scored|", "filter_rule|system|scored>junk|too_small");
         assertThat(runs(lead)).containsExactly("score|finished|");
+        assertThat(scoreActions(lead)).as("a junked lead is not scored").isEmpty();
         assertThat(admin.sql("""
                         select count(*) from northstar.timeline_events
                         where lead_id = :id and data::text like '%Test small budget%'""").param("id", lead).query(Long.class).single())
@@ -102,7 +105,7 @@ class ScoreStepTests {
     }
 
     @Test
-    void W9_aLeadThatPassesEveryRuleOrMissesTheFieldStaysAndItsStepFinishes() {
+    void W9_aLeadThatPassesEveryRuleOrMissesTheFieldStaysAndItsScoreStarts() {
         Shop shop = shop(config(RULES, ""));
         UUID passes = lead(shop, 5_000_000L, "Product shoot");
         UUID noBudget = lead(shop, null, "Product shoot");
@@ -112,19 +115,43 @@ class ScoreStepTests {
 
         assertThat(state(passes)).isEqualTo("scored|||open");
         assertThat(state(noBudget)).as("a missing field is false, never junk").isEqualTo("scored|||open");
-        assertThat(runs(passes)).containsExactly("score|finished|");
-        assertThat(runs(noBudget)).containsExactly("score|finished|");
+        assertThat(runs(passes)).as("waiting for its score").containsExactly("score|started|");
+        assertThat(runs(noBudget)).containsExactly("score|started|");
+        assertThat(scoreActions(passes)).containsExactly("ai.score|score_lead|none|pending|75|50");
+        assertThat(scoreActions(noBudget)).containsExactly("ai.score|score_lead|none|pending|75|50");
     }
 
     @Test
-    void W9_aVersionWithNoRulesFinishesTheStep() {
+    void theScoreCarriesTheStepsOwnBandThresholdsAndIsCreatedOnce() {
+        Shop shop = shop(config("[]", "")
+                .replace(
+                        "{\"type\": \"score\"}",
+                        "{\"type\": \"score\", \"params\": {\"band_thresholds\": {\"hot\": 90, \"warm\": 40}}}"));
+        UUID lead = lead(shop, 100L, "Wedding");
+        UUID message = event(shop, lead);
+
+        process(shop, message);
+        process(shop, message);
+
+        assertThat(scoreActions(lead)).containsExactly("ai.score|score_lead|none|pending|90|40");
+        assertThat(admin.sql("select payload::text from northstar.actions where lead_id = :id")
+                        .param("id", lead)
+                        .query(String.class)
+                        .single())
+                .as("IDs and the thresholds only")
+                .doesNotContain("Wedding", "budget", "service");
+    }
+
+    @Test
+    void W9_aVersionWithNoRulesStartsTheScore() {
         Shop shop = shop(config("[]", ""));
         UUID lead = lead(shop, 100L, "Wedding");
 
         process(shop, event(shop, lead));
 
         assertThat(state(lead)).isEqualTo("scored|||open");
-        assertThat(runs(lead)).containsExactly("score|finished|");
+        assertThat(runs(lead)).containsExactly("score|started|");
+        assertThat(scoreActions(lead)).hasSize(1);
     }
 
     @Test
@@ -174,7 +201,10 @@ class ScoreStepTests {
                         "filter_rule|system|scored>junk|too_small",
                         "restore|staff|junk>qualifying|",
                         "exit|contact|qualifying>scored|");
-        assertThat(runs(lead)).containsExactly("score|finished|", "score|finished|");
+        assertThat(runs(lead))
+                .as("scored once per entry into Scored")
+                .containsExactly("score|finished|", "score|started|");
+        assertThat(scoreActions(lead)).hasSize(1);
     }
 
     @Test
@@ -309,6 +339,15 @@ class ScoreStepTests {
                         from northstar.timeline_events
                         where lead_id = :id and type = 'stage_changed'
                         order by occurred_at, id""").param("id", lead).query(String.class).list();
+    }
+
+    /** The lead's score actions: type|step action|recipient|status|hot|warm. */
+    private List<String> scoreActions(UUID lead) {
+        return admin.sql("""
+                        select type || '|' || step_action || '|' || coalesce(recipient_contact_id::text, 'none') || '|' || status
+                               || '|' || (payload->>'hot') || '|' || (payload->>'warm')
+                        from northstar.actions where lead_id = :id and type = 'ai.score'
+                        order by created_at, id""").param("id", lead).query(String.class).list();
     }
 
     /** The lead's step runs, oldest first: type|status|reason. */

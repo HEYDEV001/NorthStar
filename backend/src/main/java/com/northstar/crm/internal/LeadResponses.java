@@ -28,7 +28,9 @@ final class LeadResponses {
      * (step 3.9a); openTasks its open tasks, by due time with none last (step 3.9b). returning is true for a returning
      * contact's lead, and earlierLeads are the contact's other leads the caller can see, newest first (step 3.10, W2):
      * never the ID of a lead the caller cannot see. junkRule is the filter rule that sent the lead to Junk, with its
-     * reason from the lead's own version (step 4.6a, W9), null unless it is there for a filter rule.
+     * reason from the lead's own version (step 4.6a, W9), null unless it is there for a filter rule. score, band and
+     * scoreReasons are the AI's latest score, its band ({@code junk} while in Junk) and its reasons' codes, most important
+     * first (step 4.6b); null until scored, the {@code junk} band aside.
      */
     record LeadResponse(
             UUID id,
@@ -49,7 +51,10 @@ final class LeadResponses {
             List<NoteTaskResponses.TaskResponse> openTasks,
             boolean returning,
             List<EarlierLeadResponse> earlierLeads,
-            JunkRuleResponse junkRule) {
+            JunkRuleResponse junkRule,
+            Integer score,
+            String band,
+            List<String> scoreReasons) {
 
         static LeadResponse of(
                 LeadView lead,
@@ -76,7 +81,10 @@ final class LeadResponses {
                     tasks.stream().map(NoteTaskResponses.TaskResponse::of).toList(),
                     lead.returning(),
                     earlier.stream().map(EarlierLeadResponse::of).toList(),
-                    lead.junkRuleId() == null ? null : new JunkRuleResponse(lead.junkRuleId(), lead.junkReason()));
+                    lead.junkRuleId() == null ? null : new JunkRuleResponse(lead.junkRuleId(), lead.junkReason()),
+                    lead.score(),
+                    lead.band(),
+                    lead.scoreReasons());
         }
     }
 

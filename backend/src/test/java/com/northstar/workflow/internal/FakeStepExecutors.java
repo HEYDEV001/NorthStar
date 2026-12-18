@@ -22,8 +22,9 @@ import org.springframework.context.annotation.Bean;
  * one of the type's actions ({@link Create}: an internal {@value FakeActionHandlers#TYPE}, or a
  * {@value FakeActionHandlers#CONTACT_TYPE} to the client, both answered by the fake provider), queue the step's own
  * message ({@link Send}), run the type's real executor ({@link Real}) or throw as a bug would ({@link Throw}).
- * Unplanned, schedule creates {@code hold_slot}, quote {@code send_quote} to the client, close, review_request, job,
- * qualify and score run their real executors and every other type creates nothing. Every run is recorded.
+ * Unplanned, schedule creates {@code hold_slot}, quote {@code send_quote} to the client, close, review_request, job and
+ * qualify run their real executors, and every other type creates nothing: score too since step 4.6b, whose real executor
+ * starts the AI's score (a test plans {@link Real} for it). Every run is recorded.
  *
  * <p>A type the app has a real executor for ({@code close} since step 3.5c, {@code review_request} since 3.6c,
  * {@code job} since 3.9c, {@code qualify} since 4.4c, {@code score} since 4.6a) has no
@@ -63,8 +64,7 @@ class FakeStepExecutors {
             "close", List.of(new Real()),
             "review_request", List.of(new Real()),
             "job", List.of(new Real()),
-            "qualify", List.of(new Real()),
-            "score", List.of(new Real()));
+            "qualify", List.of(new Real()));
 
     /** The runs the fakes saw, and what each lead's steps do. */
     static final class FakeSteps {

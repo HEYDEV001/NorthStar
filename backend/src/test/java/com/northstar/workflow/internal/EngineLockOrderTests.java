@@ -28,6 +28,7 @@ import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.HeldAutomation;
 import com.northstar.workflow.LeadAdministration;
 import com.northstar.workflow.LeadMoves;
+import com.northstar.workflow.LeadScores;
 import com.northstar.workflow.LeadTasks;
 import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.NewAction;
@@ -85,7 +86,9 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * of the lead (the engine's processing lock, the contact shared, the conversation, the lead, its timers and its draft),
  * against the engine, a take over and an opt-out. Since step 4.4c also an AI turn applying its answer (the contact
  * shared, the conversation, the lead, then its fields, its reply and its event), against the engine, a take over, an
- * opt-out (the contact, then its actions) and a member's stage move (the lead). Each path takes its locks in the same
+ * opt-out (the contact, then its actions) and a member's stage move (the lead). Since step 4.6b also an AI score
+ * applying its answer (the contact shared, the conversation, the lead, then its history row), against the same four.
+ * Each path takes its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
@@ -111,6 +114,7 @@ class EngineLockOrderTests {
     private final LeadMoves moves;
     private final ContactConsent consent;
     private final FakeAiService ai;
+    private final FakeStepExecutors.FakeSteps steps;
     private final WhatsAppMessages whatsApp;
     private final TransactionTemplate transactions;
     private final JdbcClient appJdbc;
@@ -137,6 +141,7 @@ class EngineLockOrderTests {
             @Autowired LeadMoves moves,
             @Autowired ContactConsent consent,
             @Autowired FakeAiService ai,
+            @Autowired FakeStepExecutors.FakeSteps steps,
             @Autowired WhatsAppMessages whatsApp,
             @Autowired PlatformTransactionManager transactionManager,
             @Autowired JdbcClient appJdbc,
@@ -158,6 +163,7 @@ class EngineLockOrderTests {
         this.moves = moves;
         this.consent = consent;
         this.ai = ai;
+        this.steps = steps;
         this.whatsApp = whatsApp;
         this.transactions = new TransactionTemplate(transactionManager);
         this.appJdbc = appJdbc;
@@ -1524,6 +1530,178 @@ class EngineLockOrderTests {
                             "needs_human|qualifying|true|true|opted_out",
                             "needs_human|scored|true|true|opted_out",
                             "scored||false|true|opted_out");
+        }
+    }
+
+    /** Scored's score step starts the AI's score for the lead (step 4.6b); Qualifying is where a member moves it. */
+    static final String SCORE_CONFIG = """
+            {"schema_version": 2, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "scored", "on": "message.received"}]},
+               {"key": "qualifying", "name": "Qualifying", "exits": [{"to": "scored", "on": "ai.fields_extracted"}]},
+               {"key": "scored", "name": "Scored", "steps": [{"type": "score"}]},
+               {"key": "junk", "exits": [{"to": "qualifying", "on": "message.received"}]},
+               {"key": "needs_human"}
+             ],
+             "filter_rules": []}""";
+
+    @Test
+    void anAiScoreApplyingItsAnswerTheEngineATakeOverAnOptOutAndAMemberMoveOnOneLeadNeverDeadlock() throws Exception {
+        // Jobs run on worker threads with no web request; Spring's test support binds one to the test thread.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, SCORE_CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            UUID lead = data.lead(tenant, version, contact, conversation, null);
+            admin.sql("update northstar.leads set stage = 'new', stage_entry_id = gen_random_uuid() where id = :id")
+                    .param("id", lead)
+                    .update();
+            steps.plan(lead, "score", new FakeStepExecutors.Real());
+            // The client's first text moves the lead into Scored, whose step starts the AI's score.
+            clientText(tenant, lead, contact, conversation);
+            UUID score = admin.sql("select id from northstar.actions where lead_id = :lead and type = 'ai.score'")
+                    .param("lead", lead)
+                    .query(UUID.class)
+                    .single();
+            String key = admin.sql("select idempotency_key from northstar.actions where id = :id")
+                    .param("id", score)
+                    .query(String.class)
+                    .single();
+            // The answer writes the lead's score (its row) and one history row.
+            Gate gate = new Gate();
+            ai.provider().script(key, new FakeCall.Gated(gate, new FakeCall.Succeed(null)));
+            ai.scriptScore(lead, new AiService.Score(80, List.of(LeadScores.Reason.CLEAR_NEEDS)));
+            admin.sql("update northstar.actions set next_attempt_at = now() where id = :id")
+                    .param("id", score)
+                    .update();
+            // The score's first transaction commits and its model call waits: the race is its second, the answer's.
+            Future<?> answering = threads.submit(() -> executeAction.run(new ExecuteAction(tenant, score)));
+            assertThat(gate.awaitArrival(Duration.ofSeconds(30)))
+                    .as("round %d: in the model call", round)
+                    .isTrue();
+            UUID message = message(tenant, lead, "1 second");
+            int leadVersion = admin.sql("select version from northstar.leads where id = :id")
+                    .param("id", lead)
+                    .query(Integer.class)
+                    .single();
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+            List<String> moved = new CopyOnWriteArrayList<>();
+            int first = round;
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    answering,
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 0);
+                        // The answer comes back: the contact shared, the conversation, the lead, its history row.
+                        gate.release();
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 1);
+                        job.run(new ProcessEngineEvent(tenant, message));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 2);
+                        // As the inbox's take over does (its audit entry aside).
+                        TenantScope.call(
+                                asOwner,
+                                () -> transactions.execute(status -> {
+                                    ConversationControl.TakeOver taken = control.takeOver(conversation);
+                                    int cancelled = whatsApp.cancelQueuedSends(
+                                            taken.queuedAutomatedMessages(),
+                                            EngineEvents.StaffActionKind.TAKE_OVER.reason());
+                                    return events.recordStaffAction(new EngineEvents.StaffAction(
+                                            EngineEvents.StaffActionKind.TAKE_OVER,
+                                            conversation,
+                                            taken.contactId(),
+                                            taken.takenOverByMembershipId(),
+                                            cancelled,
+                                            taken.takenOverAt(),
+                                            taken.takenOverAt()));
+                                }));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 3);
+                        // As the inbound job's opt-out does: the contact's consent (locked), then its actions.
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    consent.recordOptOut(contact, Instant.now());
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 4);
+                        try {
+                            // An admin's forced move out of the score's stage entry, checked against the version read.
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> transactions.execute(status -> moves.move(
+                                            lead, "qualifying", leadVersion, MoveReason.CLIENT_REQUEST, true)));
+                            moved.add("moved");
+                        } catch (ApiException refused) {
+                            // The score or the engine's move to Needs Human changed the lead first: no deadlock.
+                            moved.add(refused.code());
+                        }
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+            // Whatever the race left: the lead's remaining events (the take over's, the move's, the score's).
+            job.run(new ProcessEngineEvent(tenant, message));
+
+            assertThat(admin.sql("select count(*) from northstar.events where lead_id = :lead and processed_at is null")
+                            .param("lead", lead)
+                            .query(Integer.class)
+                            .single())
+                    .as("round %d: every event processed", round)
+                    .isZero();
+            assertThat(moved).as("round %d", round).singleElement().isIn("moved", "stale_lead");
+            String scoreState =
+                    admin.sql("""
+                            select status || '|' || coalesce(result ->> 'outcome', '')
+                            from northstar.actions where id = :id""").param("id", score).query(String.class).single();
+            assertThat(scoreState)
+                    .as(
+                            "round %d: the score finished once: used (a take over, an opt-out and Needs Human do not"
+                                    + " stop it), or dropped as the member's move left its entry first",
+                            round)
+                    .isEqualTo(moved.getFirst().equals("moved") ? "succeeded|stale_entry" : "succeeded|scored");
+            boolean scored = scoreState.equals("succeeded|scored");
+            assertThat(admin.sql("""
+                            select (select count(*) from northstar.lead_score_history where action_id = :score) || '|'
+                                   || coalesce(l.score::text, '') || '|' || coalesce(l.band, '')
+                            from northstar.leads l where l.id = :lead""")
+                            .param("score", score)
+                            .param("lead", lead)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: the score and its history row both written, or neither", round)
+                    .isEqualTo(scored ? "1|80|hot" : "0||");
+            assertThat(admin.sql("""
+                            select l.stage || '|' || coalesce(l.previous_stage, '') || '|' || c.automation_paused || '|'
+                                   || ct.consent_state
+                            from northstar.leads l
+                            join northstar.conversations c on c.id = l.conversation_id
+                            join northstar.contacts ct on ct.id = l.contact_id
+                            where l.id = :lead""").param("lead", lead).query(String.class).single())
+                    .as("round %d: taken over into Needs Human from where it was; paused and opted out", round)
+                    .isIn(
+                            "needs_human|scored|true|opted_out",
+                            "needs_human|qualifying|true|opted_out",
+                            "qualifying||true|opted_out");
         }
     }
 

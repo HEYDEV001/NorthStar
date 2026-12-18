@@ -12,6 +12,11 @@ import com.northstar.ai.AiService.EscalationReason;
 import com.northstar.ai.AiService.ExtractedField;
 import com.northstar.ai.AiService.Failed;
 import com.northstar.ai.AiService.FaqEntry;
+import com.northstar.ai.AiService.Score;
+import com.northstar.ai.AiService.ScoreData;
+import com.northstar.ai.AiService.ScoreRequest;
+import com.northstar.ai.AiService.ScoreResult;
+import com.northstar.ai.AiService.Scored;
 import com.northstar.ai.AiService.Tool;
 import com.northstar.ai.AiService.ToolCall;
 import com.northstar.ai.AiService.Turn;
@@ -20,6 +25,7 @@ import com.northstar.ai.AiService.TurnRequest;
 import com.northstar.ai.AiService.Unusable;
 import com.northstar.ai.AiService.Usage;
 import com.northstar.workflow.ActionOutcome;
+import com.northstar.workflow.LeadScores;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -206,6 +212,75 @@ class AiServiceContractTests {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Usage(-1, 0)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Answered(Turn.NEUTRAL, " ", new Usage(0, 0)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void aScoreIsZeroToAHundredWithOneToFiveFixedReasonsEachOnce() {
+        assertThat(new Score(0, List.of(LeadScores.Reason.NOT_A_REAL_ENQUIRY)).score())
+                .isZero();
+        assertThat(new Score(100, List.of(Arrays.copyOf(LeadScores.Reason.values(), 5))).reasons())
+                .hasSize(5);
+        assertThatThrownBy(() -> new Score(101, List.of(LeadScores.Reason.ENGAGED)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Score(-1, List.of(LeadScores.Reason.ENGAGED)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Score(50, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Score(50, List.of(Arrays.copyOf(LeadScores.Reason.values(), 6))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Score(50, List.of(LeadScores.Reason.ENGAGED, LeadScores.Reason.ENGAGED)))
+                .as("each reason once")
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(Arrays.stream(LeadScores.Reason.values()).map(LeadScores.Reason::code))
+                .as("the scoring prompt's list, in its order (approved 18 Dec 2026)")
+                .containsExactly(
+                        "clear_needs",
+                        "vague_needs",
+                        "ready_to_book",
+                        "just_browsing",
+                        "engaged",
+                        "disengaged",
+                        "comparing_providers",
+                        "suspicious_content",
+                        "not_a_real_enquiry");
+        assertThatThrownBy(() -> LeadScores.Reason.fromCode("very_keen"))
+                .as("an adapter treats it as output that fails the schema")
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Scored(new Score(50, List.of(LeadScores.Reason.ENGAGED)), " ", new Usage(0, 0)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat((ScoreResult) new Unusable("score_invalid", "m", new Usage(1, 1)))
+                .isNotNull();
+        assertThat((ScoreResult) new Failed((ActionOutcome.Failed) ActionOutcome.retryable("http_503")))
+                .isNotNull();
+    }
+
+    @Test
+    void aScoreRequestSendsNoContactAndShowsNoText() {
+        ScoreRequest request = new ScoreRequest(
+                "step:entry:0:score_lead",
+                UUID.randomUUID(),
+                "scoring/1",
+                "Instructions " + SECRET,
+                new ScoreData(
+                        TODAY,
+                        "Name " + SECRET,
+                        Map.of("location", JSON.getNodeFactory().stringNode(SECRET)),
+                        List.of(new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, SECRET))));
+        Score score = new Score(88, List.of(LeadScores.Reason.SUSPICIOUS_CONTENT));
+
+        assertThat(List.of(request.toString(), request.data().toString(), score.toString()))
+                .allSatisfy(text -> assertThat(text).doesNotContain(SECRET, "suspicious_content"));
+        assertThat(score.toString()).doesNotContain("88");
+        assertThat(Arrays.stream(ScoreData.class.getRecordComponents()).map(component -> component.getName()))
+                .as("never the client's name or phone, the source, notes, an earlier score or band, or the FAQ")
+                .containsExactly("today", "businessName", "leadFields", "messages");
+        assertThatThrownBy(() -> new ScoreData(
+                        TODAY, "Fixture", Map.of("Budget", JSON.getNodeFactory().numberNode(1)), List.of()))
+                .as("only a lead field's name")
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ScoreData(TODAY, " ", Map.of(), List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new ScoreRequest("", UUID.randomUUID(), "scoring/1", "x", request.data()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

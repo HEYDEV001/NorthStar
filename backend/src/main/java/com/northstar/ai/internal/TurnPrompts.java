@@ -143,11 +143,7 @@ class TurnPrompts {
     private AiService.TurnData data(UUID leadId, AiTurns.Offer offer, Qualification lead) {
         ZoneId zone = settings.timezone();
         List<String> allowed = offer.fields() ? allowed(lead.settings().requiredFields()) : List.of();
-        Map<String, JsonNode> known = new LinkedHashMap<>();
-        for (String name : allowed) {
-            JsonNode value = lead.fields().get(name);
-            if (value != null) known.put(name, value);
-        }
+        Map<String, JsonNode> known = offer.fields() ? known(lead) : Map.of();
         return new AiService.TurnData(
                 clock.instant().atZone(zone).toLocalDate(),
                 business(lead.settings()),
@@ -160,7 +156,20 @@ class TurnPrompts {
                         .map(name -> new AiService.AllowedField(
                                 name, FieldRules.rule(name).orElseThrow().document()))
                         .toList(),
-                conversation(offer.conversationId(), leadId, lead.createdAt(), zone));
+                conversation(messages, offer.conversationId(), leadId, lead.createdAt(), zone));
+    }
+
+    /**
+     * The lead's fields that have a value, among those the AI may fill in: a turn's {@code known_fields}, and since step
+     * 4.6b a score's.
+     */
+    static Map<String, JsonNode> known(Qualification lead) {
+        Map<String, JsonNode> known = new LinkedHashMap<>();
+        for (String name : allowed(lead.settings().requiredFields())) {
+            JsonNode value = lead.fields().get(name);
+            if (value != null) known.put(name, value);
+        }
+        return known;
     }
 
     /** The standard fields, then each requirement the step names; never a field the AI may not write. */
@@ -186,9 +195,13 @@ class TurnPrompts {
         return second != null && !second.isBlank() ? second : null;
     }
 
-    /** The latest messages that fit, oldest first: whole messages only, and always the newest. */
-    private List<AiService.ConversationMessage> conversation(
-            UUID conversation, UUID leadId, Instant since, ZoneId zone) {
+    /**
+     * The latest messages that fit, oldest first: whole messages only, and always the newest. A turn's, and since step
+     * 4.6b a score's; none for a lead with no conversation.
+     */
+    static List<AiService.ConversationMessage> conversation(
+            ContactMessages messages, UUID conversation, UUID leadId, Instant since, ZoneId zone) {
+        if (conversation == null) return List.of();
         List<AiService.ConversationMessage> kept = new ArrayList<>();
         int characters = 0;
         for (RecentMessage message : messages.recent(conversation, leadId, since, MAX_MESSAGES)) {
