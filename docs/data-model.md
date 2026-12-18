@@ -379,6 +379,7 @@ The tables around a conversation follow it (step 2.3), and engine events follow 
 - `workflows_write_insert`, `_write_update`, `_write_delete` and `workflow_versions_publish_insert` (step 3.1): only admins and the system actor write workflows; staff never edit them (build-document.md section 3). A version is inserted only by an admin whose own active membership (the same subquery as above) is its `published_by`, or by the system actor with none. Reads are not limited by role: workflows hold no personal data.
 - `workflow_migrations_admin_only` (step 3.11): restrictive, for every command: only admins and the system actor read or write a migration's answer; staff never see one.
 - `lead_fields_staff_assigned` (step 4.4a): staff see and write a field's row only if its lead is assigned to them (the same expression as `events_staff_assigned`); admins and the system actor pass. `lead_fields_set_by_own` (insert): only the system actor writes a row the AI set (`set_by` 'ai'), and only an admin or a staff member one a member set ('staff').
+- `lead_score_history_staff_assigned` (step 4.6b): staff see a score's row only if its lead is assigned to them (the same expression as `lead_fields_staff_assigned`); admins and the system actor pass. `lead_score_history_system_only` (insert): only the system actor writes a row, as only the `score_lead` action scores a lead.
 - `ai_tool_calls_admin_only` (step 4.2): restrictive, for every command: only admins and the system actor read or write the record of an AI turn's parts; staff never see one.
 - `faq_entries_admin_only` (step 4.3a): restrictive, for every command: only admins and the system actor read or write the FAQ; staff never see an entry.
 - `request_keys_staff_own` (step 2.10): staff see and write only the request keys of their own active membership (`membership_id = <own active membership>`); admins and the system actor pass on the role test.
@@ -450,6 +451,7 @@ Every index starts with `tenant_id`, except the few marked below that span tenan
 - `leads (tenant_id, band, created_at desc)`: score dashboard
 - `notes (tenant_id, lead_id, created_at desc, id desc)` (`notes_by_lead`, step 3.9b): a lead's notes, newest first, paged
 - `lead_fields (tenant_id, lead_id, field, created_at desc, id desc)` (`lead_fields_by_lead`, step 4.4a): a lead's field values, the latest of each first
+- `lead_score_history (tenant_id, lead_id, created_at desc, id desc)` (`lead_score_history_by_lead`, step 4.6b): a lead's scores, the latest first (step 4.8 reads them)
 - `tasks (tenant_id, lead_id) where status = 'open'` (`tasks_open_by_lead`, step 3.9b): a lead's open tasks, for its page and their cancellation or move
 - `tasks` unique `(tenant_id, source_key)` (`tasks_source_key`, step 3.9c): a task the system opens, once (P1)
 - `timers (tenant_id, task_id) where task_id is not null` (`timers_by_task`, step 3.9c): a task's overdue timer, for its cancellation

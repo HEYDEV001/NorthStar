@@ -10,6 +10,7 @@ import com.northstar.workflow.LeadIntake;
 import com.northstar.workflow.LeadOrigin;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,8 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * {@link LeadEntry} (step 2.10; a new lead's first timeline row since step 3.3, and its {@code lead.created} event since
@@ -32,6 +35,8 @@ class LeadEntryService implements LeadEntry {
 
     // The one-open-lead-per-contact index (data-model.md section 13) is the conflict target. On conflict checks the new
     // row against the select policy, which a staff member's own lead passes (leads_staff_assigned).
+    private static final JsonMapper REASONS_JSON = JsonMapper.builder().build();
+
     private static final String INSERT_LEAD = """
             insert into northstar.leads
               (id, tenant_id, contact_id, workflow_version_id, stage, origin, assigned_membership_id, stage_entry_id)
@@ -47,7 +52,7 @@ class LeadEntryService implements LeadEntry {
     private static final String LEAD = """
             select id, contact_id, conversation_id, workflow_version_id, stage, previous_stage, stage_entered_at,
                    closed_at, version, origin, assigned_membership_id, created_at,
-                   returning_from_lead_id is not null as returning, junk_rule_id
+                   returning_from_lead_id is not null as returning, junk_rule_id, score, band, score_reasons::text as score_reasons
             from northstar.leads where tenant_id = ? and id = ? and deleted_at is null""";
 
     // The contact's other leads (step 3.10): RLS applies to both sides, so a staff member reads only their own.
@@ -162,7 +167,10 @@ class LeadEntryService implements LeadEntry {
                         row.getObject("assigned_membership_id", UUID.class),
                         instant(row.getObject("created_at", OffsetDateTime.class)),
                         row.getBoolean("returning"),
-                        row.getString("junk_rule_id")))
+                        row.getString("junk_rule_id"),
+                        row.getObject("score", Integer.class),
+                        row.getString("band"),
+                        reasons(row.getString("score_reasons"))))
                 .optional()
                 .map(lead -> {
                     // The stage names and a Junk rule's reason (step 4.6a) from the lead's own version.
@@ -226,7 +234,10 @@ class LeadEntryService implements LeadEntry {
             UUID assignedMembershipId,
             Instant createdAt,
             boolean returning,
-            String junkRuleId) {
+            String junkRuleId,
+            Integer score,
+            String band,
+            List<String> scoreReasons) {
 
         LeadView view(Map<String, String> names, String junkReason) {
             return new LeadView(
@@ -246,8 +257,24 @@ class LeadEntryService implements LeadEntry {
                     createdAt,
                     returning,
                     junkRuleId,
-                    junkReason);
+                    junkReason,
+                    score,
+                    band,
+                    scoreReasons);
         }
+    }
+
+    /** A lead's score_reasons (step 4.6b): its codes in order; null for none, or for anything but an array of texts. */
+    private static List<String> reasons(String json) {
+        if (json == null) return null;
+        JsonNode reasons = REASONS_JSON.readTree(json);
+        if (!reasons.isArray()) return null;
+        List<String> codes = new ArrayList<>();
+        for (JsonNode reason : reasons) {
+            if (!reason.isString()) return null;
+            codes.add(reason.stringValue());
+        }
+        return codes;
     }
 
     private static Instant instant(OffsetDateTime time) {

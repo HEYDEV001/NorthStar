@@ -33,8 +33,8 @@ class StepExecutorsTests {
              "stages": [
                {"key": "new", "name": "New", "exits": [{"to": "first", "on": "message.received"}]},
                {"key": "first", "name": "First",
-                "steps": [{"type": "qualify"}, {"type": "score"}, {"type": "call"}, {"type": "site_visit"},
-                          {"type": "quote"}, {"type": "payment", "params": {"kind": "full"}}, {"type": "invoice"}],
+                "steps": [{"type": "qualify"}, {"type": "call"}, {"type": "site_visit"}, {"type": "quote"},
+                          {"type": "payment", "params": {"kind": "full"}}, {"type": "invoice"}, {"type": "score"}],
                 "exits": [{"to": "second", "on": "message.received"}]},
                {"key": "second", "name": "Second",
                 "steps": [{"type": "schedule"}, {"type": "assign"}, {"type": "job"}, {"type": "batch_assign"},
@@ -116,12 +116,13 @@ class StepExecutorsTests {
         assertThat(runs(first))
                 .containsExactly(
                         "0|qualify|finished|",
-                        "1|score|finished|",
-                        "2|call|skipped|not_built",
-                        "3|site_visit|skipped|not_built",
-                        "4|quote|skipped|not_built",
-                        "5|payment|skipped|not_built",
-                        "6|invoice|skipped|not_built");
+                        "1|call|skipped|not_built",
+                        "2|site_visit|skipped|not_built",
+                        "3|quote|skipped|not_built",
+                        "4|payment|skipped|not_built",
+                        "5|invoice|skipped|not_built",
+                        // Step 4.6b: the score waits for its score_lead action; the next message moves the lead on.
+                        "6|score|started|");
         assertThat(admin.sql("select stage from northstar.leads where id = :id")
                         .param("id", lead)
                         .query(String.class)
@@ -137,12 +138,13 @@ class StepExecutorsTests {
                         "4|delivery|skipped|not_built",
                         "5|review_request|finished|",
                         "6|close|finished|");
-        assertThat(admin.sql("select count(*) from northstar.actions where lead_id = :id")
+        assertThat(admin.sql("select type from northstar.actions where lead_id = :id")
                         .param("id", lead)
-                        .query(Long.class)
-                        .single())
-                .as("qualify creates nothing itself; these events name no client message, so no AI turn starts")
-                .isZero();
+                        .query(String.class)
+                        .list())
+                .as("qualify creates nothing itself; these events name no client message, so no AI turn starts;"
+                        + " score creates its score")
+                .containsExactly("ai.score");
         assertThat(admin.sql("""
                         select count(*) from northstar.timeline_events
                         where lead_id = :id and type = 'step' and data->>'reason' = 'not_built'""").param("id", lead).query(Long.class).single())

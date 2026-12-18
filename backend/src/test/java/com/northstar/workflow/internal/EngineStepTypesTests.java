@@ -161,8 +161,9 @@ class EngineStepTypesTests {
             }
         }
         assertThat(tried)
-                .as("every action name of section 5 (13 since step 3.9c: the job's tasks are no action)")
-                .isEqualTo(13);
+                .as("every action name of section 5 (13 since step 3.9c: the job's tasks are no action; 14 since"
+                        + " step 4.6b's score_lead)")
+                .isEqualTo(14);
     }
 
     @Test

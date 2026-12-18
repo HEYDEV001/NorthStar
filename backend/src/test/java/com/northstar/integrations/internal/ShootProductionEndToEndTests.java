@@ -19,6 +19,7 @@ import com.northstar.fakes.WhatsAppPayloads;
 import com.northstar.integrations.internal.WhatsAppNumberConnector.Request;
 import com.northstar.tenancy.AuditTrail;
 import com.northstar.tenancy.TenantDirectory;
+import com.northstar.workflow.LeadScores;
 import com.northstar.workflow.internal.ExecuteAction;
 import com.northstar.workflow.internal.ExecuteActionHandler;
 import com.northstar.workflow.internal.FireTimer;
@@ -64,7 +65,7 @@ import tools.jackson.databind.node.ObjectNode;
  * sections 14 and 17), on its latest revision (1), as a business runs it: created through the API, a number connected
  * as the Phase 2 gate does, the workflow created from the template and published unchanged, the client writing through
  * signed webhooks, and every job the run queues for the business run as the worker would, with the app's own step
- * executors ({@code score} finishing at once: revision 1 has no filter rule, and the AI's score is step 4.6b's) and
+ * executors ({@code score}: revision 1 has no filter rule, and since step 4.6b the fake AI scores the lead) and
  * the fake Cloud API. A timer's job runs ahead of its time; one due
  * in quiet hours moves to their end and fires when run again (P22).
  *
@@ -245,6 +246,9 @@ class ShootProductionEndToEndTests {
                         List.of(field("budget", JSON.getNodeFactory().numberNode(5_000_000L), budget)),
                         List.of(),
                         null));
+        // Step 4.6b: Scored's score step scores the lead.
+        ai.scriptScore(
+                lead, new AiService.Score(82, List.of(LeadScores.Reason.CLEAR_NEEDS, LeadScores.Reason.READY_TO_BOOK)));
         runTurns(shop, lead);
 
         read = lead(shop, lead);
@@ -266,9 +270,24 @@ class ShootProductionEndToEndTests {
                         "exit|ai|qualifying>scored");
         assertThat(steps(lead))
                 .as("the app's own executors: qualify opens the conversation; score has no filter rule to run and"
-                        + " finishes (its AI score is 4.6b's); the hand back runs none again")
+                        + " finishes once its score is used; the hand back runs none again")
                 .containsExactly("qualify|finished|", "score|finished|");
         assertThat(read.get("junkRule").isNull()).isTrue();
+        assertThat(read.get("score").intValue()).isEqualTo(82);
+        assertThat(read.get("band").stringValue())
+                .as("at or above the template's hot 75")
+                .isEqualTo("hot");
+        assertThat(read.get("scoreReasons").toString()).isEqualTo("[\"clear_needs\",\"ready_to_book\"]");
+        assertThat(scoreHistory(lead)).containsExactly("82|hot|[\"clear_needs\", \"ready_to_book\"]|scoring/1");
+        assertThat(ai.scoreCallsFor(lead)).singleElement().satisfies(call -> {
+            assertThat(call.source()).isEqualTo(FakeAiService.Source.SCRIPTED);
+            assertThat(call.request().promptVersion()).isEqualTo("scoring/1");
+            assertThat(call.request().data().leadFields())
+                    .as("the lead's fields only: never its contact, source, notes or an earlier score")
+                    .containsOnlyKeys("service", "date", "time", "location", "budget");
+            assertThat(call.request().data().messages()).isNotEmpty();
+        });
+        assertThat(aiMessages(lead)).as("the score is sent to no one").hasSize(2);
         assertThat(turns(lead)).containsExactly("succeeded|answered", "succeeded|answered", "succeeded|answered");
         assertThat(aiMessages(lead)).as("the last turn sent nothing").hasSize(2);
         assertThat(ai.callsFor(lead)).hasSize(3);
@@ -453,6 +472,7 @@ class ShootProductionEndToEndTests {
                         "exit|ai|qualifying>scored",
                         "filter_rule|system|scored>junk");
         assertThat(steps(lead)).containsExactly("qualify|finished|", "score|finished|");
+        assertThat(ai.scoreCallsFor(lead)).as("a junked lead is not scored").isEmpty();
         assertThat(timelineRuleId(shop, lead))
                 .as("the timeline names the rule, never its reason")
                 .isEqualTo("min_budget");
@@ -476,6 +496,7 @@ class ShootProductionEndToEndTests {
         inbound(shop, phone, "Still keen");
         drain(shop);
         ai.script(lead, reply("Test reply"));
+        ai.scriptScore(lead, new AiService.Score(30, List.of(LeadScores.Reason.JUST_BROWSING)));
         runTurns(shop, lead);
         assertThat(stageOf(shop, lead)).isEqualTo("scored");
         assertThat(stageChanges(shop, lead))
@@ -483,7 +504,8 @@ class ShootProductionEndToEndTests {
                         "filter_rule|system|scored>junk", "restore|staff|junk>qualifying", "exit|ai|qualifying>scored");
         assertThat(steps(lead))
                 .containsExactly("qualify|finished|", "score|finished|", "qualify|finished|", "score|finished|");
-        assertThat(band(lead)).isEqualTo("none");
+        assertThat(band(lead)).as("scored, as a restored lead is (step 4.6b)").isEqualTo("cold");
+        assertThat(scoreHistory(lead)).containsExactly("30|cold|[\"just_browsing\"]|scoring/1");
         assertThat(queuedLeft(shop)).isEmpty();
     }
 
@@ -957,6 +979,13 @@ class ShootProductionEndToEndTests {
     }
 
     /** The lead's band, or "none", read as the database owner (the leads API shows it from step 4.6b). */
+    /** The lead's scores, oldest first: score|band|reasons|prompt version. */
+    private List<String> scoreHistory(UUID lead) {
+        return admin.sql("""
+                        select score || '|' || band || '|' || reasons::text || '|' || prompt_version
+                        from northstar.lead_score_history where lead_id = :id order by created_at, id""").param("id", lead).query(String.class).list();
+    }
+
     private String band(UUID lead) {
         return admin.sql("select coalesce(band, 'none') from northstar.leads where id = :id")
                 .param("id", lead)

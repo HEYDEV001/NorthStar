@@ -3,6 +3,7 @@ package com.northstar.ai.internal;
 import com.northstar.ai.AiService;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -47,8 +48,13 @@ final class TurnDocument {
             allowed.addObject().put("name", field.name()).set("format", field.format());
         }
 
-        ArrayNode conversation = document.putArray("conversation");
-        for (AiService.ConversationMessage message : data.messages()) {
+        conversation(document.putArray("conversation"), data.messages());
+        return JSON.writeValueAsString(document);
+    }
+
+    /** The messages as a turn's and a score's {@code conversation}: each its ID, who wrote it, when, and its text. */
+    static void conversation(ArrayNode conversation, List<AiService.ConversationMessage> messages) {
+        for (AiService.ConversationMessage message : messages) {
             conversation
                     .addObject()
                     .put("id", message.messageId().toString())
@@ -64,6 +70,5 @@ final class TurnDocument {
                                     message.at().truncatedTo(ChronoUnit.SECONDS)))
                     .put("text", message.text());
         }
-        return JSON.writeValueAsString(document);
     }
 }

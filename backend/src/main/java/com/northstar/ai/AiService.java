@@ -2,10 +2,12 @@ package com.northstar.ai;
 
 import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.FailureClass;
+import com.northstar.workflow.LeadScores;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +39,13 @@ public interface AiService {
      * or permanent, integration-specs.md section 1).
      */
     Result turn(TurnRequest request);
+
+    /**
+     * One call to the model to score a lead (step 4.6b, workflow-spec.md section 11, How step 4.6b scores a lead): scored
+     * (a score from 0 to 100 and 1 to 5 fixed reasons), unusable (output that fails the schema, an unknown reason
+     * included) or failed, as a turn. No tools: the model only answers.
+     */
+    ScoreResult score(ScoreRequest request);
 
     /** The longest reply a turn may propose: the most a WhatsApp text holds. */
     int MAX_REPLY_LENGTH = 4096;
@@ -337,8 +346,96 @@ public interface AiService {
         }
     }
 
+    /**
+     * A score's data (step 4.6b): today's date in the business's timezone, the business's name, the lead's fields that
+     * have a value (a turn's {@code known_fields}) and the recent messages, oldest first (a turn's). Never the client's
+     * name or phone number, the source, staff notes, an earlier score or band, or the FAQ. Text and values: never
+     * logged.
+     */
+    record ScoreData(
+            LocalDate today,
+            String businessName,
+            Map<String, JsonNode> leadFields,
+            List<ConversationMessage> messages) {
+
+        public ScoreData {
+            Objects.requireNonNull(today, "today");
+            requireText(businessName, "businessName");
+            messages = List.copyOf(messages);
+            LinkedHashMap<String, JsonNode> fields = new LinkedHashMap<>();
+            leadFields.forEach((name, value) -> {
+                requireFieldName(name, "lead field name");
+                fields.put(
+                        name, Objects.requireNonNull(value, "lead field value").deepCopy());
+            });
+            leadFields = Collections.unmodifiableMap(fields);
+        }
+
+        @Override
+        public String toString() {
+            return "AiService.ScoreData[leadFields=" + leadFields.keySet() + ", messages=" + messages.size() + "]";
+        }
+    }
+
+    /**
+     * What one score's call sends: the action's idempotency key, the lead, the {@code scoring} prompt's version and its
+     * instructions, and the score's data, apart from the instructions (W7). Text and values: never logged.
+     */
+    record ScoreRequest(String idempotencyKey, UUID leadId, String promptVersion, String instructions, ScoreData data) {
+
+        public ScoreRequest {
+            Objects.requireNonNull(idempotencyKey, "idempotencyKey");
+            if (idempotencyKey.isBlank() || idempotencyKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+                throw new IllegalArgumentException("An action's idempotency key is 1 to 200 characters");
+            }
+            Objects.requireNonNull(leadId, "leadId");
+            requireText(promptVersion, "promptVersion");
+            requireText(instructions, "instructions");
+            Objects.requireNonNull(data, "data");
+        }
+
+        @Override
+        public String toString() {
+            return "AiService.ScoreRequest[idempotencyKey=" + idempotencyKey + ", leadId=" + leadId + ", promptVersion="
+                    + promptVersion + ", data=" + data + "]";
+        }
+    }
+
+    /**
+     * A score's structured output: a whole number from 0 to 100, and 1 to 5 reasons, each once, most important first.
+     * Never logged: toString shows the number of reasons only.
+     */
+    record Score(int score, List<LeadScores.Reason> reasons) {
+
+        public Score {
+            if (score < 0 || score > 100) throw new IllegalArgumentException("A score is 0 to 100");
+            reasons = List.copyOf(reasons);
+            if (reasons.isEmpty() || reasons.size() > 5 || new HashSet<>(reasons).size() != reasons.size()) {
+                throw new IllegalArgumentException("A score has 1 to 5 reasons, each once");
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "AiService.Score[reasons=" + reasons.size() + "]";
+        }
+    }
+
     /** What one call came to. */
     sealed interface Result {}
+
+    /** What one score's call came to (step 4.6b): unusable and failed as a turn's. */
+    sealed interface ScoreResult {}
+
+    /** The model answered with a score that has the schema's shape. */
+    record Scored(Score score, String model, Usage usage) implements ScoreResult {
+
+        public Scored {
+            Objects.requireNonNull(score, "score");
+            requireText(model, "model");
+            Objects.requireNonNull(usage, "usage");
+        }
+    }
 
     /** The model answered with a turn that has the schema's shape. */
     record Answered(Turn turn, String model, Usage usage) implements Result {
@@ -354,7 +451,7 @@ public interface AiService {
      * The model answered, but its output failed the schema (a fixed code): one retry, then Needs Human
      * (integration-specs.md section 6). The tokens were still used.
      */
-    record Unusable(String code, String model, Usage usage) implements Result {
+    record Unusable(String code, String model, Usage usage) implements Result, ScoreResult {
 
         public Unusable {
             requireCode(code);
@@ -367,7 +464,7 @@ public interface AiService {
      * The call failed, retryable or permanent (integration-specs.md section 1). Never auth or blocked: the LLM key is
      * Northstar's own platform key, so a rejected key is permanent, as Resend's is.
      */
-    record Failed(ActionOutcome.Failed failure) implements Result {
+    record Failed(ActionOutcome.Failed failure) implements Result, ScoreResult {
 
         public Failed {
             Objects.requireNonNull(failure, "failure");

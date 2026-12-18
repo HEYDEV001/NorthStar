@@ -24,8 +24,11 @@ import org.springframework.stereotype.Component;
 @Component
 class PromptFiles {
 
+    /** The prompt a lead's score is given (step 4.6b): one for every stage, as only the score step scores. */
+    static final String SCORING = "scoring";
+
     /** The current revision of each prompt; every revision from 1 up to it exists. */
-    static final Map<String, Integer> REVISIONS = Map.of("qualifying", 1);
+    static final Map<String, Integer> REVISIONS = Map.of("qualifying", 1, SCORING, 1);
 
     /** The prompt of each stage that has one. A stage the AI acts in without one has no turn ({@code no_prompt}). */
     static final Map<String, String> PROMPT_BY_STAGE = Map.of("new", "qualifying", "qualifying", "qualifying");
@@ -61,6 +64,11 @@ class PromptFiles {
     Optional<Instructions> forStage(String stage) {
         String prompt = PROMPT_BY_STAGE.get(stage);
         return prompt == null ? Optional.empty() : Optional.of(current.get(prompt));
+    }
+
+    /** The scoring prompt's current instructions (step 4.6b). */
+    Instructions scoring() {
+        return current.get(SCORING);
     }
 
     /** A revision's text as written. Fails with IllegalStateException naming the file when it is missing or not text. */

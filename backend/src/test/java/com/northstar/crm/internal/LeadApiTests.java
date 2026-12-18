@@ -339,6 +339,38 @@ class LeadApiTests {
     }
 
     @Test
+    void aScoredLeadShowsItsScoreBandAndReasonsToWhoeverSeesItAndAnUnscoredOneNulls() {
+        Team team = team(WITH_FILTER_RULE);
+        UUID scored = data.leadInStage(team.tenant(), team.version(), team.staff(), "scored", null);
+        admin.sql("""
+                        update northstar.leads
+                        set score = 82, band = 'hot', score_reasons = '["clear_needs", "ready_to_book"]'
+                        where id = :id""").param("id", scored).update();
+        UUID fresh = data.leadInStage(team.tenant(), team.version(), team.staff(), "qualifying", null);
+        UUID junk = data.leadInStage(team.tenant(), team.version(), team.staff(), "junk", null);
+
+        for (UUID user : List.of(team.adminUser(), team.staffUser())) {
+            JsonNode read = json(get(user, "/api/v1/leads/" + scored), 200);
+            assertThat(read.get("score").intValue()).isEqualTo(82);
+            assertThat(read.get("band").stringValue()).isEqualTo("hot");
+            assertThat(read.get("scoreReasons").toString()).isEqualTo("[\"clear_needs\",\"ready_to_book\"]");
+        }
+        JsonNode unscored = json(get(team.staffUser(), "/api/v1/leads/" + fresh), 200);
+        for (String field : List.of("score", "band", "scoreReasons")) {
+            assertThat(unscored.has(field)).as("always present: " + field).isTrue();
+            assertThat(unscored.get(field).isNull()).as(field).isTrue();
+        }
+        JsonNode inJunk = json(get(team.adminUser(), "/api/v1/leads/" + junk), 200);
+        assertThat(inJunk.get("band").stringValue())
+                .as("the band follows Junk (step 4.6a)")
+                .isEqualTo("junk");
+        assertThat(inJunk.get("score").isNull()).isTrue();
+        assertThat(get(team.colleagueUser(), "/api/v1/leads/" + scored))
+                .as("P11: another member's lead")
+                .hasStatus(404);
+    }
+
+    @Test
     void everyRefusalAnswersWithItsCodeAndKeepsNoKey() {
         Team team = team(fullConfig());
         Team old = team(SCHEMA_VERSION_3);
