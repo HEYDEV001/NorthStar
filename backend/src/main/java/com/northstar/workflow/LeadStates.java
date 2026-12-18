@@ -1,5 +1,6 @@
 package com.northstar.workflow;
 
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -21,8 +22,9 @@ public interface LeadStates {
 
     /**
      * A lead: its contact, its conversation (null for a lead entered by hand that the client has not written to yet),
-     * its stage and stage entry (null for a lead that entered its stage before step 3.5a), whether it is closed, and
-     * whether the engine can run its workflow version (W36: a lead keeps its own).
+     * its stage and stage entry (null for a lead that entered its stage before step 3.5a), whether it is closed,
+     * whether the engine can run its workflow version (W36: a lead keeps its own), and since step 4.4c when it last
+     * entered its stage: a hand back returns it to the stage entry it left, and sets this time again.
      */
     record LeadState(
             UUID leadId,
@@ -31,12 +33,14 @@ public interface LeadStates {
             String stage,
             UUID stageEntryId,
             boolean closed,
-            boolean versionSupported) {
+            boolean versionSupported,
+            Instant stageEnteredAt) {
 
         public LeadState {
             Objects.requireNonNull(leadId, "leadId");
             Objects.requireNonNull(contactId, "contactId");
             Objects.requireNonNull(stage, "stage");
+            Objects.requireNonNull(stageEnteredAt, "stageEnteredAt");
         }
     }
 }

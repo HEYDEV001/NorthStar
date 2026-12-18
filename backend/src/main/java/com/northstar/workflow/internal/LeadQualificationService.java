@@ -117,7 +117,15 @@ class LeadQualificationService implements LeadQualification {
                 texts(params.get("questions")),
                 texts(params.get("required_fields")),
                 textOrNull(params.get("language")),
-                textOrNull(params.get("tone")));
+                textOrNull(params.get("tone")),
+                maxTurns(params.get("max_turns")));
+    }
+
+    /** {@code max_turns} as publishing checked it (a whole number of 1 or more); anything else is not set. */
+    private static int maxTurns(JsonNode value) {
+        if (value == null || !value.isIntegralNumber() || !value.canConvertToInt()) return DEFAULT_MAX_TURNS;
+        int turns = value.intValue();
+        return turns >= 1 ? turns : DEFAULT_MAX_TURNS;
     }
 
     private static List<String> texts(JsonNode list) {

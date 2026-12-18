@@ -26,6 +26,19 @@ public interface EngineEvents {
     boolean recordMessageReceived(MessageReceived event);
 
     /**
+     * Whether an AI turn's event, {@code ai.fields_extracted} or {@code ai.escalation}, is recorded on the lead for this
+     * turn's action (step 4.4c): every turn whose answer was used records exactly one, so a repeat of the turn finds it
+     * and does nothing more (P1). The system actor only.
+     */
+    boolean turnRecorded(UUID leadId, UUID actionId);
+
+    /**
+     * How many AI turns' events are recorded on the lead for the stage entry (step 4.4c: the turns whose answer was used,
+     * which {@code max_turns} counts). The system actor only.
+     */
+    int turnsRecorded(UUID leadId, UUID stageEntryId);
+
+    /**
      * Records {@code optout.received} for an inbound message that opted its sender out (step 2.5, W32), under the dedupe
      * key {@code optout.received:<wamid>}. Such a message records this event instead of {@code message.received}, so
      * the engine and the AI never treat it as conversation. Returns false if it was already recorded.

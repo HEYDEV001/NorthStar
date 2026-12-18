@@ -5,8 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
+import com.northstar.ai.AiService;
 import com.northstar.api.ApiException;
+import com.northstar.contacts.ContactConsent;
 import com.northstar.contacts.ConversationControl;
+import com.northstar.fakes.FakeAiService;
+import com.northstar.fakes.FakeCall;
+import com.northstar.fakes.Gate;
+import com.northstar.integrations.WhatsAppMessages;
 import com.northstar.jobs.SystemScope;
 import com.northstar.tenancy.AutomationSwitch;
 import com.northstar.tenancy.Role;
@@ -18,19 +24,23 @@ import com.northstar.workflow.Approvals;
 import com.northstar.workflow.Attention;
 import com.northstar.workflow.ClientMessages;
 import com.northstar.workflow.DeleteReason;
+import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.HeldAutomation;
 import com.northstar.workflow.LeadAdministration;
+import com.northstar.workflow.LeadMoves;
 import com.northstar.workflow.LeadTasks;
 import com.northstar.workflow.MoveReason;
 import com.northstar.workflow.NewAction;
 import com.northstar.workflow.OutboundCancellation;
 import com.northstar.workflow.ReassignReason;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -45,6 +55,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
  * The engine's lock order (step 3.5a, workflow-spec.md section 6) against everything else that locks one contact's
@@ -72,8 +83,10 @@ import org.springframework.web.context.request.RequestContextHolder;
  * task's overdue timer firing (the timer alone, reading the task) and that task's completion (the lead, the task, then
  * its timer), against a reassignment, a deletion, a take over and an opt-out. Since step 3.11 also an admin's migration
  * of the lead (the engine's processing lock, the contact shared, the conversation, the lead, its timers and its draft),
- * against the engine, a take over and an opt-out. Each path takes
- * its locks in the same order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
+ * against the engine, a take over and an opt-out. Since step 4.4c also an AI turn applying its answer (the contact
+ * shared, the conversation, the lead, then its fields, its reply and its event), against the engine, a take over, an
+ * opt-out (the contact, then its actions) and a member's stage move (the lead). Each path takes its locks in the same
+ * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
 @SpringBootTest
 @Import({TestcontainersConfiguration.class, FakeStepExecutors.class})
@@ -94,6 +107,11 @@ class EngineLockOrderTests {
     private final LeadAdministration leads;
     private final LeadTasks tasks;
     private final WorkflowMigrationService migrations;
+    private final EngineEvents events;
+    private final LeadMoves moves;
+    private final ContactConsent consent;
+    private final FakeAiService ai;
+    private final WhatsAppMessages whatsApp;
     private final TransactionTemplate transactions;
     private final JdbcClient appJdbc;
     private final PostgresAdmin postgres;
@@ -115,6 +133,11 @@ class EngineLockOrderTests {
             @Autowired LeadAdministration leads,
             @Autowired LeadTasks tasks,
             @Autowired WorkflowMigrationService migrations,
+            @Autowired EngineEvents events,
+            @Autowired LeadMoves moves,
+            @Autowired ContactConsent consent,
+            @Autowired FakeAiService ai,
+            @Autowired WhatsAppMessages whatsApp,
             @Autowired PlatformTransactionManager transactionManager,
             @Autowired JdbcClient appJdbc,
             @Autowired PostgresAdmin postgres) {
@@ -131,6 +154,11 @@ class EngineLockOrderTests {
         this.leads = leads;
         this.tasks = tasks;
         this.migrations = migrations;
+        this.events = events;
+        this.moves = moves;
+        this.consent = consent;
+        this.ai = ai;
+        this.whatsApp = whatsApp;
         this.transactions = new TransactionTemplate(transactionManager);
         this.appJdbc = appJdbc;
         this.postgres = postgres;
@@ -1298,6 +1326,249 @@ class EngineLockOrderTests {
                     .as("round %d: the timer fired and was acted on, or was cancelled", round)
                     .isIn("done", "cancelled");
         }
+    }
+
+    /** Qualifying's own qualify step starts the AI's turn for each client text (step 4.4c). */
+    static final String QUALIFY_CONFIG = """
+            {"schema_version": 1, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "qualifying", "on": "message.received"}]},
+               {"key": "qualifying", "name": "Qualifying", "step": "qualify",
+                "params": {"required_fields": ["service", "budget"]},
+                "exits": [{"to": "scored", "on": "ai.fields_extracted", "if": {"all_required_fields": true}}]},
+               {"key": "scored", "name": "Scored"},
+               {"key": "needs_human"}
+             ]}""";
+
+    @Test
+    void anAiTurnApplyingItsAnswerTheEngineATakeOverAnOptOutAndAMemberMoveOnOneLeadNeverDeadlock() throws Exception {
+        // Jobs run on worker threads with no web request; Spring's test support binds one to the test thread.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, QUALIFY_CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            UUID lead = data.lead(tenant, version, contact, conversation, null);
+            admin.sql("update northstar.leads set stage_entry_id = gen_random_uuid() where id = :id")
+                    .param("id", lead)
+                    .update();
+            // The client's first text moves the lead into Qualifying, whose step starts the AI's turn for it.
+            UUID hi = clientText(tenant, lead, contact, conversation);
+            UUID turn = admin.sql("select id from northstar.actions where lead_id = :lead and type = 'ai.turn'")
+                    .param("lead", lead)
+                    .query(UUID.class)
+                    .single();
+            String key = admin.sql("select idempotency_key from northstar.actions where id = :id")
+                    .param("id", turn)
+                    .query(String.class)
+                    .single();
+            // The answer saves a field (the lead's row), queues a reply (a message and its send) and records its event.
+            Gate gate = new Gate();
+            ai.provider().script(key, new FakeCall.Gated(gate, new FakeCall.Succeed(null)));
+            ai.script(
+                    lead,
+                    new AiService.Turn(
+                            "Test question",
+                            List.of(new AiService.ExtractedField(
+                                    "service",
+                                    JsonNodeFactory.instance.stringNode("Product shoot"),
+                                    new BigDecimal("0.95"),
+                                    hi)),
+                            List.of(),
+                            null));
+            admin.sql("update northstar.actions set next_attempt_at = now() where id = :id")
+                    .param("id", turn)
+                    .update();
+            // The turn's first transaction commits and its model call waits: the race is its second, the answer's.
+            Future<?> answering = threads.submit(() -> executeAction.run(new ExecuteAction(tenant, turn)));
+            assertThat(gate.awaitArrival(Duration.ofSeconds(30)))
+                    .as("round %d: in the model call", round)
+                    .isTrue();
+            UUID message = message(tenant, lead, "1 second");
+            int leadVersion = admin.sql("select version from northstar.leads where id = :id")
+                    .param("id", lead)
+                    .query(Integer.class)
+                    .single();
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+            List<String> moved = new CopyOnWriteArrayList<>();
+            int first = round;
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    answering,
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 0);
+                        // The answer comes back: the contact shared, the conversation, the lead, its reply and event.
+                        gate.release();
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 1);
+                        job.run(new ProcessEngineEvent(tenant, message));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 2);
+                        // As the inbox's take over does (its audit entry aside): the contact shared, the conversation,
+                        // its queued automated sends, then the lead's event.
+                        TenantScope.call(
+                                asOwner,
+                                () -> transactions.execute(status -> {
+                                    ConversationControl.TakeOver taken = control.takeOver(conversation);
+                                    int cancelled = whatsApp.cancelQueuedSends(
+                                            taken.queuedAutomatedMessages(),
+                                            EngineEvents.StaffActionKind.TAKE_OVER.reason());
+                                    return events.recordStaffAction(new EngineEvents.StaffAction(
+                                            EngineEvents.StaffActionKind.TAKE_OVER,
+                                            conversation,
+                                            taken.contactId(),
+                                            taken.takenOverByMembershipId(),
+                                            cancelled,
+                                            taken.takenOverAt(),
+                                            taken.takenOverAt()));
+                                }));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 3);
+                        // As the inbound job's opt-out does: the contact's consent (locked), then its actions.
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    consent.recordOptOut(contact, Instant.now());
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 4);
+                        try {
+                            // An admin's forced move: the lead, checked against the version read (P7).
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> transactions.execute(status ->
+                                            moves.move(lead, "scored", leadVersion, MoveReason.CLIENT_REQUEST, true)));
+                            moved.add("moved");
+                        } catch (ApiException refused) {
+                            // The answer or the engine's move to Needs Human changed the lead first: no deadlock.
+                            moved.add(refused.code());
+                        }
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+            // Whatever the race left: the lead's remaining events (the take over's, the move's, the AI's).
+            job.run(new ProcessEngineEvent(tenant, message));
+
+            assertThat(admin.sql("select count(*) from northstar.events where lead_id = :lead and processed_at is null")
+                            .param("lead", lead)
+                            .query(Integer.class)
+                            .single())
+                    .as("round %d: every event processed", round)
+                    .isZero();
+            assertThat(moved).as("round %d", round).singleElement().isIn("moved", "stale_lead");
+            String turnState =
+                    admin.sql("""
+                            select status || '|' || coalesce(result ->> 'outcome', '')
+                            from northstar.actions where id = :id""").param("id", turn).query(String.class).single();
+            assertThat(turnState)
+                    .as(
+                            "round %d: the turn finished once: its answer used, or dropped as the take over, the"
+                                    + " opt-out or the move came first",
+                            round)
+                    .isIn(
+                            "succeeded|answered",
+                            "succeeded|automation_paused",
+                            "succeeded|contact_opted_out",
+                            "succeeded|stale_entry");
+            boolean answered = turnState.equals("succeeded|answered");
+            assertThat(admin.sql("""
+                            select (select count(*) from northstar.lead_fields where action_id = :turn) || '|'
+                                   || (l.service is not null) || '|'
+                                   || (select count(*) from northstar.events
+                                       where lead_id = :lead and type = 'ai.fields_extracted') || '|'
+                                   || (select count(*) from northstar.messages
+                                       where lead_id = :lead and sender_type = 'ai')
+                            from northstar.leads l where l.id = :lead""")
+                            .param("turn", turn)
+                            .param("lead", lead)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: the answer's field, event and reply all written, or none of them", round)
+                    .isEqualTo(answered ? "1|true|1|1" : "0|false|0|0");
+            assertThat(admin.sql("""
+                            select count(*) from northstar.actions
+                            where lead_id = :lead and type <> 'ai.turn'
+                              and status in ('pending', 'needs_review', 'processing')""").param("lead", lead).query(Integer.class).single())
+                    .as("round %d: nothing left to message the client after the take over and the opt-out", round)
+                    .isZero();
+            assertThat(admin.sql("""
+                            select l.stage || '|' || coalesce(l.previous_stage, '') || '|' || c.needs_human || '|'
+                                   || c.automation_paused || '|' || ct.consent_state
+                            from northstar.leads l
+                            join northstar.conversations c on c.id = l.conversation_id
+                            join northstar.contacts ct on ct.id = l.contact_id
+                            where l.id = :lead""").param("lead", lead).query(String.class).single())
+                    .as(
+                            "round %d: taken over into Needs Human from where it was (flagged), or moved out of it by the"
+                                    + " member afterwards; paused and opted out either way",
+                            round)
+                    .isIn(
+                            "needs_human|qualifying|true|true|opted_out",
+                            "needs_human|scored|true|true|opted_out",
+                            "scored||false|true|opted_out");
+        }
+    }
+
+    /**
+     * Holds the racing paths back so each round leads with a different one: the answer (path 0) in round 0, the engine
+     * in round 1, the take over in round 2, the opt-out in round 3 and the move in round 4. The leader starts at once,
+     * the answer 10 ms later and the others 20 ms later, so the answer races each in turn; every order must finish.
+     */
+    private static void stagger(int round, int path) throws InterruptedException {
+        if (path == round % ROUNDS) return;
+        Thread.sleep(path == 0 ? 10 : 20);
+    }
+
+    /** The client's text, stored and recorded as the inbound job does, then processed by the engine: returns it. */
+    private UUID clientText(UUID tenant, UUID lead, UUID contact, UUID conversation) {
+        UUID message = admin.sql("""
+                        insert into northstar.messages
+                          (tenant_id, conversation_id, direction, sender_type, provider_message_id, type, body, sent_at,
+                           created_at)
+                        values (:t, :c, 'in', 'contact', :wamid, 'text', 'Hi', now(), clock_timestamp())
+                        returning id""")
+                .param("t", tenant)
+                .param("c", conversation)
+                .param("wamid", "wamid.TEST" + UUID.randomUUID())
+                .query(UUID.class)
+                .single();
+        SystemScope.call(tenant, () -> {
+            transactions.executeWithoutResult(status -> events.recordMessageReceived(new EngineEvents.MessageReceived(
+                    "wamid.EVENT" + UUID.randomUUID(),
+                    lead,
+                    EngineEvents.LeadOutcome.JOINED,
+                    UUID.randomUUID(),
+                    contact,
+                    conversation,
+                    message,
+                    "text",
+                    Instant.now())));
+            return null;
+        });
+        UUID event = admin.sql("select id from northstar.events where lead_id = :lead and processed_at is null")
+                .param("lead", lead)
+                .query(UUID.class)
+                .single();
+        job.run(new ProcessEngineEvent(tenant, event));
+        return message;
     }
 
     private UUID message(UUID tenant, UUID lead, String ago) {

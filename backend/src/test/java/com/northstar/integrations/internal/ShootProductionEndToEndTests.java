@@ -8,7 +8,9 @@ import com.northstar.TestData;
 import com.northstar.TestTokens;
 import com.northstar.TestcontainersConfiguration;
 import com.northstar.TestcontainersConfiguration.WhatsAppTestSecrets;
+import com.northstar.ai.AiService;
 import com.northstar.api.LogContext;
+import com.northstar.fakes.FakeAiService;
 import com.northstar.fakes.FakeCall;
 import com.northstar.fakes.FakeClock;
 import com.northstar.fakes.WebhookDelivery;
@@ -27,6 +29,7 @@ import com.northstar.workflow.internal.RecordingActionAlerts;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -61,11 +64,11 @@ import tools.jackson.databind.node.ObjectNode;
  * sections 14 and 17), on its latest revision (1), as a business runs it: created through the API, a number connected
  * as the Phase 2 gate does, the workflow created from the template and published unchanged, the client writing through
  * signed webhooks, and every job the run queues for the business run as the worker would, with the app's own step
- * executors ({@code qualify} and {@code score} skipped as not built) and the fake Cloud API. A timer's job runs ahead of
- * its time; one due in quiet hours moves to their end and fires when run again (P22).
+ * executors ({@code score} skipped as not built) and the fake Cloud API. A timer's job runs ahead of its time; one due
+ * in quiet hours moves to their end and fires when run again (P22).
  *
- * <p>The AI is stood in for until step 4.4: to reach Scored the test writes the lead's required fields as the
- * database owner and records {@code ai.fields_extracted} itself, as 4.4 will. The forced failure of the gate is the
+ * <p>The AI (step 4.4c) is the fake {@code AiService}, scripted per lead: each client message in Qualifying starts a
+ * turn, run here ahead of its 8 seconds, and the fake's answers take the lead to Scored. The forced failure of the gate is the
  * admin's edit of the business's copy (a follow-up's test text) whose send the fake Cloud API refuses for good. Texts
  * are neutral test values.
  */
@@ -92,6 +95,7 @@ class ShootProductionEndToEndTests {
     private final ExecuteActionHandler actionJob;
     private final WhatsAppNumberConnector connector;
     private final RecordingActionAlerts alerts;
+    private final FakeAiService ai;
     private final TestData data;
     private final JdbcClient admin;
     private final Set<UUID> ran = new HashSet<>();
@@ -111,6 +115,7 @@ class ShootProductionEndToEndTests {
             @Autowired AuditTrail audit,
             @Autowired CredentialStore credentials,
             @Autowired RecordingActionAlerts alerts,
+            @Autowired FakeAiService ai,
             @Autowired PostgresAdmin postgres) {
         this.mvc = mvc;
         this.tokens = tokens;
@@ -123,6 +128,7 @@ class ShootProductionEndToEndTests {
         // The app's own credential store, never closed here: the connector is the 2.11 gate's, until Embedded Signup.
         this.connector = new WhatsAppNumberConnector(jdbc, transactionManager, tenants, audit, credentials);
         this.alerts = alerts;
+        this.ai = ai;
         this.data = new TestData(postgres);
         this.admin = postgres.jdbc();
     }
@@ -132,7 +138,8 @@ class ShootProductionEndToEndTests {
         Business shop = business();
         String phone = phone();
 
-        // The first message, delivered twice by Meta, opens one lead and moves it New → Qualifying.
+        // The first message, delivered twice by Meta, opens one lead and moves it New → Qualifying, whose qualify step
+        // opens the AI's conversation: the message starts one turn, 8 seconds after it.
         WhatsAppPayloads.Inbound first = message(shop, phone, "Hi");
         for (WebhookDelivery delivery : script.twice(first.json(), Duration.ofSeconds(30))) {
             assertThat(webhook(delivery)).hasStatusOk();
@@ -151,6 +158,18 @@ class ShootProductionEndToEndTests {
         assertThat(read.get("origin").stringValue()).isEqualTo("direct");
         assertThat(read.get("openTimers")).hasSize(1);
         assertThat(read.get("openTimers").get(0).get("type").stringValue()).isEqualTo("follow_up");
+        assertThat(turns(lead))
+                .as("one turn for the message, waiting its 8 seconds")
+                .containsExactly("pending|");
+
+        // The AI greets and asks; its reply goes out as the AI's message, for the lead.
+        ai.script(lead, reply("Test question"));
+        runTurns(shop, lead);
+        assertThat(turns(lead)).containsExactly("succeeded|answered");
+        assertThat(aiMessages(lead)).containsExactly("Test question|sent");
+        assertThat(whatsApp.sent())
+                .filteredOn(sent -> sent.tenantId().equals(shop.tenant()))
+                .hasSize(1);
 
         // No reply: revision 1's two follow-ups fire and send nothing, visibly; the lead stays.
         UUID firstAttempt = openTimer(lead);
@@ -162,20 +181,39 @@ class ShootProductionEndToEndTests {
                 .isEmpty();
         assertThat(timer(firstAttempt)).isEqualTo("follow_up|1|done|message_missing");
         assertThat(timer(secondAttempt)).isEqualTo("follow_up|2|done|message_missing");
-        assertThat(whatsApp.sent()).noneMatch(sent -> sent.tenantId().equals(shop.tenant()));
+        assertThat(whatsApp.sent())
+                .as("only the AI's reply")
+                .filteredOn(sent -> sent.tenantId().equals(shop.tenant()))
+                .hasSize(1);
         assertThat(attention(shop, "unsent_follow_up"))
                 .containsExactlyInAnyOrder(
                         "unsent_follow_up|" + secondAttempt + "|acknowledge|" + lead + "|qualifying",
                         "unsent_follow_up|" + firstAttempt + "|acknowledge|" + lead + "|qualifying");
         assertThat(stageOf(shop, lead)).isEqualTo("qualifying");
 
-        // The client's reply starts the follow-ups again.
+        // The client's reply starts the follow-ups again, and the AI takes four of the five required fields from it.
         inbound(shop, phone, "Sorry, I was away");
         drain(shop);
         UUID restarted = openTimer(lead);
         assertThat(timer(restarted)).isEqualTo("follow_up|1|scheduled|");
+        UUID away = latestClientMessage(lead);
+        ai.script(
+                lead,
+                new AiService.Turn(
+                        "Test question two",
+                        List.of(
+                                field("service", JSON.getNodeFactory().stringNode("Product shoot"), away),
+                                field("date", JSON.getNodeFactory().stringNode("2099-03-14"), away),
+                                field("time", JSON.getNodeFactory().stringNode("10:30"), away),
+                                field("location", JSON.getNodeFactory().stringNode("Test studio"), away)),
+                        List.of(),
+                        null));
+        runTurns(shop, lead);
+        assertThat(stageOf(shop, lead)).as("the budget is still missing").isEqualTo("qualifying");
+        assertThat(aiMessages(lead)).containsExactly("Test question|sent", "Test question two|sent");
 
-        // A take over sends the lead to Needs Human and cancels them; the hand back returns it, scheduling nothing.
+        // A take over sends the lead to Needs Human and cancels them; the hand back returns it, scheduling nothing and
+        // replaying no turn.
         UUID conversation =
                 UUID.fromString(lead(shop, lead).get("conversationId").stringValue());
         assertThat(call(HttpMethod.POST, "/api/v1/conversations/" + conversation + "/take-over", shop.owner(), null))
@@ -188,25 +226,32 @@ class ShootProductionEndToEndTests {
         drain(shop);
         assertThat(stageOf(shop, lead)).isEqualTo("qualifying");
         assertThat(openTimers(lead)).as("a hand back schedules nothing again").isEmpty();
+        assertThat(turns(lead)).hasSize(2);
 
-        // The AI's stand-in: with a required field missing the lead stays; with all five it moves to Scored.
-        fields(
-                lead,
-                "service = 'Product shoot', event_date = date '2099-03-14', event_time = time '10:30',"
-                        + " location = 'Test studio'");
-        UUID incomplete = fieldsExtracted(shop, lead);
-        assertThat(outcome(incomplete)).isEqualTo("condition_false");
-        assertThat(stageOf(shop, lead)).isEqualTo("qualifying");
-        fields(lead, "budget_paise = 5000000");
-        UUID complete = fieldsExtracted(shop, lead);
-        assertThat(outcome(complete)).isEqualTo("moved");
+        // The client gives the budget; the AI's answer completes the required fields, needs no reply, and moves the
+        // lead.
+        inbound(shop, phone, "Test budget answer");
         drain(shop);
+        UUID budget = latestClientMessage(lead);
+        ai.script(
+                lead,
+                new AiService.Turn(
+                        null,
+                        List.of(field("budget", JSON.getNodeFactory().numberNode(5_000_000L), budget)),
+                        List.of(),
+                        null));
+        runTurns(shop, lead);
 
         read = lead(shop, lead);
         assertThat(read.get("stage").stringValue()).isEqualTo("scored");
         assertThat(read.get("stageName").stringValue()).isEqualTo("Scored");
         assertThat(read.get("closedAt").isNull()).isTrue();
         assertThat(read.get("openTimers")).as("Scored has no timers").isEmpty();
+        assertThat(admin.sql("""
+                        select service || '|' || event_date || '|' || to_char(event_time, 'HH24:MI') || '|' || location
+                               || '|' || budget_paise
+                        from northstar.leads where id = :id""").param("id", lead).query(String.class).single())
+                .isEqualTo("Product shoot|2099-03-14|10:30|Test studio|5000000");
         assertThat(stageChanges(shop, lead))
                 .containsExactly(
                         "created|contact|>new",
@@ -215,9 +260,14 @@ class ShootProductionEndToEndTests {
                         "hand_back|staff|needs_human>qualifying",
                         "exit|ai|qualifying>scored");
         assertThat(steps(lead))
-                .as(
-                        "the app's own executors, qualify (4.4) and score (4.6) not built yet; the hand back runs none again")
-                .containsExactly("qualify|skipped|not_built", "score|skipped|not_built");
+                .as("the app's own executors: qualify opens the conversation; score is not built yet (4.6); the hand"
+                        + " back runs none again")
+                .containsExactly("qualify|finished|", "score|skipped|not_built");
+        assertThat(turns(lead)).containsExactly("succeeded|answered", "succeeded|answered", "succeeded|answered");
+        assertThat(aiMessages(lead)).as("the last turn sent nothing").hasSize(2);
+        assertThat(ai.callsFor(lead)).hasSize(3);
+        assertThat(ai.unscriptedCalls())
+                .noneMatch(call -> call.request().leadId().equals(lead));
         assertThat(queuedLeft(shop)).as("every job the run queued was run").isEmpty();
     }
 
@@ -647,28 +697,52 @@ class ShootProductionEndToEndTests {
         }
     }
 
-    // The AI's stand-in (until step 4.4)
+    // The AI (step 4.4c), answered by the fake
 
-    private void fields(UUID lead, String assignments) {
-        admin.sql("update northstar.leads set " + assignments + " where id = :id")
-                .param("id", lead)
-                .update();
+    /**
+     * Runs the lead's turns now, ahead of their 8 seconds, as the worker would once they are due: each pending turn is
+     * made due as the database owner, then its job and what it queued run.
+     */
+    private void runTurns(Business business, UUID lead) {
+        List<UUID> due = admin.sql("""
+                        update northstar.actions set next_attempt_at = now()
+                        where lead_id = :lead and type = 'ai.turn' and status = 'pending'
+                        returning id""").param("lead", lead).query(UUID.class).list();
+        assertThat(due).as("a turn to run").isNotEmpty();
+        for (UUID turn : due) {
+            asWorker(() -> actionJob.run(new ExecuteAction(business.tenant(), turn)));
+        }
+        drain(business);
     }
 
-    /** Records ai.fields_extracted for the lead as step 4.4 will, and runs the engine on it; returns the event. */
-    private UUID fieldsExtracted(Business business, UUID lead) {
-        UUID event = admin.sql("""
-                        insert into northstar.events (tenant_id, lead_id, type, dedupe_key, payload)
-                        select tenant_id, id, 'ai.fields_extracted', 'ai.fields_extracted:' || gen_random_uuid(),
-                               jsonb_build_object('action_id', gen_random_uuid(), 'stage_entry_id', stage_entry_id)
-                        from northstar.leads where tenant_id = :t and id = :lead
-                        returning id""")
-                .param("t", business.tenant())
-                .param("lead", lead)
-                .query(UUID.class)
-                .single();
-        asWorker(() -> engineJob.run(new ProcessEngineEvent(business.tenant(), event)));
-        return event;
+    /** The lead's turns, oldest first: status|the result's outcome. */
+    private List<String> turns(UUID lead) {
+        return admin.sql("""
+                        select status || '|' || coalesce(result ->> 'outcome', '')
+                        from northstar.actions where lead_id = :lead and type = 'ai.turn' order by created_at, id""").param("lead", lead).query(String.class).list();
+    }
+
+    /** The AI's messages to the lead's client, oldest first: text|status. */
+    private List<String> aiMessages(UUID lead) {
+        return admin.sql("""
+                        select body || '|' || status from northstar.messages
+                        where lead_id = :lead and sender_type = 'ai' order by created_at, id""").param("lead", lead).query(String.class).list();
+    }
+
+    private UUID latestClientMessage(UUID lead) {
+        return admin.sql("""
+                        select m.id from northstar.messages m
+                        join northstar.leads l on l.tenant_id = m.tenant_id and l.conversation_id = m.conversation_id
+                        where l.id = :lead and m.direction = 'in'
+                        order by m.created_at desc, m.id desc limit 1""").param("lead", lead).query(UUID.class).single();
+    }
+
+    private static AiService.Turn reply(String text) {
+        return new AiService.Turn(text, List.of(), List.of(), null);
+    }
+
+    private static AiService.ExtractedField field(String name, JsonNode value, UUID source) {
+        return new AiService.ExtractedField(name, value, new BigDecimal("0.95"), source);
     }
 
     // The API
@@ -780,13 +854,6 @@ class ShootProductionEndToEndTests {
         return admin.sql("""
                         select step_type || '|' || status || '|' || coalesce(reason, '')
                         from northstar.step_runs where lead_id = :lead order by created_at, id""").param("lead", lead).query(String.class).list();
-    }
-
-    private String outcome(UUID event) {
-        return admin.sql("select coalesce(outcome, '') from northstar.events where id = :id")
-                .param("id", event)
-                .query(String.class)
-                .single();
     }
 
     private long count(String sql, Object id) {

@@ -47,11 +47,15 @@ public interface LeadQualification {
         }
     }
 
+    /** The AI's turns in a stage entry when the {@code qualify} step sets no {@code max_turns} (step 4.4c). */
+    int DEFAULT_MAX_TURNS = 20;
+
     /**
-     * A {@code qualify} step's settings (section 15): its questions, its required fields, and its language and tone
-     * (null: not set). The business's own text: never logged.
+     * A {@code qualify} step's settings (section 15): its questions, its required fields, its language and tone (null:
+     * not set), and since step 4.4c its {@code max_turns} ({@value #DEFAULT_MAX_TURNS} when not set). The business's own
+     * text: never logged.
      */
-    record Settings(List<String> questions, List<String> requiredFields, String language, String tone) {
+    record Settings(List<String> questions, List<String> requiredFields, String language, String tone, int maxTurns) {
 
         /** No {@code qualify} step, or one with no settings. */
         public static final Settings NONE = new Settings(List.of(), List.of(), null, null);
@@ -59,12 +63,18 @@ public interface LeadQualification {
         public Settings {
             questions = List.copyOf(questions);
             requiredFields = List.copyOf(requiredFields);
+            if (maxTurns < 1) throw new IllegalArgumentException("max_turns is at least 1");
+        }
+
+        /** Settings with the default {@code max_turns}. */
+        public Settings(List<String> questions, List<String> requiredFields, String language, String tone) {
+            this(questions, requiredFields, language, tone, DEFAULT_MAX_TURNS);
         }
 
         @Override
         public String toString() {
             return "LeadQualification.Settings[questions=" + questions.size() + ", requiredFields=" + requiredFields
-                    + "]";
+                    + ", maxTurns=" + maxTurns + "]";
         }
     }
 }
