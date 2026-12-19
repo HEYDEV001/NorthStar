@@ -14,6 +14,7 @@ import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
 import com.northstar.workflow.DependentActions;
+import com.northstar.workflow.HoldingMessages;
 import com.northstar.workflow.NewAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
@@ -34,6 +35,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>An action for an opted-out contact is created cancelled (step 2.5); the send handler hears of it in this same
  * transaction and marks the message failed with {@code contact_opted_out}.
+ *
+ * <p>Since step 4.7 a member's message to the contact (a reply, an edited send or its resend) withdraws the contact's
+ * holding messages not yet sent ({@link HoldingMessages}), in the same transaction.
  */
 @Service
 class WhatsAppMessageQueue implements WhatsAppMessages {
@@ -55,6 +59,7 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
     private final OutboundMessages messages;
     private final Actions actions;
     private final DependentActions dependents;
+    private final HoldingMessages holding;
     private final TenantDirectory tenants;
     private final AuditTrail audit;
     private final TransactionTemplate transactions;
@@ -63,12 +68,14 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
             OutboundMessages messages,
             Actions actions,
             DependentActions dependents,
+            HoldingMessages holding,
             TenantDirectory tenants,
             AuditTrail audit,
             PlatformTransactionManager transactionManager) {
         this.messages = messages;
         this.actions = actions;
         this.dependents = dependents;
+        this.holding = holding;
         this.tenants = tenants;
         this.audit = audit;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -180,15 +187,17 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     null,
                     message.recipientContactId()));
             if (message.stored() && message.afterOptOut()) audit.record(SENT_AFTER_OPT_OUT, "messages", messageId);
+            int withdrawn = withdrawHolding(message);
             log.info(
                     "whatsapp.send.staff_reply_queued message_id={} action_id={} created={} status={} after_opt_out={}"
-                            + " reopened={}",
+                            + " reopened={} holding_withdrawn={}",
                     messageId,
                     created.action().id(),
                     message.stored(),
                     created.action().status(),
                     message.afterOptOut(),
-                    message.reopened());
+                    message.reopened(),
+                    withdrawn);
             return new Queued(messageId, created.action(), message.stored());
         });
     }
@@ -218,16 +227,18 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     lead.step(),
                     lead.timerId()));
             if (message.stored() && message.afterOptOut()) audit.record(SENT_AFTER_OPT_OUT, "messages", messageId);
+            int withdrawn = withdrawHolding(message);
             log.info(
                     "whatsapp.send.edit_queued message_id={} action_id={} lead_id={} replaces_action_id={} created={}"
-                            + " status={} after_opt_out={}",
+                            + " status={} after_opt_out={} holding_withdrawn={}",
                     messageId,
                     created.action().id(),
                     lead.leadId(),
                     lead.step() == null ? null : lead.step().replaces(),
                     created.created(),
                     created.action().status(),
-                    message.afterOptOut());
+                    message.afterOptOut(),
+                    withdrawn);
             return new Queued(messageId, created.action(), created.created());
         });
     }
@@ -256,18 +267,30 @@ class WhatsAppMessageQueue implements WhatsAppMessages {
                     lead.step(),
                     lead.timerId()));
             if (message.stored() && message.afterOptOut()) audit.record(SENT_AFTER_OPT_OUT, "messages", messageId);
+            int withdrawn = withdrawHolding(message);
             log.info(
                     "whatsapp.send.resend_queued message_id={} action_id={} lead_id={} replaces_action_id={} created={}"
-                            + " status={} after_opt_out={}",
+                            + " status={} after_opt_out={} holding_withdrawn={}",
                     messageId,
                     created.action().id(),
                     lead.leadId(),
                     lead.step() == null ? null : lead.step().replaces(),
                     created.created(),
                     created.action().status(),
-                    message.afterOptOut());
+                    message.afterOptOut(),
+                    withdrawn);
             return new Queued(messageId, created.action(), created.created());
         });
+    }
+
+    /**
+     * A member's new message to the contact withdraws the contact's holding messages not yet sent (step 4.7,
+     * workflow-spec.md section 11), in the same transaction, after the contact and conversation locks the message took.
+     * A repeat of the same request stores nothing and withdraws nothing more.
+     */
+    private int withdrawHolding(OutboundMessages.StaffReplyQueued message) {
+        if (!message.stored() || message.recipientContactId() == null) return 0;
+        return holding.withdrawForMemberMessage(message.recipientContactId());
     }
 
     @Override

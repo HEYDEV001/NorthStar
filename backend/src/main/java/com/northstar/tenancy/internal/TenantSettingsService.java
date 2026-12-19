@@ -9,6 +9,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -27,6 +28,8 @@ class TenantSettingsService implements TenantSettings {
     private static final String APPROVAL_MODE = "select approval_mode from northstar.tenants where id = ?";
 
     private static final String VOICE = "select name, brand_tone, locale from northstar.tenants where id = ?";
+
+    private static final String LOCALE = "select locale from northstar.tenants where id = ?";
 
     // tenants_quiet_hours_shape: null, or a start and an end in HH:MM.
     private static final String QUIET_HOURS =
@@ -88,6 +91,16 @@ class TenantSettingsService implements TenantSettings {
                         new BusinessVoice(row.getString("name"), row.getString("brand_tone"), row.getString("locale")))
                 .optional()
                 .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));
+    }
+
+    @Override
+    public String locale() {
+        return jdbc.sql(LOCALE)
+                .param(TenantScope.require().tenantId())
+                .query((row, index) -> Optional.ofNullable(row.getString("locale")))
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"))
+                .orElse(null);
     }
 
     private static List<String> keywords(Array array) throws SQLException {

@@ -297,7 +297,7 @@ class AiTurnRunner {
 
         boolean replied = false;
         if (handOver != null) {
-            // A hand-over sends no reply: a person answers (the holding message is step 4.7's).
+            // A hand-over sends no reply: a person answers, and the engine's move sends the holding message (4.7).
             events.recordEscalation(
                     new EngineEvents.Escalation(payload.leadId(), offer.stageEntryId(), request.actionId(), handOver));
         } else {
