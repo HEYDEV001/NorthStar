@@ -91,6 +91,11 @@ class ModuleDependencyTests {
         // Step 4.2: the AI's checks read the lead from workflow, the conversation, consent and messages from contacts,
         // and the automation switch from tenancy.
         assertThat(graph.get("ai")).contains("workflow", "contacts", "tenancy");
+        // Step 4.8: the score dashboard in reporting reads leads through workflow, a member's messages through contacts
+        // and the timezone from tenancy; reporting sits above them all, and none of them depends on it.
+        assertThat(graph.get("reporting")).contains("workflow", "contacts", "tenancy", "api");
+        for (String below : List.of("tenancy", "contacts", "workflow", "integrations", "crm", "ai"))
+            assertThat(graph.getOrDefault(below, Set.of())).as(below).doesNotContain("reporting");
     }
 
     /** LLM provider SDKs: only the ai module may use one (CLAUDE.md; integration-specs.md section 6). */

@@ -2,8 +2,10 @@ package com.northstar.crm.internal;
 
 import com.northstar.api.NotFoundException;
 import com.northstar.crm.internal.LeadResponses.LeadResponse;
+import com.northstar.crm.internal.LeadResponses.ScoreHistoryPageResponse;
 import com.northstar.crm.internal.LeadResponses.TimelinePageResponse;
 import com.northstar.tenancy.IdempotencyKeyHeader;
+import com.northstar.workflow.LeadScoreReads;
 import com.northstar.workflow.Timeline;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -35,7 +37,8 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>A stage move needs one too ({@link LeadStageMoves}): 200 with the lead after the move, and with the lead as it is
  * now for a repeat. An admin reassigns a lead (200 with the lead) and deletes one (204), each with a key too
  * ({@link LeadAdministrationRequests}, step 3.9a). The timeline is newest first and paged by an opaque cursor: {@code limit} 1 to
- * {@value Timeline#MAX_PAGE} (50 by default), {@code cursor} the previous page's {@code nextCursor}.
+ * {@value Timeline#MAX_PAGE} (50 by default), {@code cursor} the previous page's {@code nextCursor}. The lead's AI scores
+ * (step 4.8) are paged the same way, newest first, 1 to {@value LeadScoreReads#MAX_HISTORY_PAGE} a page.
  */
 @RestController
 class LeadController {
@@ -101,6 +104,15 @@ class LeadController {
             @RequestParam(required = false) @Size(min = 1, max = 200) String cursor,
             @RequestParam(defaultValue = DEFAULT_LIMIT) @Min(1) @Max(Timeline.MAX_PAGE) int limit) {
         return reads.timeline(leadId, TimelineCursor.decode(leadId, cursor), limit)
+                .orElseThrow(() -> new NotFoundException("lead", leadId));
+    }
+
+    @GetMapping("/leads/{leadId}/score-history")
+    ScoreHistoryPageResponse scoreHistory(
+            @PathVariable UUID leadId,
+            @RequestParam(required = false) @Size(min = 1, max = 200) String cursor,
+            @RequestParam(defaultValue = DEFAULT_LIMIT) @Min(1) @Max(LeadScoreReads.MAX_HISTORY_PAGE) int limit) {
+        return reads.scoreHistory(leadId, ScoreHistoryCursor.decode(leadId, cursor), limit)
                 .orElseThrow(() -> new NotFoundException("lead", leadId));
     }
 }
