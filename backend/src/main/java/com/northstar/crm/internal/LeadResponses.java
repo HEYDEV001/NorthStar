@@ -3,6 +3,7 @@ package com.northstar.crm.internal;
 import com.northstar.contacts.ManualContacts.ContactView;
 import com.northstar.workflow.LeadEntry;
 import com.northstar.workflow.LeadEntry.LeadView;
+import com.northstar.workflow.LeadScoreReads;
 import com.northstar.workflow.LeadTasks;
 import com.northstar.workflow.LeadTimers;
 import com.northstar.workflow.Timeline;
@@ -168,6 +169,18 @@ final class LeadResponses {
         @Override
         public String toString() {
             return "ContactResponse[id=" + id + ", consentState=" + consentState + "]";
+        }
+    }
+
+    /** A page of the lead's AI scores, newest first (step 4.8, workflow-spec.md section 11). */
+    record ScoreHistoryPageResponse(List<ScoreHistoryItemResponse> items, String nextCursor) {}
+
+    /** One AI score: never its model or prompt version. */
+    record ScoreHistoryItemResponse(UUID id, int score, String band, List<String> reasons, Instant createdAt) {
+
+        static ScoreHistoryItemResponse of(LeadScoreReads.HistoryEntry entry) {
+            return new ScoreHistoryItemResponse(
+                    entry.id(), entry.score(), entry.band(), entry.reasons(), entry.createdAt());
         }
     }
 }

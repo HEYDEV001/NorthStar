@@ -1,14 +1,18 @@
 package com.northstar.contacts.internal;
 
 import com.northstar.contacts.ContactMessages;
+import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -16,7 +20,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * {@link ContactMessages} (steps 4.2 and 4.3b). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7).
+ * {@link ContactMessages} (steps 4.2, 4.3b and 4.8). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7).
  * MANDATORY: it joins the caller's transaction.
  */
 @Service
@@ -52,6 +56,16 @@ class ContactMessagesService implements ContactMessages {
             order by created_at desc, id desc
             limit 1""";
 
+    // Each conversation with its time, then whether a member's message reached WhatsApp in it since then
+    // (messages_staff_by_conversation). The arrays come as texts, as JdbcClient binds them.
+    static final String MEMBER_MESSAGE_SINCE = """
+            select x.conversation_id
+            from unnest(cast(? as uuid[]), cast(? as timestamptz[])) as x(conversation_id, since)
+            where exists (
+              select from northstar.messages m
+              where m.tenant_id = ? and m.conversation_id = x.conversation_id and m.sender_type = 'staff'
+                and m.status in ('sent', 'delivered', 'read') and m.created_at >= x.since)""";
+
     private final JdbcClient jdbc;
 
     ContactMessagesService(JdbcClient jdbc) {
@@ -68,6 +82,25 @@ class ContactMessagesService implements ContactMessages {
                 .param(messageId)
                 .query(Boolean.class)
                 .single());
+    }
+
+    @Override
+    public Set<UUID> withMemberMessageSince(Map<UUID, Instant> sinceByConversation) {
+        Objects.requireNonNull(sinceByConversation, "sinceByConversation");
+        TenantContext context = TenantScope.require();
+        if (context.role() != Role.ADMIN && context.role() != Role.STAFF) {
+            throw new IllegalStateException("Only members read whether a member has written");
+        }
+        if (sinceByConversation.isEmpty()) return Set.of();
+        List<Map.Entry<UUID, Instant>> entries = List.copyOf(sinceByConversation.entrySet());
+        return new HashSet<>(jdbc.sql(MEMBER_MESSAGE_SINCE)
+                .param(entries.stream().map(e -> e.getKey().toString()).toArray(String[]::new))
+                .param(entries.stream()
+                        .map(e -> Objects.requireNonNull(e.getValue(), "since").toString())
+                        .toArray(String[]::new))
+                .param(context.tenantId())
+                .query(UUID.class)
+                .list());
     }
 
     @Override
