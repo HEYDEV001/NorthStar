@@ -46,6 +46,12 @@ public interface ClientMessages {
     String WINDOW_CLOSED_NO_TEMPLATE = "window_closed_no_template";
 
     /**
+     * {@link Choice#TEXT_IN_WINDOW} found the 24-hour window closed (2 minutes or less left): nothing is queued (step
+     * 4.7's holding message).
+     */
+    String WINDOW_CLOSED = "window_closed";
+
+    /**
      * A step's message as its config writes it (format v2's {@code message}, section 15): the business's own text, one
      * of its templates, or both. Message text: never logged, so toString shows none of it.
      */
@@ -84,10 +90,14 @@ public interface ClientMessages {
         }
     }
 
-    /** What to queue: chosen by the window now (text first inside it, the template outside it), or the template. */
+    /**
+     * What to queue: chosen by the window now (text first inside it, the template outside it), the template, or (step
+     * 4.7) the text only while the window is open, else nothing.
+     */
     enum Choice {
         BY_WINDOW,
-        TEMPLATE
+        TEMPLATE,
+        TEXT_IN_WINDOW
     }
 
     /** Who a send is from: the message's sender_type (step 4.4b). */
@@ -255,10 +265,13 @@ public interface ClientMessages {
      * it) the text, or the template if there is no text; outside it the template, or the text if there is no template,
      * which then fails as {@code window_closed_no_template} when it runs. {@link Choice#TEMPLATE} queues the template
      * whatever the window (W33). The template is looked up by name and language and its values checked against its
-     * variables now; its status is read when the send runs (W34). Queueing the same key again queues nothing more and
-     * returns the first send (P1). The message is from the send's {@link Sender} (step 4.4b).
+     * variables now; its status is read when the send runs (W34). {@link Choice#TEXT_IN_WINDOW} queues the text inside
+     * the window, as {@link Choice#BY_WINDOW} reads it, and outside it nothing ({@value #WINDOW_CLOSED}), never a
+     * template (step 4.7). Queueing the same key again queues nothing more and returns the first send (P1). The message
+     * is from the send's {@link Sender} (step 4.4b).
      *
-     * @throws IllegalArgumentException for {@link Choice#TEMPLATE} on a message without one
+     * @throws IllegalArgumentException for {@link Choice#TEMPLATE} on a message without one, or
+     *     {@link Choice#TEXT_IN_WINDOW} on one without text
      */
     Result queue(Send send, Message message, Choice choice);
 

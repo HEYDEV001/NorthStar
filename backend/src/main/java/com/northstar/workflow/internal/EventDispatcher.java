@@ -35,7 +35,10 @@ import tools.jackson.databind.json.JsonMapper;
  * the lead to Needs Human. A step action's result, or an AI turn's event, for an earlier stage entry moves nothing. A client's message to a returning contact's lead still in New (step 3.10) moves it on to Qualifying first. Every other event follows the stage's exits ({@link EngineMoves#followExit}), unless automation is paused
  * for the lead's conversation, when nothing moves.
  *
- * <p>Then, for the lead as it now is: the side stages' effects of a move ({@link StageEffects}); while automation runs,
+ * <p>Then, for the lead as it now is: for the AI's hand-over, the client's holding message (step 4.7,
+ * {@link HoldingMessageSender}), before the side stages' effects of a move ({@link StageEffects}) pause the
+ * conversation; after any move, a holding message of a Needs Human entry the lead has left is withdrawn; while
+ * automation runs,
  * an exit waiting for an action already succeeded in the current stage entry (so a result that could not move the lead
  * when it came, while it was paused or away in Needs Human, still does); and the stage entry's steps
  * ({@link StepRunner}), with a fired step's timer's send queued first (step 3.6c), and a move to Junk for a filter rule
@@ -68,6 +71,8 @@ class EventDispatcher {
     private final TimerRows timerRows;
     private final LeadActionCancellation actionCancellation;
     private final ConversationTurns turns;
+    private final HoldingMessageSender holding;
+    private final HoldingMessageWithdrawals withdrawals;
     private final JsonMapper json;
 
     EventDispatcher(
@@ -83,6 +88,8 @@ class EventDispatcher {
             TimerRows timerRows,
             LeadActionCancellation actionCancellation,
             ConversationTurns turns,
+            HoldingMessageSender holding,
+            HoldingMessageWithdrawals withdrawals,
             JsonMapper json) {
         this.moves = moves;
         this.rows = rows;
@@ -96,6 +103,8 @@ class EventDispatcher {
         this.timerRows = timerRows;
         this.actionCancellation = actionCancellation;
         this.turns = turns;
+        this.holding = holding;
+        this.withdrawals = withdrawals;
         this.json = json;
     }
 
@@ -225,6 +234,11 @@ class EventDispatcher {
         if (now == null) return;
         cancelTimers(leadId, event, payload, outcome);
         if (outcome == EventOutcome.MOVED) {
+            if (EngineEventsService.ESCALATION.equals(event.type()) && ConfigFormatV1.NEEDS_HUMAN.equals(now.stage())) {
+                // The AI's hand-over (step 4.7, W8): the client's holding message, queued before Needs Human's effects
+                // pause the conversation, as queueing refuses automated sends to a paused one.
+                holding.queue(leadId, before.stage(), now);
+            }
             effects.afterMove(leadId, before.stage(), now.stage(), now);
             leftEntry(leadId, now);
         } else if (outcome == EventOutcome.MEMBER_MOVE) {
@@ -347,14 +361,16 @@ class EventDispatcher {
     /**
      * After a move, what belonged to the stage entries the lead is no longer in: their timers (section 8), and, unless
      * the lead is now in Needs Human (whose hand back restores the entry it left), their actions still waiting for
-     * review, cancelled as {@value LeadActionCancellation#STAGE_CHANGED} (step 3.7b, section 9). Timers come before
-     * actions in the lock order.
+     * review, cancelled as {@value LeadActionCancellation#STAGE_CHANGED} (step 3.7b, section 9). Then a holding message
+     * of a Needs Human entry the lead has left that is not yet sent (step 4.7). Timers come before actions in the lock
+     * order.
      */
     private void leftEntry(UUID leadId, EngineEventRows.LeadRef now) {
         timers.cancelOutsideEntry(leadId, now.stageEntryId());
         if (!ConfigFormatV1.NEEDS_HUMAN.equals(now.stage())) {
             actionCancellation.cancelWaitingOutsideEntry(leadId, now.stageEntryId());
         }
+        withdrawals.withdrawOutsideEntry(leadId, now.stageEntryId());
     }
 
     private static boolean actsOnTimer(EventOutcome outcome) {

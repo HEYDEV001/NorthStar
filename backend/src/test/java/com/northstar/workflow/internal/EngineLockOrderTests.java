@@ -9,6 +9,7 @@ import com.northstar.ai.AiService;
 import com.northstar.api.ApiException;
 import com.northstar.contacts.ContactConsent;
 import com.northstar.contacts.ConversationControl;
+import com.northstar.contacts.OutboundContent;
 import com.northstar.fakes.FakeAiService;
 import com.northstar.fakes.FakeCall;
 import com.northstar.fakes.Gate;
@@ -87,7 +88,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * against the engine, a take over and an opt-out. Since step 4.4c also an AI turn applying its answer (the contact
  * shared, the conversation, the lead, then its fields, its reply and its event), against the engine, a take over, an
  * opt-out (the contact, then its actions) and a member's stage move (the lead). Since step 4.6b also an AI score
- * applying its answer (the contact shared, the conversation, the lead, then its history row), against the same four.
+ * applying its answer (the contact shared, the conversation, the lead, then its history row), against the same four. Since
+ * step 4.7 also the engine handling the AI's hand-over (the contact shared, the conversation, the lead, then the
+ * holding message and its send, then the conversation's pause) against a member's reply (the contact shared, the
+ * conversation, its send, then the contact's holding messages), a take over, an opt-out and a member's stage move.
  * Each path takes its locks in the same
  * order, so none deadlocks: every one finishes, and the engine's event gets exactly one outcome.
  */
@@ -1530,6 +1534,172 @@ class EngineLockOrderTests {
                             "needs_human|qualifying|true|true|opted_out",
                             "needs_human|scored|true|true|opted_out",
                             "scored||false|true|opted_out");
+        }
+    }
+
+    /**
+     * Step 4.7: the engine handling the AI's hand-over (the contact shared, the conversation, the lead, then the holding
+     * message and its send, then the conversation's pause), a member's reply to the client (the contact shared, the
+     * conversation, the reply and its send, then the contact's holding messages and their messages), a take over, an
+     * opt-out and an admin's forced move.
+     */
+    @Test
+    void anAiHandOverItsHoldingMessageAMembersReplyATakeOverAnOptOutAndAMemberMoveOnOneLeadNeverDeadlock()
+            throws Exception {
+        // Jobs run on worker threads with no web request; Spring's test support binds one to the test thread.
+        RequestContextHolder.resetRequestAttributes();
+        for (int round = 0; round < ROUNDS; round++) {
+            TestData.Member owner = data.member("admin");
+            UUID tenant = owner.tenantId();
+            UUID version = data.workflow(tenant, QUALIFY_CONFIG).versionId();
+            UUID contact = data.contact(tenant);
+            UUID conversation = data.conversation(tenant, contact, null);
+            admin.sql("""
+                            update northstar.conversations
+                            set last_inbound_at = now() - interval '1 hour',
+                                last_contact_message_at = now() - interval '1 hour'
+                            where id = :id""").param("id", conversation).update();
+            UUID lead = data.lead(tenant, version, contact, conversation, null);
+            UUID entry = UUID.randomUUID();
+            admin.sql("update northstar.leads set stage = 'qualifying', stage_entry_id = :entry where id = :id")
+                    .param("entry", entry)
+                    .param("id", lead)
+                    .update();
+            // A turn has handed the lead over: its event waits for the engine.
+            UUID turn = UUID.randomUUID();
+            SystemScope.call(
+                    tenant,
+                    () -> transactions.execute(status ->
+                            events.recordEscalation(new EngineEvents.Escalation(lead, entry, turn, "complaint"))));
+            UUID escalation = admin.sql("select id from northstar.events where payload ->> 'action_id' = :turn")
+                    .param("turn", turn.toString())
+                    .query(UUID.class)
+                    .single();
+            int leadVersion = admin.sql("select version from northstar.leads where id = :id")
+                    .param("id", lead)
+                    .query(Integer.class)
+                    .single();
+            TenantContext asOwner = new TenantContext(tenant, owner.userId(), Role.ADMIN);
+            List<String> moved = new CopyOnWriteArrayList<>();
+            List<String> replied = new CopyOnWriteArrayList<>();
+            int first = round;
+
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<?>> racing = List.of(
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 0);
+                        // The engine: the move to Needs Human, the holding message, then the conversation's pause.
+                        job.run(new ProcessEngineEvent(tenant, escalation));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 1);
+                        try {
+                            // A member's reply, which withdraws the contact's holding messages not yet sent.
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> whatsApp.queueStaffReply(
+                                            conversation, new OutboundContent.Text("Test reply"), "test-reply-key"));
+                            replied.add("queued");
+                        } catch (ApiException refused) {
+                            // The opt-out came first: no deadlock.
+                            replied.add(refused.code());
+                        }
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 2);
+                        // As the inbox's take over does (its audit entry aside).
+                        TenantScope.call(
+                                asOwner,
+                                () -> transactions.execute(status -> {
+                                    ConversationControl.TakeOver taken = control.takeOver(conversation);
+                                    int cancelled = whatsApp.cancelQueuedSends(
+                                            taken.queuedAutomatedMessages(),
+                                            EngineEvents.StaffActionKind.TAKE_OVER.reason());
+                                    return events.recordStaffAction(new EngineEvents.StaffAction(
+                                            EngineEvents.StaffActionKind.TAKE_OVER,
+                                            conversation,
+                                            taken.contactId(),
+                                            taken.takenOverByMembershipId(),
+                                            cancelled,
+                                            taken.takenOverAt(),
+                                            taken.takenOverAt()));
+                                }));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 3);
+                        // As the inbound job's opt-out does: the contact's consent (locked), then its actions.
+                        SystemScope.call(
+                                tenant,
+                                () -> transactions.execute(status -> {
+                                    consent.recordOptOut(contact, Instant.now());
+                                    return cancellation.cancelForOptedOutContact(contact);
+                                }));
+                        return null;
+                    }),
+                    threads.submit(() -> {
+                        start.await(30, TimeUnit.SECONDS);
+                        stagger(first, 4);
+                        try {
+                            // An admin's forced move: the lead, checked against the version read (P7).
+                            TenantScope.call(
+                                    asOwner,
+                                    () -> transactions.execute(status ->
+                                            moves.move(lead, "scored", leadVersion, MoveReason.CLIENT_REQUEST, true)));
+                            moved.add("moved");
+                        } catch (ApiException refused) {
+                            // The engine's move to Needs Human changed the lead first: no deadlock.
+                            moved.add(refused.code());
+                        }
+                        return null;
+                    }));
+            start.countDown();
+            for (Future<?> path : racing) path.get(60, TimeUnit.SECONDS);
+            // Whatever the race left: the lead's remaining events (the take over's, the move's).
+            job.run(new ProcessEngineEvent(tenant, escalation));
+
+            assertThat(admin.sql("select count(*) from northstar.events where lead_id = :lead and processed_at is null")
+                            .param("lead", lead)
+                            .query(Integer.class)
+                            .single())
+                    .as("round %d: every event processed", round)
+                    .isZero();
+            assertThat(moved).as("round %d", round).singleElement().isIn("moved", "stale_lead");
+            assertThat(replied).as("round %d", round).singleElement().isIn("queued", "contact_opted_out");
+            assertThat(admin.sql("""
+                            select count(*) from northstar.actions
+                            where lead_id = :lead and idempotency_key like 'holding:%'""").param("lead", lead).query(Integer.class).single())
+                    .as("round %d: at most one holding message for the hand-over", round)
+                    .isLessThanOrEqualTo(1);
+            assertThat(admin.sql("""
+                            select count(*) from northstar.messages
+                            where lead_id = :lead and sender_type = 'system' and status <> 'failed'""").param("lead", lead).query(Integer.class).single())
+                    .as("round %d: a holding message is withdrawn or cancelled, never left to go out", round)
+                    .isZero();
+            assertThat(admin.sql("""
+                            select count(*) from northstar.actions
+                            where recipient_contact_id = :contact
+                              and status in ('pending', 'needs_review', 'processing', 'paused')""")
+                            .param("contact", contact)
+                            .query(Integer.class)
+                            .single())
+                    .as("round %d: nothing left to message the client after the take over and the opt-out", round)
+                    .isZero();
+            assertThat(admin.sql("""
+                            select c.automation_paused || '|' || ct.consent_state
+                            from northstar.conversations c join northstar.contacts ct on ct.id = c.contact_id
+                            where c.id = :id""")
+                            .param("id", conversation)
+                            .query(String.class)
+                            .single())
+                    .as("round %d: taken over and opted out", round)
+                    .isEqualTo("true|opted_out");
         }
     }
 

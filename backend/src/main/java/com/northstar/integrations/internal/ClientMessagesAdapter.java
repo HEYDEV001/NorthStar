@@ -57,8 +57,16 @@ class ClientMessagesAdapter implements ClientMessages {
         if (choice == Choice.TEMPLATE && message.template() == null) {
             throw new IllegalArgumentException("A message without a template cannot send one");
         }
+        if (choice == Choice.TEXT_IN_WINDOW && message.text() == null) {
+            throw new IllegalArgumentException("A message without text cannot send it");
+        }
         // The engine already holds the conversation's lock, so this holds until it commits.
         if (conversations.automationPaused(send.conversationId())) return new Refused(AUTOMATION_PAUSED);
+        // Text only, inside the window (step 4.7): read with the sender's margin, as the send reads it when it runs.
+        if (choice == Choice.TEXT_IN_WINDOW
+                && !outbound.windowOpen(send.conversationId(), WhatsAppSendHandler.WINDOW_SAFETY_MARGIN)) {
+            return new Refused(WINDOW_CLOSED);
+        }
         return queueMessage(send, message, choice, false);
     }
 
@@ -173,6 +181,7 @@ class ClientMessagesAdapter implements ClientMessages {
      * message has when it has one. Read with the sender's margin, as the send reads it when it runs.
      */
     private boolean useTemplate(Send send, Message message, Choice choice) {
+        if (choice == Choice.TEXT_IN_WINDOW) return false;
         if (choice == Choice.TEMPLATE || message.text() == null) return true;
         if (message.template() == null) return false;
         return !outbound.windowOpen(send.conversationId(), WhatsAppSendHandler.WINDOW_SAFETY_MARGIN);

@@ -37,6 +37,12 @@ public interface TenantSettings {
     BusinessVoice voice();
 
     /**
+     * The business's own locale as stored (null: not set), for the language of the holding message on the AI's
+     * hand-over (step 4.7, workflow-spec.md section 11). The business's text, so it is never logged.
+     */
+    String locale();
+
+    /**
      * The business's name, and its own tone and locale as stored (null: not set). The business's text, so toString
      * leaves it out.
      */
