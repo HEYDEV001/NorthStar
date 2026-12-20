@@ -813,7 +813,7 @@ class InboundWhatsAppJobTests {
     // Types
 
     @Test
-    void mediaAndLocationsAreStoredWithTheirCaptionOrNoBodyAndNothingIsDownloaded() {
+    void mediaAndLocationsAreStoredWithTheirCaptionOrNoBodyAndOnlyTheImageQueuesADownload() {
         Business business = business();
         run(
                 business.tenant(),
@@ -841,8 +841,17 @@ class InboundWhatsAppJobTests {
                         .param("c", conversation)
                         .query(Long.class)
                         .single())
-                .as("no media is fetched or stored until step 4.5")
+                .as("the inbound job stores no file: its download action does (step 4.5a, MediaDownloadTests)")
                 .isZero();
+        assertThat(admin.sql("""
+                                select m.type from northstar.actions a
+                                join northstar.messages m on a.idempotency_key = 'media:' || m.id
+                                where a.tenant_id = :t and a.type = 'whatsapp.media_download'""")
+                        .param("t", business.tenant())
+                        .query(String.class)
+                        .list())
+                .as("one download, for the image; none for the location or the button reply")
+                .containsExactly("image");
     }
 
     // Status rows

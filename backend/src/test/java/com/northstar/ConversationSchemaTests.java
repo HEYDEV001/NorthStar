@@ -250,7 +250,7 @@ class ConversationSchemaTests {
     }
 
     @Test
-    void providerIdAndMediaPathAreSetOnce() {
+    void providerIdAndMediaPathTypeAndSizeAreSetOnce() {
         UUID tenant = data.tenant();
         UUID conversation = data.conversation(tenant, data.contact(tenant), null);
         UUID message = insertQueued(tenant, conversation);
@@ -259,12 +259,10 @@ class ConversationSchemaTests {
 
         assertThat(updateAsSystem(tenant, message, "provider_message_id = '" + wamid + "', status = 'sent'"))
                 .isOne();
-        assertThat(updateAsSystem(tenant, message, "media_path = '" + path + "'"))
-                .isOne();
+        String media = "media_path = '" + path + "', media_mime_type = 'image/jpeg', media_bytes = 2048";
+        assertThat(updateAsSystem(tenant, message, media)).isOne();
         assertThat(updateAsSystem(
-                        tenant,
-                        message,
-                        "provider_message_id = '" + wamid + "', media_path = '" + path + "', status = 'delivered'"))
+                        tenant, message, "provider_message_id = '" + wamid + "', " + media + ", status = 'delivered'"))
                 .as("writing the same values again")
                 .isOne();
 
@@ -272,7 +270,10 @@ class ConversationSchemaTests {
                 "provider_message_id = 'wamid.other'",
                 "provider_message_id = null",
                 "media_path = '" + tenant + "/media/other.jpg'",
-                "media_path = null")) {
+                "media_path = null",
+                "media_mime_type = 'image/png'",
+                "media_bytes = 4096",
+                "media_mime_type = null, media_bytes = null")) {
             assertThatThrownBy(() -> updateAsSystem(tenant, message, change))
                     .as(change)
                     .satisfies(refused -> assertThat(sqlState(refused)).isEqualTo("NSM01"));
@@ -286,11 +287,10 @@ class ConversationSchemaTests {
                     .as("as migrator: " + change)
                     .satisfies(refused -> assertThat(sqlState(refused)).isEqualTo("NSM01"));
         }
-        assertThat(admin.sql("select provider_message_id || ' ' || media_path from northstar.messages where id = :id")
-                        .param("id", message)
-                        .query(String.class)
-                        .single())
-                .isEqualTo(wamid + " " + path);
+        assertThat(admin.sql("""
+                                select provider_message_id || ' ' || media_path || ' ' || media_mime_type || ' ' || media_bytes
+                                from northstar.messages where id = :id""").param("id", message).query(String.class).single())
+                .isEqualTo(wamid + " " + path + " image/jpeg 2048");
     }
 
     @Test
@@ -326,7 +326,17 @@ class ConversationSchemaTests {
             {"media_path = '" + UUID.randomUUID() + "/media/x.jpg'", "messages_media_in_tenant_folder"},
             {"media_path = '" + tenant + "/'", "messages_media_in_tenant_folder"},
             {"media_path = '" + tenant + "/../" + UUID.randomUUID() + "/x.jpg'", "messages_media_in_tenant_folder"},
-            {"media_path = 'media/" + tenant + "/x.jpg'", "messages_media_in_tenant_folder"}
+            {"media_path = 'media/" + tenant + "/x.jpg'", "messages_media_in_tenant_folder"},
+            // Step 4.5a: a file's type and size come together, a type is a lower-case base, a size 1 byte to 16 MiB,
+            // and a path needs them.
+            {"media_path = '" + tenant + "/media/x.jpg'", "messages_media_path_described"},
+            {"media_mime_type = 'image/jpeg'", "messages_media_type_and_size"},
+            {"media_bytes = 10", "messages_media_type_and_size"},
+            {"media_mime_type = 'Image/JPEG', media_bytes = 10", "messages_media_type_and_size"},
+            {"media_mime_type = 'audio/ogg; codecs=opus', media_bytes = 10", "messages_media_type_and_size"},
+            {"media_mime_type = 'jpeg', media_bytes = 10", "messages_media_type_and_size"},
+            {"media_mime_type = 'image/jpeg', media_bytes = 0", "messages_media_type_and_size"},
+            {"media_mime_type = 'image/jpeg', media_bytes = 16777217", "messages_media_type_and_size"}
         }) {
             assertThatThrownBy(() -> updateAsAdmin(outbound, invalid[0]))
                     .as("outbound: " + invalid[0])
@@ -347,7 +357,13 @@ class ConversationSchemaTests {
                 .isOne();
         assertThat(updateAsAdmin(outbound, "status = 'failed', error_code = 'template_paused'"))
                 .isOne();
-        assertThat(updateAsAdmin(outbound, "media_path = '" + tenant + "/media/" + UUID.randomUUID() + ".jpg'"))
+        assertThat(updateAsAdmin(
+                        outbound,
+                        "media_path = '" + tenant + "/media/" + UUID.randomUUID()
+                                + ".jpg', media_mime_type = 'image/jpeg', media_bytes = 16777216"))
+                .isOne();
+        assertThat(updateAsAdmin(inbound, "media_mime_type = 'audio/ogg', media_bytes = 1"))
+                .as("a type and size without a path: a file retention has removed")
                 .isOne();
         assertThat(updateAsAdmin(inbound, "body = null")).isOne();
     }
@@ -664,7 +680,9 @@ class ConversationSchemaTests {
                         "delivered_at",
                         "read_at",
                         "provider_message_id",
-                        "media_path");
+                        "media_path",
+                        "media_mime_type",
+                        "media_bytes");
         assertThat(appUserColumns("northstar.message_templates", "UPDATE"))
                 .containsExactlyInAnyOrder(
                         "body",

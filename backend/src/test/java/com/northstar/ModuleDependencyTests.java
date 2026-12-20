@@ -96,6 +96,10 @@ class ModuleDependencyTests {
         assertThat(graph.get("reporting")).contains("workflow", "contacts", "tenancy", "api");
         for (String below : List.of("tenancy", "contacts", "workflow", "integrations", "crm", "ai"))
             assertThat(graph.getOrDefault(below, Set.of())).as(below).doesNotContain("reporting");
+        // Step 4.5a: media storage is shared infrastructure, like jobs: it depends only on tenancy's public API, and
+        // the media download in integrations stores files through it.
+        assertThat(graph.get("storage")).containsExactly("tenancy");
+        assertThat(graph.get("integrations")).contains("storage");
     }
 
     /** LLM provider SDKs: only the ai module may use one (CLAUDE.md; integration-specs.md section 6). */

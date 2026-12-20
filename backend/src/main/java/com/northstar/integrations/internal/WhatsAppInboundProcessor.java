@@ -31,7 +31,7 @@ import org.springframework.stereotype.Component;
  *   <li>its source ({@code direct} until Phase 7), its open lead, its conversation (with the open lead's assignee if
  *       new), the conversation's last inbound time (and, unless the message is a reaction or a system message, the
  *       time the client last wrote, step 2.9b), and the message, which reopens a closed conversation and moves its
- *       latest activity (step 2.9a);
+ *       latest activity (step 2.9a); a voice note or an image also queues its download (step 4.5a, W4);
  *   <li>for an opt-out: the contact opted out ({@code opt_out_at} the first time only), every action that could still
  *       message the contact cancelled, the open lead joined (never a new one opened, and its stage unchanged), and
  *       {@code optout.received} recorded instead of {@code message.received};
@@ -110,6 +110,7 @@ class WhatsAppInboundProcessor {
     private final WhatsAppStatusProcessor statuses;
     private final WhatsAppAccountUpdateProcessor accountUpdates;
     private final WhatsAppTemplateUpdateProcessor templateUpdates;
+    private final WhatsAppMediaDownloads mediaDownloads;
 
     WhatsAppInboundProcessor(
             WebhookEventProcessing rows,
@@ -120,7 +121,8 @@ class WhatsAppInboundProcessor {
             EngineEvents events,
             WhatsAppStatusProcessor statuses,
             WhatsAppAccountUpdateProcessor accountUpdates,
-            WhatsAppTemplateUpdateProcessor templateUpdates) {
+            WhatsAppTemplateUpdateProcessor templateUpdates,
+            WhatsAppMediaDownloads mediaDownloads) {
         this.rows = rows;
         this.contacts = contacts;
         this.consent = consent;
@@ -130,6 +132,7 @@ class WhatsAppInboundProcessor {
         this.statuses = statuses;
         this.accountUpdates = accountUpdates;
         this.templateUpdates = templateUpdates;
+        this.mediaDownloads = mediaDownloads;
     }
 
     /** Runs inside the caller's transaction. */
@@ -180,6 +183,8 @@ class WhatsAppInboundProcessor {
         if (message.mayOpenLead()) contacts.recordContactMessageAt(conversation.id(), message.sentAt());
         InboundContacts.StoredInbound stored = contacts.storeInbound(conversation.id(), message.toStored());
         UUID messageId = stored.messageId();
+        // A voice note or an image is downloaded and stored by its own action (step 4.5a, W4), lead or not.
+        mediaDownloads.queue(messageId, message.type());
         if (optOut) {
             return optOut(webhookEventId, message, contact, conversation.id(), messageId, stored.reopened(), open);
         }

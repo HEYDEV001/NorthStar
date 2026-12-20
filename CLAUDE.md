@@ -70,6 +70,7 @@ cd frontend && npm run dev                 # local app on :5173
 # database (roles first, once per environment and after `supabase db reset`: db/bootstrap/README.md)
 docker exec -i supabase_db_NorthStar psql -U postgres -d postgres -v ON_ERROR_STOP=1 < db/bootstrap/roles.sql
 cd backend && ./mvnw initialize flyway:migrate   # as migrator, against the DB in .env.local (initialize loads it)
+docker exec -i supabase_db_NorthStar psql -U postgres -d postgres -v ON_ERROR_STOP=1 < db/bootstrap/storage.sql   # the media bucket (4.5a)
 docker exec -i supabase_db_NorthStar psql -U postgres -d postgres < db/bootstrap/verify.sql   # PASS/FAIL per check
 
 # Phase 2 gate, local only (docs/phase2-gate-runbook.md): tools in the backend's test sources; they use only the database

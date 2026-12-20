@@ -50,6 +50,14 @@ class WhatsAppCloudApiConfiguration {
         return new CloudApiWhatsAppAccountReader(http(), baseUrl(baseUrl), version(version), REQUEST_TIMEOUT);
     }
 
+    /** The media download's reader (step 4.5a), on the same base URL, version and timeouts. */
+    @Bean
+    WhatsAppMediaReader whatsAppMediaReader(
+            @Value("${northstar.whatsapp.graph.base-url}") String baseUrl,
+            @Value("${northstar.whatsapp.graph.version}") String version) {
+        return new CloudApiWhatsAppMediaReader(http(), baseUrl(baseUrl), version(version), REQUEST_TIMEOUT);
+    }
+
     /** Never follows a redirect, so the token goes to the configured host only. */
     private static HttpClient http() {
         return HttpClient.newBuilder()

@@ -147,6 +147,26 @@ workers:
         scope: RUN_TIME
         type: GENERAL
         value: none
+      # Inbound voice notes and images (step 4.5a): the private bucket media through Storage's S3 endpoint
+      # (docs/staging-runbook.md, Media storage on staging). The endpoint names the project, so it is typed in the
+      # dashboard; the key pair is encrypted and the worker's alone.
+      - key: NORTHSTAR_MEDIA_STORE
+        scope: RUN_TIME
+        type: GENERAL
+        value: supabase
+      - key: NORTHSTAR_MEDIA_STORE_ENDPOINT
+        scope: RUN_TIME
+        type: GENERAL
+      - key: NORTHSTAR_MEDIA_STORE_REGION
+        scope: RUN_TIME
+        type: GENERAL
+        value: ap-south-1
+      - key: NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID
+        scope: RUN_TIME
+        type: SECRET
+      - key: NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY
+        scope: RUN_TIME
+        type: SECRET
       # No staging frontend before the frontend phase; change it then (roadmap 1.15 note).
       - key: NORTHSTAR_APP_URL
         scope: RUN_TIME

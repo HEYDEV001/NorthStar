@@ -30,13 +30,21 @@ class StagingAppSpecTests {
     private static final Set<String> WEBHOOK_VARIABLES =
             Set.of("NORTHSTAR_WHATSAPP_APP_SECRET", "NORTHSTAR_WHATSAPP_VERIFY_TOKEN");
 
+    /** Media storage (step 4.5a): only the worker stores or reads files, so only it holds the bucket's keys. */
+    private static final Set<String> MEDIA_VARIABLES = Set.of(
+            "NORTHSTAR_MEDIA_STORE",
+            "NORTHSTAR_MEDIA_STORE_ENDPOINT",
+            "NORTHSTAR_MEDIA_STORE_REGION",
+            "NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID",
+            "NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY");
+
     /** What each component reads, exactly: nothing more reaches it. */
     private static final Map<String, Set<String>> VARIABLES = Map.of(
             "api",
             union(APP_VARIABLES, WEBHOOK_VARIABLES),
             "worker",
             union(
-                    APP_VARIABLES,
+                    union(APP_VARIABLES, MEDIA_VARIABLES),
                     Set.of(
                             "NORTHSTAR_WORKER_ENABLED",
                             "NORTHSTAR_EMAIL_PROVIDER",
@@ -61,7 +69,9 @@ class StagingAppSpecTests {
             "SECRETS_DB_PASSWORD",
             "NORTHSTAR_CREDENTIAL_KEYS",
             "NORTHSTAR_WHATSAPP_APP_SECRET",
-            "NORTHSTAR_WHATSAPP_VERIFY_TOKEN");
+            "NORTHSTAR_WHATSAPP_VERIFY_TOKEN",
+            "NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID",
+            "NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY");
 
     /** Tenant credentials are read only in the worker (step 2.1b): its login to them, and the keys that decrypt them. */
     private static final Set<String> CREDENTIAL_VARIABLES = Set.of(
@@ -142,6 +152,31 @@ class StagingAppSpecTests {
         assertThat(variables(components().get("worker")).get("NORTHSTAR_AI_PROVIDER"))
                 .containsEntry("type", "GENERAL")
                 .containsEntry("value", "none");
+    }
+
+    /** Step 4.5a: the worker stores media in Supabase Storage's private bucket; nothing else holds its keys. */
+    @Test
+    void onlyTheWorkerStoresMediaWithItsOwnKeys() {
+        components().forEach((name, component) -> {
+            Set<String> present = new TreeSet<>(variables(component).keySet());
+            present.retainAll(MEDIA_VARIABLES);
+            if (name.equals("worker")) {
+                assertThat(present).as("the worker").containsExactlyInAnyOrderElementsOf(MEDIA_VARIABLES);
+            } else {
+                assertThat(present)
+                        .as(name + ": only the worker stores or reads files")
+                        .isEmpty();
+            }
+        });
+        Map<String, Map<String, Object>> worker = variables(components().get("worker"));
+        assertThat(worker.get("NORTHSTAR_MEDIA_STORE"))
+                .containsEntry("type", "GENERAL")
+                .containsEntry("value", "supabase");
+        assertThat(worker.get("NORTHSTAR_MEDIA_STORE_REGION")).containsEntry("value", "ap-south-1");
+        assertThat(worker.get("NORTHSTAR_MEDIA_STORE_ENDPOINT"))
+                .as("the project's own endpoint, set on the dashboard (staging-runbook.md)")
+                .containsEntry("type", "GENERAL")
+                .doesNotContainKey("value");
     }
 
     @Test
