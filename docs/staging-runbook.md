@@ -75,6 +75,7 @@ in the repo, a command line, a log or a chat.
 | `NORTHSTAR_INVITE_TOKEN_KEY` | DigitalOcean encrypted variable | `worker` only |
 | secrets_user password (`SECRETS_DB_PASSWORD`) | DigitalOcean encrypted variable | `worker` only |
 | `NORTHSTAR_CREDENTIAL_KEYS` (decrypts every business's tokens) | DigitalOcean encrypted variable, plus the offline copy | `worker` only |
+| `NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID` and `NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY` (Storage's S3 key pair: every bucket, past Storage's policies) | DigitalOcean encrypted variables; revoked in Supabase when replaced | `worker` only |
 | `NORTHSTAR_WHATSAPP_APP_SECRET` (the staging Meta test app's App Secret) | DigitalOcean encrypted variable; Meta's App Dashboard | `api` only |
 | `NORTHSTAR_WHATSAPP_VERIFY_TOKEN` | DigitalOcean encrypted variable; Meta's webhook settings | `api` only |
 | `DIGITALOCEAN_ACCESS_TOKEN` | GitHub environment secret, environment `staging` | `deploy-staging` job only |
@@ -83,10 +84,11 @@ Plain variables, typed in the dashboard (not secret, but kept out of the repo be
 `FLYWAY_URL` (session pooler, port 5432) and `FLYWAY_USER` (`migrator.<project-ref>`) on `migrate`; `DB_URL`
 (transaction pooler, port 6543), `DB_USER` (`app_user.<project-ref>`), `JOBRUNR_DB_USER` (`jobrunr_user.<project-ref>`)
 and `SUPABASE_URL` on `api` and `worker`; `SECRETS_DB_USER` (`secrets_user.<project-ref>`) and
-`NORTHSTAR_CREDENTIAL_ACTIVE_KEY` (the key ID, not the key) on `worker` only. Both URLs end in `?sslmode=require` and
+`NORTHSTAR_CREDENTIAL_ACTIVE_KEY` (the key ID, not the key) and `NORTHSTAR_MEDIA_STORE_ENDPOINT`
+(`https://<project-ref>.storage.supabase.co/storage/v1/s3`) on `worker` only. Both URLs end in `?sslmode=require` and
 never carry a password. The fixed
 values (`NORTHSTAR_WORKER_ENABLED`, `NORTHSTAR_EMAIL_PROVIDER`, `NORTHSTAR_EMAIL_FROM`, `NORTHSTAR_AI_PROVIDER`,
-`NORTHSTAR_APP_URL`) are in the spec file.
+`NORTHSTAR_MEDIA_STORE`, `NORTHSTAR_MEDIA_STORE_REGION`, `NORTHSTAR_APP_URL`) are in the spec file.
 
 **Generating a secret.** In a terminal, `openssl rand -base64 32 | pbcopy` puts 32 random bytes on the clipboard without
 showing them. Paste where it goes, then clear the clipboard with `pbcopy < /dev/null`. Before any password step, turn
@@ -123,6 +125,22 @@ AI turn fails as `ai_not_configured` and its lead goes to Needs Human (`integrat
 stops the worker at startup. An app made before step 4.4b needs the variable added once, before the first deploy that
 includes it, or the deploy job's drift check fails: App → Settings → `worker` → Environment Variables →
 `NORTHSTAR_AI_PROVIDER` = `none`, Encrypt not ticked. Save.
+
+## Media storage on staging
+
+Step 4.5a stores inbound voice notes and images in the staging project's private bucket `media`, through Storage's S3
+endpoint (`integration-specs.md` sections 2 and 7). The worker stops at startup if `NORTHSTAR_MEDIA_STORE` is `supabase`
+and any of the four other settings is missing, so before the first deploy that includes step 4.5a:
+
+1. Supabase → Storage → S3 Configuration: check the S3 protocol is on, note the endpoint and region, and create one
+   access key pair named `northstar-staging-worker`. The secret is shown once: copy it straight into step 3.
+2. Run `db/bootstrap/storage.sql` as `postgres` (`db/bootstrap/README.md`, hosted step 4); every line must say PASS.
+3. App → Settings → `worker` → Environment Variables: `NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID` and
+   `NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY` (Encrypt ticked), `NORTHSTAR_MEDIA_STORE_ENDPOINT` (not encrypted). Save,
+   then `pbcopy < /dev/null`. Never on `api` or `migrate`.
+
+Rotate the pair every 90 days, or at once on a staff change: create a new pair, set it, deploy, then revoke the old one
+in Supabase. Supabase's free plan holds 1 GB of files; staging's few test media stay far below it.
 
 ## WhatsApp webhooks on staging
 

@@ -24,4 +24,11 @@ class FakeWhatsAppConfiguration {
     FakeWhatsAppAccountReader fakeWhatsAppAccountReader(FakeClock fakeClock) {
         return new FakeWhatsAppAccountReader(fakeClock);
     }
+
+    /** The media download's reader (step 4.5a), faked the same way; the Cloud API reader is reached only on loopback. */
+    @Bean
+    @Primary
+    FakeWhatsAppMediaReader fakeWhatsAppMediaReader(FakeClock fakeClock) {
+        return new FakeWhatsAppMediaReader(fakeClock);
+    }
 }

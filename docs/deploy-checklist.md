@@ -36,6 +36,20 @@ and rotate secrets on staging: `docs/staging-runbook.md`.
 - [ ] `secrets_user` has a login and its own generated password, set only on the worker (never on the api or the
       migrate job). It is the only role that can read tenant credentials (`data-model.md` section 9).
 
+## Media storage (step 4.5a)
+
+- [ ] `db/bootstrap/storage.sql` has run on the project as `postgres` (Storage must be up: it creates Storage's tables)
+      and prints PASS on every line: the bucket `media` exists, is private, and has the 16 MiB limit and the allowed
+      types. Run it again after any change to it.
+- [ ] Storage's S3 protocol is on (Storage → S3 Configuration), and one S3 access key pair made for this environment
+      is set on the worker only: `NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID` and `NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY`
+      (encrypted), with `NORTHSTAR_MEDIA_STORE=supabase`, `NORTHSTAR_MEDIA_STORE_ENDPOINT`
+      (`https://<project-ref>.storage.supabase.co/storage/v1/s3`) and `NORTHSTAR_MEDIA_STORE_REGION` (the project's
+      region). The pair reaches every bucket and bypasses Storage's policies: never on the api or the migrate job,
+      rotated every 90 days, revoked in the dashboard when it is replaced.
+- [ ] The S3 pair is the only Storage credential the backend holds; this does not change the rule above (no secret
+      key, `service_role` key or JWT secret).
+
 ## Tenant credential key
 
 - [ ] `NORTHSTAR_CREDENTIAL_KEYS` was generated for this environment alone (`docs/staging-runbook.md`, Generating the

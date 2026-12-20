@@ -20,6 +20,12 @@ exactly what its one role needs.
 
 The roles are created without login. Passwords never go in the repo, in this script or in a migration.
 
+`storage.sql` (step 4.5a) creates the private Storage bucket `media`, where the worker keeps inbound voice notes and
+images (`data-model.md` section 12, Storage), with its size limit and allowed types, then prints one `PASS` or `FAIL`
+line per check. Run it as `postgres` once per environment, after Storage is up (Storage's own service creates
+`storage.buckets`, so it is a file of its own and not part of `roles.sql`), and again after any change to it. It is safe
+to run again, and it puts back any setting of the bucket changed by hand. Every line must say `PASS`.
+
 ## Local Supabase
 
 Run from the repo root, with `supabase start` running. No local `psql` needed.
@@ -40,6 +46,17 @@ docker exec -it supabase_db_NorthStar psql -U postgres -d postgres
   \password secrets_user
   \q
 ```
+
+Then the media bucket (step 4.5a), with `supabase start` running:
+
+```
+docker exec -i supabase_db_NorthStar psql -U postgres -d postgres -v ON_ERROR_STOP=1 < db/bootstrap/storage.sql
+```
+
+Local Supabase turns Storage's S3 protocol on (`supabase/config.toml`, `[storage.s3_protocol]`); `supabase status` shows
+its endpoint and local key pair, which go in `.env.local` as `NORTHSTAR_MEDIA_STORE=supabase`,
+`NORTHSTAR_MEDIA_STORE_ENDPOINT`, `NORTHSTAR_MEDIA_STORE_REGION=local`, `NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID` and
+`NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY` (`.env.example`).
 
 Then in `.env.local`: `FLYWAY_USER=migrator`, `FLYWAY_PASSWORD=` the migrator password, `DB_USER=app_user`,
 `DB_PASSWORD=` the app_user password, `JOBRUNR_DB_USER=jobrunr_user`, `JOBRUNR_DB_PASSWORD=` the jobrunr_user
@@ -103,6 +120,8 @@ alter role secrets_user login;
 \q
 
 # 3. Verify (same command as step 1 with -f /bootstrap/verify.sql); every line must say PASS
+
+# 4. The media bucket (step 4.5a; same command as step 1 with -f /bootstrap/storage.sql); every line must say PASS
 ```
 
 For each `\password`, generate the password straight onto the clipboard in a second terminal, so it is never shown and

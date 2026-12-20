@@ -183,7 +183,8 @@ record RlsReleaseGate(
                             "northstar.timers",
                             Set.of("status", "reason", "fire_at", "job_id", "fired_at", "held_since")),
                     // provider_message_id, media_path, delivered_at and read_at are set once (messages_set_once,
-                    // NSM01); status only moves forward (messages_status_forward, NSM02, step 2.7).
+                    // NSM01), and so are media_mime_type and media_bytes (step 4.5a); status only moves forward
+                    // (messages_status_forward, NSM02, step 2.7).
                     Map.entry(
                             "northstar.messages",
                             Set.of(
@@ -193,7 +194,9 @@ record RlsReleaseGate(
                                     "delivered_at",
                                     "read_at",
                                     "provider_message_id",
-                                    "media_path")),
+                                    "media_path",
+                                    "media_mime_type",
+                                    "media_bytes")),
                     Map.entry("northstar.payments", Set.of()),
                     Map.entry("northstar.invoices", Set.of()),
                     // Step 3.9b: a note's text is only cleared, once, when it is deleted (notes_tombstone_only, NSN01).

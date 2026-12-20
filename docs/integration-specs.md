@@ -119,7 +119,7 @@ Until Embedded Signup is built (Phase 8), a number is connected only for the Pha
 | Dedupe | Message ID for messages; message ID + status for status updates. Built as `provider_event_id` = `message:<wamid>` (`messages[].id`) and `status:<wamid>:<status>` (`statuses[].id`, the sent message's wamid, and `statuses[].status`); per item, so a retry batched differently still dedupes (P1). An account-level change has no event ID from Meta, so it is keyed `<field>:<entry.id>:<entry.time>:<digest>`, the digest the first 32 hex digits of the SHA-256 of its `value` as stored: the same change has the same key however it is batched, and another value in the same second, or the same value at another time, is another change (step 2.8a). A change without a usable WABA ID or an integer `time` is not stored. A duplicate is not stored and queues nothing |
 | Not stored | 200, counted as `ignored` in the log: `phone_number_quality_update` (its events are now only `ONBOARDING` and `THROUGHPUT_UPGRADE`, and its `max_daily_conversations_per_business` can then be a throughput level, so limits come from `business_capability_update` and the sync instead, decided 22 Nov 2026); `account_update` and `message_template_quality_update` (Phase 8 alerts); any other field; value-level `errors` (no item ID); items without a usable ID; changes without a phone number ID. Subscribed in Meta's dashboard: `messages`, `business_capability_update` from step 2.8a, and `message_template_status_update` and `template_category_update` from step 2.8b (`docs/staging-runbook.md`) |
 | Queueing | One `ProcessWhatsAppWebhook` job (IDs only) per stored row, created after the tenant's transaction commits; it processes the row (step 2.4b, section 1). Since step 2.4a the webhook sweep queues it again for a row still unprocessed past the grace period (section 1): message rows, status rows since 2.7, and every WhatsApp row since 2.8a. A row of a kind the job does not process is closed as `event_unsupported`, never retried |
-| Inbound types handled | Stored as (step 2.4b): text → `text`; interactive `button_reply` and `list_reply`, and a template's quick-reply `button` → `interactive`, body the reply's title or text (the button ID stays in the webhook payload for Phase 5); image and document → their type, body the caption; audio and location → their type, no body (media IDs and coordinates stay in the webhook payload, kept 30 days, for step 4.5); video, sticker, contacts, order, reaction, system and any other type → `unsupported`, no body. No media is downloaded yet. Reactions and system messages never open a lead on their own |
+| Inbound types handled | Stored as (step 2.4b): text → `text`; interactive `button_reply` and `list_reply`, and a template's quick-reply `button` → `interactive`, body the reply's title or text (the button ID stays in the webhook payload for Phase 5); image and document → their type, body the caption; audio and location → their type, no body (media IDs and coordinates stay in the webhook payload, kept 30 days, for step 4.5); video, sticker, contacts, order, reaction, system and any other type → `unsupported`, no body. Since step 4.5a a voice note (`audio`) or an image gets one media download (below); nothing else is downloaded. Reactions and system messages never open a lead on their own |
 | Status updates | sent, delivered, read, failed → `messages.status`, forward only; a failure sets `messages.error_code` and the send action stays succeeded (step 2.7, below) |
 | Click-to-WhatsApp referral | `referral` object on the first message: `source_id`, `source_type`, `source_url`, `headline`, `ctwa_clid` → `ad_referrals`; `ctwa_clid` stored for Conversions API matching |
 
@@ -558,6 +558,77 @@ if this table and the code differ.
   blocked=<n> resumed=<n> failed=<n> source=webhook|sync` when any send changed, and `action.blocked`,
   `action.unblocked` per action with IDs and codes.
 
+How step 4.5a downloads and stores media (decided 20 Dec 2026, the 4.5 plan; [Meta's media page](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media)
+checked 20 Dec 2026):
+
+- **What is downloaded.** Each inbound voice note (`audio`) or image gets one `whatsapp.media_download` action, created
+  by the inbound job in the message's own transaction, whether or not the message has a lead (W4: stored). Key
+  `media:<message ID>`, so a replayed webhook creates nothing new (P1); payload the message ID only; no recipient (it
+  messages no one, so an opt-out and a pause leave it alone); automatic, never reviewed. Documents wait for step 5.6's
+  upload checks; video, stickers and other types are `unsupported` and never downloaded.
+- **Allowed types and caps** (Meta's own limits). Images: `image/jpeg` and `image/png`, up to 5 MB. Audio:
+  `audio/ogg` (Opus), `audio/mpeg`, `audio/mp4`, `audio/aac` and `audio/amr`, up to 16 MB. A type is compared by its
+  base, case ignored, parameters such as `codecs=opus` dropped, and stored that way.
+- **One attempt, in order:**
+  1. The message: an inbound `audio` or `image` message of the current tenant, else permanent `media_not_downloadable`.
+     One whose file is already stored succeeds at once and calls nothing (P1).
+  2. The media ID and the number it was sent to, from the stored webhook slice (`message:<wamid>`). A slice whose
+     payload retention has removed is permanent `media_expired`; one without a usable media ID (digits) is permanent
+     `payload_invalid`.
+  3. WhatsApp not connected, no credential, or one that cannot be decrypted: an auth pause, as for sends.
+  4. `GET /{version}/{media-id}?phone_number_id=<the number>` with the business token: Meta processes it only if the
+     media belongs to that number. A 404, or Meta's code 100 here (an unknown or expired ID), is permanent
+     `media_expired`: Meta keeps a received file for 7 days only, so a download paused longer than that ends this way.
+     Other failures are classified by Meta's code and the status, as sends are. An answer without a URL is retryable
+     `response_unreadable`.
+  5. The type and size Meta reports: a type not on the list for the message's kind is permanent `media_type_not_allowed`;
+     a `file_size` (a string or a number) over the cap is permanent `media_too_large`, before anything is downloaded.
+  6. The URL gets the token only if it is `https` to `lookaside.fbsbx.com` on the default port, with no credentials in
+     it: Meta's page names no host, and the token never goes to any other. Anything else is permanent
+     `media_url_refused`. The URL expires 5 minutes after Meta gave it, so it is never stored and each attempt asks
+     again.
+  7. `GET` the URL with the token, no redirects, 60 seconds at most. A `Content-Length` over the cap stops at once, and
+     reading stops one byte past it: permanent `media_too_large`. A 404 is retryable `media_url_expired` (Meta: ask for a
+     new URL and try again, which the next attempt does); a 401 is auth; 408, 429 and 5xx are retryable; any other
+     status is permanent `http_<status>`. An empty body is retryable `media_empty`.
+  8. The bytes: their SHA-256 must equal Meta's `sha256` when Meta sent one (64 hex digits, or the base64 of 32 bytes),
+     else retryable `media_checksum_mismatch`; and their first bytes must be the type's (JPEG `FF D8 FF`, PNG
+     `89 50 4E 47 0D 0A 1A 0A`, Ogg `OggS`, MP3 `ID3` or an MPEG frame, MP4 `ftyp` at byte 4, AMR `#!AMR`, AAC an ADTS
+     header), else permanent `media_content_mismatch`.
+  9. Stored through `MediaStore` (below) at `<tenant_id>/media/<message ID>.<ext>` (`jpg`, `png`, `ogg`, `mp3`, `m4a`,
+     `aac`, `amr`), the type as its content type. The path is fixed, so a second attempt writes the same object again.
+  10. The message's `media_path`, `media_mime_type` and `media_bytes`, set together and only once (`messages_set_once`,
+      NSM01): a message that has them already keeps them (P1).
+- **Retries:** the AI call's policy, 3 attempts waiting 10 s then 60 s (`workflow-spec.md` section 10), as a turn waits
+  on the file (step 4.5b); each attempt has 3 minutes. A final failure is a `failed_action` in needs-attention, which
+  is acknowledged; the message stays without a file.
+- **Never logged:** the token, Meta's media ID, the URL, the stored path, the bytes, the caption or the type Meta sent.
+  Logs carry the action and message IDs, the kind (`audio` or `image`), the size, the class and the fixed code:
+  INFO `whatsapp.media.stored`, WARN `whatsapp.media.failed`, INFO `whatsapp.media.already_stored`.
+
+**Media storage** (step 4.5a; `data-model.md` section 12, Storage). `com.northstar.storage.MediaStore` is the one way
+to the files, shared infrastructure like `jobs`: it owns no tables and depends on `tenancy` only.
+
+- **Paths.** A file is put under a folder and a name (`media`, `<message ID>.ogg`); the store adds the current tenant
+  from the tenant scope, never from the caller. Reading takes a stored path, which must be exactly
+  `<the current tenant>/<folder>/<name>`; any other path, another tenant's above all, is refused with
+  `MediaPathRefusedException` before any call, and the refusal is never caught to hide it. Only the system actor puts or
+  reads (the worker); outside a tenant scope it throws `MissingTenantContextException`.
+- **The adapter**, chosen by `NORTHSTAR_MEDIA_STORE`: `none` (the default, blank included), with which every put and
+  read fails permanently as `media_store_not_configured`, so downloads fail visibly rather than pretend; or `supabase`,
+  Supabase Storage's S3 endpoint (path-style `PUT` and `GET /<bucket>/<path>`, AWS Signature Version 4 with the payload's
+  SHA-256, the JDK's own HTTP client, no redirects, 60 seconds). With `supabase`, the worker needs
+  `NORTHSTAR_MEDIA_STORE_ENDPOINT` (`https://<project-ref>.storage.supabase.co/storage/v1/s3`; plain HTTP to a loopback
+  address literal only, for local Supabase; no credentials, query or fragment, and plain path segments with no `.` or
+  `..`), `NORTHSTAR_MEDIA_STORE_REGION` (the project's region, e.g. `ap-south-1`),
+  `NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID` and `NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY`, and stops at startup naming a
+  missing or malformed one, never its value. A process with the worker off never builds it, and uses `none`. Any other
+  value stops every process. The bucket is `media`.
+- **Failures:** a timeout, a lost connection, 408, 429 and 5xx are retryable; a 401 or 403 is permanent
+  `media_store_rejected`, with ERROR `media_store.key_rejected` (a platform key, as Resend's); a 404 on a read is
+  permanent `media_not_found`; any other status is permanent `media_store_http_<status>`. Logs carry the status and the
+  code only, never the path, the keys or the signature.
+
 ## 3. Razorpay
 
 Each business collects into its own Razorpay account; Northstar creates payment links on its behalf and marks payments paid only from Razorpay's signed webhooks, backed by a reconciliation job.
@@ -778,6 +849,8 @@ Staging and production never share credentials, and staging uses only provider t
 
 **WhatsApp webhook secrets** (step 2.2): `NORTHSTAR_WHATSAPP_APP_SECRET` (the Meta app's App Secret, which signs every delivery) and `NORTHSTAR_WHATSAPP_VERIFY_TOKEN` (32+ random characters, for the subscription handshake), each 32 to 512 printable characters, encrypted variables on the api component only. The endpoints are active whenever both are set, whatever `NORTHSTAR_WORKER_ENABLED` says (local development runs one process with the worker on that also serves the API). A process with the worker off (an API container) refuses to start if either is missing, naming the setting, never the value; a process with the worker on and either missing starts and answers 503 `webhooks_not_configured` on the webhook paths. A malformed value refuses startup everywhere.
 
+**Media storage keys** (step 4.5a): `NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID` and `NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY`, an S3 access key pair made in the Supabase dashboard (Storage → S3 Configuration), encrypted variables on the worker only, with `NORTHSTAR_MEDIA_STORE`, `NORTHSTAR_MEDIA_STORE_ENDPOINT` and `NORTHSTAR_MEDIA_STORE_REGION` as plain ones. The pair reaches every bucket of the project and bypasses Storage's own policies, so it is a platform secret like the database roles' passwords: never on the API or the migrate job, never logged, rotated every 90 days (make a new pair, set it, deploy, then revoke the old one). It is not the `service_role` key, the secret key or the JWT secret, none of which the backend holds. Section 2, Media storage, says how it is used.
+
 **Tenant credential storage** (decided 19 Nov 2026, step 2.1; built in 2.1b):
 
 - **Who can read them:** only `secrets_user`, a database login whose password is set only on the worker component. Its private pool is created only when `NORTHSTAR_WORKER_ENABLED=true` and is not a Spring bean. No other role can use the `secrets` schema, so the API process can read neither the plaintext nor the ciphertext. The credential store also refuses any tenant context that is not the system actor.
@@ -792,6 +865,10 @@ Staging and production never share credentials, and staging uses only provider t
 - [ ] Who pays WhatsApp message charges: business's own Meta payment method (default assumption) or Northstar?
 - [ ] Should leads without a click ID be sent to Meta using hashed phone, given matching is limited?
 - [ ] Google Picker for existing sheets, or always create a new Northstar sheet?
+- [ ] Transcription and image understanding (steps 4.5b and 4.1b, decided 20 Dec 2026 to wait for them): the provider
+  and model of each and how well transcription handles Hindi and Hinglish, the cost per minute and per image, their
+  data-retention and training settings, whether a client's audio and images may leave India (DPDP), the caps on a
+  transcript's and a description's length, and the instructions each is sent (approved first, as prompts are)
 - [ ] First LLM provider and model, and per-tenant monthly token budget (step 4.1b): also the budget's unit, what a call
   does when the budget is spent, per-tenant rate limits, the provider's data-retention and training settings, the
   timeout for one call, and a Spring AI version that supports Spring Boot 4.1
@@ -866,6 +943,12 @@ Checked 21 and 22 Nov 2026 for step 2.8a (routing by WABA, quality and limits):
 - [Meta: `account_update` webhook](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/account_update) (account events and calling quality; no messaging quality or limit)
 - [Meta: business phone numbers](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/phone-numbers) (`quality_rating` examples `GREEN`, `NA`, `UNKNOWN`; `GET /{WABA_ID}/phone_numbers`)
 - [Meta: `message_template_status_update` webhook](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update) and [message templates reference](https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/) (for step 2.8b: `entry.id` the account; the events and statuses; errors 80008, 100, 200 and 190 for the template list)
+
+Checked 20 Dec 2026 for step 4.5a (media):
+
+- [Meta: media](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media) (`GET /<API_VERSION>/<MEDIA_ID>`, the optional `phone_number_id` that must match the number the media came to; the answer's `url`, `mime_type`, `sha256`, `file_size` and `id`; URLs expire after 5 minutes; a download needs the token, and a failed one is a 404, after which a new URL is asked for; a media ID received by webhook can be downloaded for 7 days; the supported types and sizes: audio 16 MB, images 5 MB, documents 100 MB; Opus only for `audio/ogg`. The page names no download host)
+- [Supabase: S3 authentication](https://supabase.com/docs/guides/storage/s3/authentication) (S3 access keys give full access to every bucket and bypass Storage's policies; keep them on the server)
+- [Supabase: pricing](https://supabase.com/pricing) (Pro: 100 GB of file storage, then $0.021 per GB a month; 250 GB of egress, then $0.09 per GB)
 
 Checked 22 Nov 2026 for step 2.8b (template status from Meta):
 
