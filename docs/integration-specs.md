@@ -681,19 +681,23 @@ One Google Cloud project serves all tenants; asking for the narrowest scopes kee
 
 - Authorization-code flow with offline access; refresh tokens encrypted in `integration_credentials`.
 - Business admin connects the business Google account (business calendar + Sheets); each staff member connects their own calendar.
-- Scopes, narrowest that works: Calendar events read/write + free/busy for calendars; `drive.file` for Sheets, so Northstar can only touch spreadsheets it created or the user picked. Confirm each scope's sensitivity class in Google's scope list; Calendar scopes need app verification before outside users can connect.
+- Scopes, narrowest that works (Calendar's decided 21 Dec 2026, the Phase 6 plan): `calendar.freebusy` (when someone is busy, never what with) and `calendar.app.created` (make a calendar, and write events only on calendars Northstar made); `drive.file` for Sheets, so Northstar can only touch spreadsheets it created or the user picked. Google's documentation does not say how each Calendar scope is classed, so confirm it in the Cloud Console (section 8).
+- Connecting (built in step 6.2a). The signed-in member posts the code Google returned to Northstar's API, with a one-time state tied to them; no public endpoint takes it. A worker action exchanges it, as the client secret is set only on the worker, and stores the refresh token through the credential store (section 7). Access tokens stay in the worker's memory. The API cannot encrypt with the credential keys, so the code waits for the worker in a row of its own that expires 10 minutes after it is stored, is cleared when it is used, and is never logged; without the client secret it is of no use to anyone who reads it.
+- Disconnecting (step 6.2b) revokes the token at Google, then deletes the stored credential.
 - Revoked or expired refresh token → integration error, dependent actions pause, reconnect prompt.
 
 **Calendar**
 
 | Need | How |
 | --- | --- |
-| Availability | Free/busy query for the candidate staff calendars and the business calendar over the requested window; returns busy times only, so private event details are never read |
-| Cache | `busy_blocks` refreshed on query and by push notifications (watch channels) on each connected calendar, plus a periodic resync |
-| Create | On Scheduled: event in business calendar and the assigned staff calendar; IDs saved in `appointments.google_event_ids` |
+| Availability | Free/busy query for the candidate staff members' main calendars over the requested window; returns busy times only, with no event IDs, so private event details are never read. The business calendar is not queried: it blocks nobody (decided 21 Dec 2026) |
+| Cache | `busy_blocks`, read again every 15 minutes and before a hold or a booking. No push notifications: with these two scopes Google lets Northstar watch only the calendars it made, not a member's own ([Google: watch events](https://developers.google.com/workspace/calendar/api/v3/reference/events/watch), checked 21 Dec 2026). If 15 minutes proves too slow, adding `calendar.events.freebusy` would allow it |
+| Northstar's calendar | Northstar creates a "Northstar" calendar in each connected account and writes jobs only there, so its own jobs never appear in the busy times it reads |
+| Event content | The service, the client's name, the time and the place; never a phone number, price or notes |
+| Create | On Scheduled: event in the business's and the assigned member's Northstar calendars; IDs saved in `appointments.google_event_ids` |
 | Update | Reschedule or reassignment patches the event, or deletes from the old staff calendar and creates in the new one |
 | Cancel | Delete events; platform appointment kept as Cancelled |
-| Conflicts | A new Google event overlapping a job → conflict flag to admin (Edge case W29) |
+| Conflicts | A busy time overlapping a job → conflict flag to admin (Edge case W29), up to 15 minutes after the event is made |
 
 **Sheets**
 
@@ -890,6 +894,25 @@ Staging and production never share credentials, and staging uses only provider t
 - [ ] Who pays WhatsApp message charges: business's own Meta payment method (default assumption) or Northstar?
 - [ ] Should leads without a click ID be sent to Meta using hashed phone, given matching is limited?
 - [ ] Google Picker for existing sheets, or always create a new Northstar sheet?
+- [ ] **Before launch, Google** (listed 21 Dec 2026, the Phase 6 plan; nothing here is needed to build or test):
+  - [ ] Who owns the Cloud projects? Staging and production need separate OAuth clients (section 7), each with the
+    Calendar API enabled.
+  - [ ] The consent screen: app name, support email, homepage and privacy policy, on a domain verified in Google Search
+    Console.
+  - [ ] Are `calendar.freebusy` and `calendar.app.created` classed as sensitive? The Cloud Console shows it. If so,
+    verification also needs a demo video and a written reason for each scope
+    ([Google: verification requirements](https://support.google.com/cloud/answer/13464321), checked 21 Dec 2026).
+  - [ ] How long verification takes: Google's pages give no time, so submit it early.
+  - [ ] How the pilot runs before verification. While the app is in Testing, a refresh token expires after 7 days, so
+    everyone reconnects weekly ([Google: OAuth 2.0](https://developers.google.com/identity/protocols/oauth2)), and at
+    most 100 test users may connect ([Google: app audience](https://support.google.com/cloud/answer/15549945)); both
+    checked 21 Dec 2026.
+  - [ ] Whether Sheets' `drive.file` scope goes into the same submission, or is verified again in Phase 7.
+  - [ ] A real test account, to confirm what Google answers for an event ID used twice and for a member who grants only
+    some of the scopes.
+- [ ] **Before any live tenant traffic:** make job reminders reach staff. From step 6.6e a staff reminder is only a
+  timeline row until Phase 8's notifications, whose wording needs approving, so a member may miss a job (noted 21 Dec
+  2026).
 - [ ] Transcription and image understanding (steps 4.5b and 4.1b, decided 20 Dec 2026 to wait for them): the provider
   and model of each and how well transcription handles Hindi and Hinglish, the cost per minute and per image, their
   data-retention and training settings, whether a client's audio and images may leave India (DPDP), the caps on a

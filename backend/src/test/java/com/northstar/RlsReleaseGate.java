@@ -132,7 +132,16 @@ record RlsReleaseGate(
                     // Step 4.2: the record of an AI turn's parts is admins' and the system actor's only.
                     Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only"))),
                     // Step 4.3a: the business's FAQ is admins' and the system actor's only.
-                    Map.entry("northstar.faq_entries", Set.of(adminOrSystemOnly("faq_entries_admin_only")))),
+                    Map.entry("northstar.faq_entries", Set.of(adminOrSystemOnly("faq_entries_admin_only"))),
+                    // Step 6.1a: staff see their own appointments (the leads policy), Google connection, busy times and
+                    // holds; only the system actor writes busy times.
+                    Map.entry("northstar.appointments", Set.of(staffSeeAssigned("appointments"))),
+                    Map.entry("northstar.calendar_connections", Set.of(staffSeeOwn("calendar_connections"))),
+                    Map.entry("northstar.busy_blocks", busyBlockPolicies()),
+                    Map.entry("northstar.slot_holds", Set.of(staffSeeOwn("slot_holds"))),
+                    // Step 6.1a: an appointment's history follows it; an admin writes it as themselves, the system
+                    // actor as nobody.
+                    Map.entry("northstar.appointment_assignments", appointmentAssignmentPolicies())),
             // app_user may insert and read, never update or delete.
             Set.of(
                     "northstar.workflow_versions",
@@ -151,6 +160,8 @@ record RlsReleaseGate(
                     "northstar.lead_fields",
                     // Step 4.5b: what the AI read in a client's voice note or image, written once.
                     "northstar.media_texts",
+                    // Step 6.1a: who an appointment was assigned to, one row per change.
+                    "northstar.appointment_assignments",
                     // Step 3.8d: written only by northstar.set_platform_automation; app_user has no privilege at all.
                     "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
@@ -290,7 +301,33 @@ record RlsReleaseGate(
                     // Step 4.3a: an entry is edited, deactivated and reactivated, never deleted.
                     Map.entry(
                             "northstar.faq_entries",
-                            Set.of("question", "answer", "is_active", "updated_by_membership_id"))),
+                            Set.of("question", "answer", "is_active", "updated_by_membership_id")),
+                    // Step 6.1a: whose connection it is never changes; a disconnected one keeps its row.
+                    Map.entry(
+                            "northstar.calendar_connections",
+                            Set.of(
+                                    "google_calendar_id",
+                                    "credential_id",
+                                    "status",
+                                    "last_synced_at",
+                                    "last_error_code",
+                                    "last_error_at")),
+                    // Step 6.1a: another slot is another hold.
+                    Map.entry("northstar.slot_holds", Set.of("payment_id", "expires_at", "status")),
+                    // Step 6.1a: a reschedule or a reassignment moves the same row; its lead and kind never change.
+                    Map.entry(
+                            "northstar.appointments",
+                            Set.of(
+                                    "starts_at",
+                                    "ends_at",
+                                    "location",
+                                    "assigned_membership_id",
+                                    "status",
+                                    "google_event_ids",
+                                    "flagged_at",
+                                    "flag_reason",
+                                    "version",
+                                    "cancelled_at"))),
             // SECURITY DEFINER functions, as "schema.name(argument types)". Each must also pin search_path and be
             // executable by app_user only, but set_platform_automation by app_admin only (its own test checks each).
             Set.of(
@@ -555,8 +592,40 @@ record RlsReleaseGate(
 
     /** The restrictive policy on request_keys (step 2.10): staff see and write only their own keys. */
     private static String staffSeeOwnRequestKeys() {
+        return staffSeeOwn("request_keys");
+    }
+
+    /** The restrictive policy on a table with its own membership_id: staff see and write only their own rows. */
+    private static String staffSeeOwn(String table) {
         String own = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (membership_id = " + MY_ACTIVE_MEMBERSHIP + ")))";
-        return restrictivePolicy("request_keys_staff_own", "ALL", own, own);
+        return restrictivePolicy(table + "_staff_own", "ALL", own, own);
+    }
+
+    /** The restrictive policies on busy_blocks (step 6.1a): staff see only their own; only the system actor writes. */
+    private static Set<String> busyBlockPolicies() {
+        String systemOnly = "(current_setting('app.role'::text, true) = 'system'::text)";
+        return Set.of(
+                staffSeeOwn("busy_blocks"),
+                restrictivePolicy("busy_blocks_system_insert", "INSERT", null, systemOnly),
+                restrictivePolicy("busy_blocks_system_delete", "DELETE", systemOnly, null));
+    }
+
+    /**
+     * The restrictive policies on appointment_assignments (step 6.1a): staff see only the history of appointments
+     * assigned to them; the system actor writes as nobody, an admin as their own active membership.
+     */
+    private static Set<String> appointmentAssignmentPolicies() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF
+                + " AND (EXISTS ( SELECT FROM northstar.appointments a"
+                + " WHERE ((a.tenant_id = appointment_assignments.tenant_id) AND (a.id ="
+                + " appointment_assignments.appointment_id) AND (a.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP
+                + "))))))";
+        String changedByOwn = "(((current_setting('app.role'::text, true) = 'system'::text) AND (changed_by IS NULL))"
+                + " OR ((current_setting('app.role'::text, true) = 'admin'::text) AND (changed_by = "
+                + MY_ACTIVE_MEMBERSHIP + ")))";
+        return Set.of(
+                restrictivePolicy("appointment_assignments_staff_assigned", "ALL", assigned, assigned),
+                restrictivePolicy("appointment_assignments_changed_by_own", "INSERT", null, changedByOwn));
     }
 
     /**
