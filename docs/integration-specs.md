@@ -694,8 +694,8 @@ One Google Cloud project serves all tenants; asking for the narrowest scopes kee
 | Cache | `busy_blocks`, read again every 15 minutes and before a hold or a booking. No push notifications: with these two scopes Google lets Northstar watch only the calendars it made, not a member's own ([Google: watch events](https://developers.google.com/workspace/calendar/api/v3/reference/events/watch), checked 21 Dec 2026). If 15 minutes proves too slow, adding `calendar.events.freebusy` would allow it |
 | Northstar's calendar | Northstar creates a "Northstar" calendar in each connected account and writes jobs only there, so its own jobs never appear in the busy times it reads |
 | Event content | The service, the client's name, the time and the place; never a phone number, price or notes |
-| Create | On Scheduled: event in the business's and the assigned member's Northstar calendars; IDs saved in `appointments.google_event_ids` |
-| Update | Reschedule or reassignment patches the event, or deletes from the old staff calendar and creates in the new one |
+| Create | On Scheduled: event in the business's Northstar calendar and in each crew member's; IDs saved in `appointments.google_event_ids` |
+| Update | A reschedule patches the event in every calendar; replacing one of the crew deletes it from their calendar and creates it in the new member's, leaving the others |
 | Cancel | Delete events; platform appointment kept as Cancelled |
 | Conflicts | A busy time overlapping a job → conflict flag to admin (Edge case W29), up to 15 minutes after the event is made |
 

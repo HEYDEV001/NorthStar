@@ -133,12 +133,37 @@ record RlsReleaseGate(
                     Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only"))),
                     // Step 4.3a: the business's FAQ is admins' and the system actor's only.
                     Map.entry("northstar.faq_entries", Set.of(adminOrSystemOnly("faq_entries_admin_only"))),
-                    // Step 6.1a: staff see their own appointments (the leads policy), Google connection, busy times and
-                    // holds; only the system actor writes busy times.
-                    Map.entry("northstar.appointments", Set.of(staffSeeAssigned("appointments"))),
+                    // Steps 6.1a and 6.1c: staff see the appointments and holds of the crews they are in, through their
+                    // own seats, and write none of them.
+                    Map.entry(
+                            "northstar.appointments",
+                            crewPolicies(
+                                    "appointments",
+                                    staffSeeTheirCrews(
+                                            "appointments",
+                                            "appointment_members",
+                                            "c.appointment_id = appointments.id",
+                                            true))),
+                    Map.entry(
+                            "northstar.appointment_members",
+                            crewPolicies("appointment_members", staffSeeOwnSeats("appointment_members", true))),
+                    Map.entry(
+                            "northstar.slot_holds",
+                            crewPolicies(
+                                    "slot_holds",
+                                    staffSeeTheirCrews(
+                                            "slot_holds",
+                                            "slot_hold_members",
+                                            "c.slot_hold_id = slot_holds.id",
+                                            false))),
+                    Map.entry(
+                            "northstar.slot_hold_members",
+                            crewPolicies("slot_hold_members", staffSeeOwnSeats("slot_hold_members", false))),
+                    // Step 6.1a: staff see their own Google connection and busy times; only the system actor writes
+                    // busy
+                    // times.
                     Map.entry("northstar.calendar_connections", Set.of(staffSeeOwn("calendar_connections"))),
                     Map.entry("northstar.busy_blocks", busyBlockPolicies()),
-                    Map.entry("northstar.slot_holds", Set.of(staffSeeOwn("slot_holds"))),
                     // Step 6.1a: an appointment's history follows it; an admin writes it as themselves, the system
                     // actor as nobody.
                     Map.entry("northstar.appointment_assignments", appointmentAssignmentPolicies())),
@@ -162,6 +187,8 @@ record RlsReleaseGate(
                     "northstar.media_texts",
                     // Step 6.1a: who an appointment was assigned to, one row per change.
                     "northstar.appointment_assignments",
+                    // Step 6.1c: a held crew's seats, written once with the hold; only its state follows the hold's.
+                    "northstar.slot_hold_members",
                     // Step 3.8d: written only by northstar.set_platform_automation; app_user has no privilege at all.
                     "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
@@ -314,18 +341,19 @@ record RlsReleaseGate(
                                     "last_error_at")),
                     // Step 6.1a: another slot is another hold.
                     Map.entry("northstar.slot_holds", Set.of("payment_id", "expires_at", "status")),
-                    // Step 6.1a: a reschedule or a reassignment moves the same row; its lead and kind never change.
+                    // Step 6.1c: a seat is refilled, flagged or removed; its time moves only with the appointment's.
+                    Map.entry(
+                            "northstar.appointment_members",
+                            Set.of("skill", "membership_id", "flagged_at", "flag_reason", "removed_at")),
+                    // Step 6.1a: a reschedule moves the same row; its lead and kind never change.
                     Map.entry(
                             "northstar.appointments",
                             Set.of(
                                     "starts_at",
                                     "ends_at",
                                     "location",
-                                    "assigned_membership_id",
                                     "status",
                                     "google_event_ids",
-                                    "flagged_at",
-                                    "flag_reason",
                                     "version",
                                     "cancelled_at"))),
             // SECURITY DEFINER functions, as "schema.name(argument types)". Each must also pin search_path and be
@@ -611,20 +639,51 @@ record RlsReleaseGate(
     }
 
     /**
-     * The restrictive policies on appointment_assignments (step 6.1a): staff see only the history of appointments
-     * assigned to them; the system actor writes as nobody, an admin as their own active membership.
+     * The restrictive policy on a crew's seats (step 6.1c): staff see only their own, and where a seat can be removed,
+     * not one that was.
+     */
+    private static String staffSeeOwnSeats(String table, boolean removable) {
+        return restrictivePolicy(
+                table + "_staff_own",
+                "SELECT",
+                "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + (removable ? " AND (removed_at IS NULL)" : "")
+                        + " AND (membership_id = " + MY_ACTIVE_MEMBERSHIP + ")))",
+                null);
+    }
+
+    /** The restrictive policy on what a crew works on (step 6.1c): staff see it only while they have a seat in it. */
+    private static String staffSeeTheirCrews(String table, String seats, String seatOfRow, boolean removable) {
+        return restrictivePolicy(
+                table + "_staff_crew",
+                "SELECT",
+                "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM northstar." + seats
+                        + " c WHERE ((c.tenant_id = " + table + ".tenant_id) AND (" + seatOfRow + ")"
+                        + (removable ? " AND (c.removed_at IS NULL)" : "") + " AND (c.membership_id = "
+                        + MY_ACTIVE_MEMBERSHIP + "))))))",
+                null);
+    }
+
+    /** Who sees a schedule's rows, and that only admins and the system actor write them (step 6.1c). */
+    private static Set<String> crewPolicies(String table, String seen) {
+        Set<String> policies = new TreeSet<>(adminOrSystemWrites(table));
+        policies.add(seen);
+        return policies;
+    }
+
+    /**
+     * The restrictive policies on appointment_assignments (steps 6.1a and 6.1c): staff see only the history of
+     * appointments they are in the crew of; the system actor writes as nobody, an admin as their own active membership.
      */
     private static Set<String> appointmentAssignmentPolicies() {
-        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF
-                + " AND (EXISTS ( SELECT FROM northstar.appointments a"
-                + " WHERE ((a.tenant_id = appointment_assignments.tenant_id) AND (a.id ="
-                + " appointment_assignments.appointment_id) AND (a.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP
-                + "))))))";
         String changedByOwn = "(((current_setting('app.role'::text, true) = 'system'::text) AND (changed_by IS NULL))"
                 + " OR ((current_setting('app.role'::text, true) = 'admin'::text) AND (changed_by = "
                 + MY_ACTIVE_MEMBERSHIP + ")))";
         return Set.of(
-                restrictivePolicy("appointment_assignments_staff_assigned", "ALL", assigned, assigned),
+                staffSeeTheirCrews(
+                        "appointment_assignments",
+                        "appointment_members",
+                        "c.appointment_id = appointment_assignments.appointment_id",
+                        true),
                 restrictivePolicy("appointment_assignments_changed_by_own", "INSERT", null, changedByOwn));
     }
 

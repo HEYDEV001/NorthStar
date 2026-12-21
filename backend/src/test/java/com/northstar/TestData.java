@@ -340,18 +340,60 @@ public final class TestData {
                 .single();
     }
 
-    /** A scheduled job for the lead, assigned to the membership (step 6.1a). One member's never overlap. */
-    public UUID appointment(UUID tenant, UUID lead, UUID membership, Instant start, Instant end) {
-        return admin.sql("""
-                        insert into northstar.appointments
-                          (tenant_id, lead_id, kind, starts_at, ends_at, assigned_membership_id)
-                        values (:tenant, :lead, 'job', :start, :end, :member) returning id""")
+    /**
+     * A scheduled job for the lead with a crew of these members, one seat each in order (steps 6.1a and 6.1c). One
+     * member's never overlap.
+     */
+    public UUID appointment(UUID tenant, UUID lead, Instant start, Instant end, UUID... crew) {
+        UUID appointment = admin.sql("""
+                        insert into northstar.appointments (tenant_id, lead_id, kind, starts_at, ends_at)
+                        values (:tenant, :lead, 'job', :start, :end) returning id""")
                 .param("tenant", tenant)
                 .param("lead", lead)
                 .param("start", start.atOffset(ZoneOffset.UTC))
                 .param("end", end.atOffset(ZoneOffset.UTC))
-                .param("member", membership)
                 .query(UUID.class)
                 .single();
+        for (int seat = 1; seat <= crew.length; seat++) {
+            admin.sql("""
+                            insert into northstar.appointment_members
+                              (tenant_id, appointment_id, seat, membership_id, starts_at, ends_at, is_active)
+                            values (:tenant, :appointment, :seat, :member, :start, :end, true)""")
+                    .param("tenant", tenant)
+                    .param("appointment", appointment)
+                    .param("seat", seat)
+                    .param("member", crew[seat - 1])
+                    .param("start", start.atOffset(ZoneOffset.UTC))
+                    .param("end", end.atOffset(ZoneOffset.UTC))
+                    .update();
+        }
+        return appointment;
+    }
+
+    /** A hold on this time for the lead, for a day, with a seat for each of these members (step 6.1c). */
+    public UUID slotHold(UUID tenant, UUID lead, Instant start, Instant end, UUID... crew) {
+        UUID hold = admin.sql("""
+                        insert into northstar.slot_holds (tenant_id, lead_id, starts_at, ends_at, expires_at)
+                        values (:tenant, :lead, :start, :end, now() + interval '1 day') returning id""")
+                .param("tenant", tenant)
+                .param("lead", lead)
+                .param("start", start.atOffset(ZoneOffset.UTC))
+                .param("end", end.atOffset(ZoneOffset.UTC))
+                .query(UUID.class)
+                .single();
+        for (int seat = 1; seat <= crew.length; seat++) {
+            admin.sql("""
+                            insert into northstar.slot_hold_members
+                              (tenant_id, slot_hold_id, seat, membership_id, starts_at, ends_at, is_held)
+                            values (:tenant, :hold, :seat, :member, :start, :end, true)""")
+                    .param("tenant", tenant)
+                    .param("hold", hold)
+                    .param("seat", seat)
+                    .param("member", crew[seat - 1])
+                    .param("start", start.atOffset(ZoneOffset.UTC))
+                    .param("end", end.atOffset(ZoneOffset.UTC))
+                    .update();
+        }
+        return hold;
     }
 }

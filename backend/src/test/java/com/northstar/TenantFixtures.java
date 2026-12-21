@@ -302,8 +302,8 @@ final class TenantFixtures {
                     (side, seed) -> seed.returningId("""
                     insert into northstar.faq_entries (tenant_id, question, answer, updated_by_membership_id)
                     values (:t, 'Fixture question', 'Fixture answer', :m) returning id""", Map.of("t", side.tenantId(), "m", side.adminMembership()))),
-            // Step 6.1a: the staff member's own Google connection, busy time, hold and appointment, which is how staff
-            // see them. The two appointments are a day apart, as one member's never overlap.
+            // Steps 6.1a and 6.1c: the staff member's own Google connection and busy time, and their seats in holds and
+            // appointments, which is how staff see those. Each is on a day of its own, as one member's never overlap.
             Map.entry(
                     "northstar.calendar_connections",
                     (side, seed) -> seed.returningId(
@@ -319,24 +319,25 @@ final class TenantFixtures {
                     (side, seed) -> seed.returningId("""
                     insert into northstar.busy_blocks (tenant_id, membership_id, starts_at, ends_at, source)
                     values (:t, :m, now(), now() + interval '1 hour', 'google') returning id""", Map.of("t", side.tenantId(), "m", side.staffMembership()))),
+            Map.entry("northstar.slot_holds", (side, seed) -> staffHold(side, seed, 1)),
             Map.entry(
-                    "northstar.slot_holds",
+                    "northstar.slot_hold_members",
                     (side, seed) -> seed.returningId(
-                            """
-                    insert into northstar.slot_holds
-                      (tenant_id, lead_id, membership_id, starts_at, ends_at, expires_at)
-                    values (:t, :lead, :m, now(), now() + interval '1 hour', now() + interval '1 day') returning id""",
-                            Map.of(
-                                    "t", side.tenantId(),
-                                    "m", side.staffMembership(),
-                                    "lead", staffLead(side, seed)))),
+                            "select id from northstar.slot_hold_members where slot_hold_id = :h",
+                            Map.of("h", staffHold(side, seed, 2)))),
             Map.entry("northstar.appointments", (side, seed) -> staffAppointment(side, seed, 1)),
+            Map.entry(
+                    "northstar.appointment_members",
+                    (side, seed) -> seed.returningId(
+                            "select id from northstar.appointment_members where appointment_id = :a",
+                            Map.of("a", staffAppointment(side, seed, 3)))),
             Map.entry(
                     "northstar.appointment_assignments",
                     (side, seed) -> seed.returningId(
                             """
-                    insert into northstar.appointment_assignments (tenant_id, appointment_id, to_membership_id, reason)
-                    values (:t, :a, :m, 'auto_assigned') returning id""",
+                    insert into northstar.appointment_assignments
+                      (tenant_id, appointment_id, seat, to_membership_id, reason)
+                    values (:t, :a, 1, :m, 'auto_assigned') returning id""",
                             Map.of(
                                     "t", side.tenantId(),
                                     "m", side.staffMembership(),
@@ -366,6 +367,18 @@ final class TenantFixtures {
         return seed.data().lead(side.tenantId(), seed.data().workflowVersion(side.tenantId()), side.staffMembership());
     }
 
+    /** An hour held for the staff member, this many days from now (step 6.1c). */
+    private static UUID staffHold(Side side, Seeding seed, int daysAhead) {
+        Instant start = Instant.now().plus(Duration.ofDays(daysAhead));
+        return seed.data()
+                .slotHold(
+                        side.tenantId(),
+                        staffLead(side, seed),
+                        start,
+                        start.plus(Duration.ofHours(1)),
+                        side.staffMembership());
+    }
+
     /** An hour's job for the staff member, this many days from now (step 6.1a). */
     private static UUID staffAppointment(Side side, Seeding seed, int daysAhead) {
         Instant start = Instant.now().plus(Duration.ofDays(daysAhead));
@@ -373,9 +386,9 @@ final class TenantFixtures {
                 .appointment(
                         side.tenantId(),
                         staffLead(side, seed),
-                        side.staffMembership(),
                         start,
-                        start.plus(Duration.ofHours(1)));
+                        start.plus(Duration.ofHours(1)),
+                        side.staffMembership());
     }
 
     /** What a fixture seeds with: admin SQL (bypassing RLS) and the shared test data helpers. */

@@ -170,13 +170,13 @@ Step types are the building blocks a business switches on, orders and configures
 | --- | --- | --- |
 | `qualify` | AI conversation to collect fields | questions\[\], required\_fields\[\], max\_turns, language, tone |
 | `score` | Filter rules + AI score | band\_thresholds {hot, warm}, meta\_lead\_event (on/off); its rules are the config's `filter_rules` (section 7; no `rules` parameter, decided 18 Dec 2026) |
-| `call` (discovery / counselling) | Book a call with staff | duration\_min, staff\_skill, calendar\_required |
-| `site_visit` | Book an on-site visit | duration\_min, staff\_skill, location\_required |
+| `call` (discovery / counselling) | Book a call with staff | duration\_min, staff\_skill, calendar\_required, and the scheduling settings below |
+| `site_visit` | Book an on-site visit | duration\_min, staff\_skill, location\_required, and the scheduling settings below |
 | `quote` | Build and send a quote version | catalogue\_filter, validity\_days, discount\_limit\_pct, approval |
 | `payment` | Create and send a Razorpay link | kind (advance / full / balance / fee), advance\_pct, link\_expiry\_hours, approval |
 | `invoice` | Generate and send GST invoice | template\_id, on (payment\_captured / manual) |
-| `schedule` | Check availability, hold slot, create events | duration\_min, buffer\_min, slot\_hold = link expiry, calendars (business / staff) |
-| `assign` | Pick staff for the job | strategy (least\_busy / round\_robin / skill\_match), required\_skill |
+| `schedule` | Check availability, hold slot, create events | duration\_min, buffer\_min, slot\_hold = link expiry, calendars (business / staff), and the scheduling settings below |
+| `assign` | Pick the crew for the job | strategy (least\_busy / round\_robin / skill\_match), required\_skill |
 | `job` | Service delivery with tasks | tasks\[\], overdue\_after\_hours |
 | `batch_assign` | Put a customer into a batch/cohort (coaching) | batches\[\], capacity |
 | `delivery` | Send delivery link/file to client | requires\_approval, link\_field |
@@ -189,6 +189,34 @@ Step types are the building blocks a business switches on, orders and configures
 - **Several steps per stage** (format v2, step 3.4c, decided 29 Nov 2026; section 15). Format v1 gives a stage at most one step; format v2 gives it an ordered list of at most 10, each step type at most once in a stage, so Quoted runs the availability check and the quote, Booked the invoice and the assignment, and Completed the final invoice, the review request and the close (section 4). A stage's steps run in list order, each after the previous one finishes or is skipped; step 3.5 builds the run.
 - `payment` with kind `advance` automatically implies a later `balance` payment step if the advance is below 100%.
 - `schedule` and `assign` require Google Calendar connected for at least the business calendar; staff calendars are optional but recommended.
+
+**Scheduling settings** (decided 22 Dec 2026, the 6.1c plan). Every value below belongs to the business, which can change it. A starting value is where a new business begins, editable, and never a recommendation or a value chosen for one client. Each setting lives in one place only. None exists before the step that uses it builds it (`backend-roadmap.md`, Phase 6).
+
+Set on the workflow step (`schedule`, `call` or `site_visit`), as these differ by kind of work. They are part of the workflow version, so a lead keeps the ones it started with.
+
+| Setting | Starting value (editable) |
+| --- | --- |
+| How long it takes | Required when the workflow is published, with no hidden default. A template starts it at 30 minutes for a call and 60 for a visit; for a job each template has its own (240 minutes in shoot production) |
+| Crew: the seats it needs, each with an optional skill | One seat, any skill |
+| Buffer kept free before and after | None |
+| Shortest notice | 24 hours for a job or a visit, 2 hours for a call |
+| How far ahead it can be booked | 90 days |
+| Reminder times, for the client and for the crew | Section 8's |
+
+Set once for the whole business, and applied from the next time they are used:
+
+| Setting | Starting value (editable) |
+| --- | --- |
+| Working hours: for each weekday any number of time ranges, or closed | 09:00–21:00 every day |
+| How long a slot is held before a payment link is sent; after that, until the link expires | 24 hours |
+| How often a slot may start | Every 30 minutes |
+| Alternatives offered when the requested time is not open | The 3 nearest, within 14 days of it |
+| When a full crew cannot be found: `whole_crew` or `short_crew` | `whole_crew` |
+
+- **A service's own crew and duration.** Once the catalogue exists (Phase 5), a service may set its own crew and duration, which then replace the step's for that service.
+- **`whole_crew`:** a time is offered, held or booked automatically only when every seat can be filled. **`short_crew`:** it is booked with those who are free, at least one person, and each empty seat is flagged for an admin.
+- **After booking,** a person who drops out (leave, deactivation) is replaced in their own seat only. With no replacement the booking stays, the seat is flagged and an admin is alerted, whichever setting applies.
+- **One booking's crew.** An admin may add, remove or replace people on a single booking without changing any setting. At least one person always stays, and every change is in the history (step 6.7).
 
 **How steps run** (step 3.5a, decided 2 Dec 2026, the 3.5 plan). Each stage entry (section 2) runs its stage's steps once, in list order (format v1's one `step` is a list of one), each after the previous one finishes or is skipped. Each step's run is a `step_runs` row, and each start, skip, finish and stop is a `step` row on the lead's timeline.
 
@@ -390,8 +418,8 @@ All timers are tenant-configurable; the values below are proposed starting defau
 | Payment reminder | Payment link sent | 12 h before expiry | Reminder with same link |
 | Payment link expiry | Payment link sent | 24 h | Link expires; slot released; one fresh-link offer |
 | Slot hold | Payment link sent | = link expiry | Slot returned to availability |
-| Job reminder (client) | Scheduled | 24 h and 2 h before start | Reminder with date, time, place, staff name |
-| Job reminder (staff) | Scheduled | Morning of the job (8:00 tenant time) and 2 h before | Reminder with client details for that job only |
+| Job reminder (client) | Scheduled | 24 h and 2 h before start (the business's setting, section 5) | Reminder with date, time, place, staff names |
+| Job reminder (each crew member) | Scheduled | Morning of the job (8:00 tenant time) and 2 h before (the business's setting, section 5) | Reminder with client details for that job only |
 | Overdue task | A task's due time (step 3.9c: every task with one) | Due time + 4 h, or the `job` step's `overdue_after_hours` | Escalate to admin |
 | Balance reminder | Balance link sent | Day 1, 3, 7 | Reminder; after day 7 → escalate to staff |
 | Review request | Completed | 24 h after completion | One message; no repeat |
@@ -794,7 +822,7 @@ Each side flow below has a fixed sequence; the engine follows it the same way fo
 **Staff unavailable / reassignment** (an admin's reassignment of a lead is step 3.9a's, section 3; the steps below are Phase 6's)
 
 1. Leave marked or conflict detected → affected appointments flagged.
-2. Auto-reassign to a free staff member with the required skill; none free → admin alerted.
+2. Only the affected seat is reassigned, automatically, to a free staff member with the skill it needs; none free → the seat stays flagged and an admin is alerted.
 3. Both staff notified; calendars moved; client optionally informed; history logged.
 
 **Opt-out**
@@ -865,7 +893,7 @@ Four templates plus Blank ship in the MVP; each is the same step types in a diff
 
 The advance percentages and durations above are starting defaults, not recommendations for any specific business.
 
-**Default shoot production template** (step 3.2, decided 28 Nov 2026 by the product owner). Northstar's fixed default for `shoot_production`, built only from the defaults this spec and `commercial-rules.md` state: no question wording, catalogue, price, service zone, minimum budget, crew skill or message text. Reelrr starts on a copy of it like any business; its answers to section 18 are onboarding edits to its own copy through the admin API (section 16), with no code change.
+**Default shoot production template** (step 3.2, decided 28 Nov 2026 by the product owner). Northstar's fixed default for `shoot_production`, built only from the defaults this spec and `commercial-rules.md` state: no question wording, catalogue, price, service zone, minimum budget, crew skill or message text. Every business starts on its own copy, and its choices (section 18) are edits to that copy through the admin API (section 16), with no code change. The template's values are editable starting points.
 
 - **How a business gets it.** Creating a workflow with template `shoot_production` (`POST /workflows`, section 16) stores the template's current revision as the new workflow's draft; the admin reviews it, edits it and publishes it like any draft. Nothing is created or published when a business is created: a business has no industry then, and with one workflow per business a workflow it did not want could not be replaced. The other templates start with no draft until each is written.
 - **Revisions.** The template is a numbered file in the backend (`workflow-templates/shoot_production/<n>.json`, the highest number current). Every revision is checked against its own format, the one its `schema_version` names (section 15; revision 1 is format v1 and stays so), by a test and when the app starts, so none can be handed out unpublishable. A merged revision is never edited; a change is a new revision. A workflow copies the current revision once, when it is created, and later revisions never change a business's draft or versions; adopting one is the admin's own edit. A later step may add a read of the latest revision and a replacement of the draft allowed only while the draft is still exactly an earlier revision, so an edited draft is never overwritten.
@@ -875,7 +903,7 @@ The advance percentages and durations above are starting defaults, not recommend
 | --- | --- | --- | --- | --- |
 | `new` New | — | — | → `qualifying` on `message.received`: the first inbound message creates a lead (section 3's "lead created"); a lead entered by hand waits in New until the client writes, and the "AI enabled" guard waits for its setting (step 3.4, section 6) | No |
 | `qualifying` Qualifying | `qualify`: `required_fields` service, date, time, location, budget (section 4) | `follow_up` after 4 h and 24 h, counted from the timer's start, 2 attempts (section 8) | → `scored` on `ai.fields_extracted` with `all_required_fields` (section 3) | No |
-| `scored` Scored | `score`: hot 75, warm 50 (section 18's assumed thresholds); `meta_lead_event` on (section 4) | — | None yet | No |
+| `scored` Scored | `score`: hot 75, warm 50 (section 18's starting thresholds); `meta_lead_event` on (section 4) | — | None yet | No |
 | `needs_human`, `lost` | — | — | The engine's own moves (section 3) | — |
 
 The document sets `approval_mode` true (section 9: new businesses start in approval mode) and quiet hours 21:00–09:00 (section 8); each stage's approval is section 4's column. Since step 3.7a both approval values are ignored at run time: the business's own mode and section 9's table decide. Since step 3.6a a config's `quiet_hours` is ignored at run time: the business's own setting applies, whose default is the same 21:00–09:00. Qualifying's follow-up runs from step 3.6a; format v1 gives it no message, so its attempts send nothing, visibly (section 8).
@@ -1173,19 +1201,21 @@ Since step 3.12 the backend runs what Phase 3 can of these on the default templa
 - [ ] Google Calendar down → booking still recorded; events created after reconnect
 - [ ] Two businesses run the same scenario in parallel → no data crosses tenants
 
-## 18. Open questions
+## 18. What each business sets
 
-Decided 28 Nov 2026 (product owner): Phase 3 does not wait for these. Step 3.2 builds Northstar's default `shoot_production` template from the defaults this spec states (section 14), and Reelrr starts on a copy of it like any business. Reelrr's answers become onboarding edits to its own copy through the admin API (section 16), with no code change, so the questions stay open as onboarding inputs, not Phase 3 blockers.
+Northstar is a general product, so none of these is a question for one client or a value in the code. Each business sets them for itself during onboarding and changes them later. The starting values are editable starting points, and a business that changes nothing runs on them.
 
-- [ ] Reelrr's exact qualifying questions and which fields are required
-- [ ] Advance percentage (50% assumed) and payment link expiry (24 h assumed)
-- [ ] Minimum budget and service zone for filter rules
-- [ ] Score thresholds for Hot (75) and Warm (50)
-- [ ] Crew skills used for assignment (camera, drone, editor…)
-- [ ] Does a shoot need a crew (for example a camera operator and a drone pilot) rather than one person? Phase 6 books one member per appointment (decided 21 Dec 2026); a crew needs a table of its own
-- [ ] How long a shoot lasts, for the `schedule` step's `duration_min` (240 minutes assumed)
-- [ ] Is editing a separate tracked task with its own deadline and assignee?
-- [ ] Is delivery held until the balance is paid?
-- [ ] Quiet hours (21:00–09:00 assumed)
-- [ ] Cancellation and refund policy wording
-- [ ] Which actions Reelrr wants in approval mode at launch
+| Setting | Where it is set | Starting value (editable) |
+| --- | --- | --- |
+| Qualifying questions, and which fields are required | `qualify` step | Required: service, date, time, location, budget; no question wording |
+| Filter rules, such as a minimum budget or a service zone | Workflow | None |
+| Score thresholds for Hot and Warm | `score` step | 75 and 50 |
+| Advance percentage and payment link expiry | `payment` step | 50% and 24 h in the shoot production template; section 14 has the others |
+| Duration, crew, buffer, notice, booking horizon and reminder times | `schedule`, `call` or `site_visit` step | Section 5, Scheduling settings |
+| Working hours, slot hold, slot interval, alternatives offered, whole or short crew | Business | Section 5, Scheduling settings |
+| Skills | Each member | None |
+| Tasks of a job, each with its own due time | `job` step | None |
+| Whether delivery waits for the balance | Workflow | Not built: decided with delivery (Phase 5), as a setting |
+| Quiet hours | Business | 21:00–09:00 |
+| Cancellation and refund policy | Business | `commercial-rules.md` section 7 |
+| Approval mode | Business | On. Which actions wait is section 9's table, the same for every business today |
