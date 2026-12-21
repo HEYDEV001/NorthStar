@@ -6,9 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.northstar.PostgresAdmin;
 import com.northstar.TestData;
 import com.northstar.TestcontainersConfiguration;
+import com.northstar.ai.AiService;
 import com.northstar.contacts.InboundMessageType;
 import com.northstar.contacts.MessageMedia;
+import com.northstar.fakes.FakeAiService;
 import com.northstar.fakes.FakeCall;
+import com.northstar.fakes.FakeMediaUnderstanding;
 import com.northstar.fakes.WhatsAppPayloads;
 import com.northstar.jobs.SystemScope;
 import com.northstar.storage.MediaPathRefusedException;
@@ -20,11 +23,15 @@ import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.internal.ExecuteAction;
 import com.northstar.workflow.internal.ExecuteActionHandler;
+import com.northstar.workflow.internal.ProcessEngineEvent;
+import com.northstar.workflow.internal.ProcessEngineEventHandler;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
@@ -41,6 +48,7 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Downloading a client's voice note or image (step 4.5a, W4; integration-specs.md section 2, How step 4.5a downloads and
@@ -56,9 +64,24 @@ import org.springframework.web.context.request.RequestContextHolder;
 @ExtendWith(OutputCaptureExtension.class)
 class MediaDownloadTests {
 
+    /** A workflow whose AI asks for the service. */
+    private static final String QUALIFIES = """
+            {"schema_version": 1, "template": "shoot_production",
+             "stages": [
+               {"key": "new", "name": "New", "exits": [{"to": "qualifying", "on": "message.received"}]},
+               {"key": "qualifying", "name": "Qualifying", "step": "qualify",
+                "params": {"required_fields": ["service"]},
+                "exits": [{"to": "scored", "on": "ai.fields_extracted", "if": {"all_required_fields": true}}]},
+               {"key": "scored", "name": "Scored"},
+               {"key": "needs_human"}
+             ]}""";
+
     private final WhatsAppWebhookIntake intake;
     private final ProcessWhatsAppWebhookHandler inbound;
     private final ExecuteActionHandler executeAction;
+    private final ProcessEngineEventHandler engine;
+    private final FakeAiService ai;
+    private final FakeMediaUnderstanding understanding;
     private final FakeWhatsAppMediaReader meta;
     private final FakeObjectStore bucket;
     private final CredentialStore credentials;
@@ -74,6 +97,9 @@ class MediaDownloadTests {
             @Autowired WhatsAppWebhookIntake intake,
             @Autowired ProcessWhatsAppWebhookHandler inbound,
             @Autowired ExecuteActionHandler executeAction,
+            @Autowired ProcessEngineEventHandler engine,
+            @Autowired FakeAiService ai,
+            @Autowired FakeMediaUnderstanding understanding,
             @Autowired FakeWhatsAppMediaReader meta,
             @Autowired FakeObjectStore bucket,
             @Autowired CredentialStore credentials,
@@ -86,6 +112,9 @@ class MediaDownloadTests {
         this.intake = intake;
         this.inbound = inbound;
         this.executeAction = executeAction;
+        this.engine = engine;
+        this.ai = ai;
+        this.understanding = understanding;
         this.meta = meta;
         this.bucket = bucket;
         this.credentials = credentials;
@@ -146,6 +175,58 @@ class MediaDownloadTests {
                         "details|" + business.number() + "|" + business.tenant() + "|" + business.token(),
                         "download|null|" + business.tenant() + "|" + business.token());
         assertThat(integration(business.tenant())).isEqualTo("connected||true");
+        assertThat(mediaEnded(received))
+                .as("the engine hears of it (step 4.5b)")
+                .containsExactly("audio|stored|true");
+    }
+
+    /** Step 4.5b, W4: the whole way, from the webhook to the AI's answer, on the voice note's transcript. */
+    @Test
+    void W4_aVoiceNoteIsDownloadedReadAndAnsweredByTheAi() {
+        Business business = business(true, QUALIFIES);
+        String mediaId = mediaId();
+        meta.media(mediaId, new FakeWhatsAppMediaReader.Media("audio/ogg", null, null, FakeWhatsAppMediaReader.OGG));
+        Received received = receive(business, "audio", voiceNote(mediaId));
+        settle(business);
+        assertThat(turns(business)).as("no turn while it downloads").isEmpty();
+
+        run(business, received.action());
+        settle(business);
+        UUID turn = turns(business).getFirst();
+        UUID lead = admin.sql("select id from northstar.leads where tenant_id = :t")
+                .param("t", business.tenant())
+                .query(UUID.class)
+                .single();
+        understanding.script(received.message(), "I need a wedding shoot");
+        ai.script(
+                lead,
+                new AiService.Turn(
+                        "Lovely! Which date?",
+                        List.of(new AiService.ExtractedField(
+                                "service",
+                                JsonMapper.shared().getNodeFactory().stringNode("Wedding shoot"),
+                                new BigDecimal("0.95"),
+                                received.message())),
+                        List.of(),
+                        null));
+        makeDue(turn);
+        run(business, turn);
+        settle(business);
+
+        assertThat(action(turn)).isEqualTo("succeeded|1|||");
+        assertThat(understanding.callsFor(received.message()))
+                .singleElement()
+                .satisfies(call -> assertThat(call.bytes()).isEqualTo(FakeWhatsAppMediaReader.OGG));
+        assertThat(ai.callsFor(lead))
+                .singleElement()
+                .satisfies(call -> assertThat(call.request().data().messages())
+                        .extracting(message -> message.kind() + "|" + message.text())
+                        .containsExactly("VOICE_NOTE|I need a wedding shoot"));
+        assertThat(admin.sql("select stage || '|' || service from northstar.leads where id = :id")
+                        .param("id", lead)
+                        .query(String.class)
+                        .single())
+                .isEqualTo("scored|Wedding shoot");
     }
 
     @Test
@@ -169,6 +250,7 @@ class MediaDownloadTests {
         assertThat(media(received.message())).isEqualTo(path + "|image/jpeg|" + FakeWhatsAppMediaReader.JPEG.length);
         assertThat(body(received.message())).as("the caption stays the body").isEqualTo("The venue");
         assertThat(bucket.object(path)).isPresent();
+        assertThat(mediaEnded(received)).containsExactly("image|stored|true");
     }
 
     @Test
@@ -343,6 +425,7 @@ class MediaDownloadTests {
         run(business, received.action());
         assertThat(action(received.action())).isEqualTo("pending|2|retryable|timeout|");
         assertThat(secondsUntilNextAttempt(received.action())).isBetween(55L, 60L);
+        assertThat(mediaEnded(received)).as("not while it may still come").isEmpty();
 
         makeDue(received.action());
         run(business, received.action());
@@ -351,6 +434,7 @@ class MediaDownloadTests {
                 .as("the last error is recorded; the connection stays up")
                 .isEqualTo("connected|http_502|false");
         assertNothingStored(business, received);
+        assertThat(mediaEnded(received)).as("only once it failed for good").containsExactly("image|failed|true");
     }
 
     @Test
@@ -365,6 +449,7 @@ class MediaDownloadTests {
         assertThat(action(received.action())).isEqualTo("paused|0|auth|token_expired|");
         assertThat(integration(business.tenant())).isEqualTo("error|token_expired|false");
         assertNothingStored(business, received);
+        assertThat(mediaEnded(received)).as("a paused download has not ended").isEmpty();
     }
 
     @Test
@@ -423,6 +508,8 @@ class MediaDownloadTests {
 
         assertThat(action(action)).isEqualTo("succeeded|1|||");
         assertThat(meta.reads(mediaId)).hasSize(2); // one details read and one download
+        assertThat(mediaEnded(new Received(null, message, action, delivery.wamid())))
+                .hasSize(1);
         assertThat(bucket.calls(business.tenant() + "/media/" + message + ".jpg"))
                 .hasSize(1);
     }
@@ -459,6 +546,7 @@ class MediaDownloadTests {
         assertThat(result(received.action())).isEqualTo("{\"kind\": \"image\", \"outcome\": \"already_stored\"}");
         assertThat(meta.reads(mediaId)).isEmpty();
         assertThat(bucket.calls(path)).isEmpty();
+        assertThat(mediaEnded(received)).containsExactly("image|stored|true");
     }
 
     @Test
@@ -587,8 +675,14 @@ class MediaDownloadTests {
     }
 
     private Business business(boolean connected) {
+        return business(connected, null);
+    }
+
+    /** With this published workflow, or the plain one for null. */
+    private Business business(boolean connected, String config) {
         UUID tenant = data.tenant();
-        data.workflowVersion(tenant);
+        if (config == null) data.workflowVersion(tenant);
+        else data.workflow(tenant, config);
         String number = digits();
         admin.sql("""
                         insert into northstar.whatsapp_accounts (tenant_id, waba_id, phone_number_id)
@@ -676,6 +770,43 @@ class MediaDownloadTests {
                 .param("k", WhatsAppMediaDownloads.KEY_PREFIX + message)
                 .query(Long.class)
                 .single();
+    }
+
+    /** The message's message.media events: type|outcome|on the lead of its message.received. */
+    private List<String> mediaEnded(Received received) {
+        return admin.sql("""
+                        select (m.payload ->> 'message_type') || '|' || (m.payload ->> 'outcome') || '|'
+                               || (m.lead_id is not null and m.lead_id = r.lead_id)
+                        from northstar.events m
+                        left join northstar.events r
+                          on r.tenant_id = m.tenant_id and r.dedupe_key = 'message.received:' || :wamid
+                        where m.dedupe_key = 'message.media:' || :message""")
+                .param("wamid", received.wamid())
+                .param("message", received.message().toString())
+                .query(String.class)
+                .list();
+    }
+
+    private List<UUID> turns(Business business) {
+        return admin.sql("select id from northstar.actions where tenant_id = :t and type = 'ai.turn'")
+                .param("t", business.tenant())
+                .query(UUID.class)
+                .list();
+    }
+
+    /** Processes the business's engine events in order, as the engine's jobs would. */
+    private void settle(Business business) {
+        for (int round = 0; round < 20; round++) {
+            List<UUID> waiting = admin.sql("""
+                            select id from northstar.events
+                            where tenant_id = :t and lead_id is not null and processed_at is null
+                            order by received_at, id""")
+                    .param("t", business.tenant())
+                    .query(UUID.class)
+                    .list();
+            if (waiting.isEmpty()) return;
+            waiting.forEach(event -> engine.run(new ProcessEngineEvent(business.tenant(), event)));
+        }
     }
 
     private void run(Business business, UUID action) {

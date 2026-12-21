@@ -10,6 +10,7 @@ import com.northstar.ai.AiService;
 import com.northstar.ai.AiService.AllowedField;
 import com.northstar.ai.AiService.Author;
 import com.northstar.ai.AiService.ConversationMessage;
+import com.northstar.ai.AiService.MessageKind;
 import com.northstar.ai.AiService.TurnData;
 import com.northstar.ai.AiService.TurnRequest;
 import com.northstar.ai.AiTurns;
@@ -257,8 +258,8 @@ class TurnPromptsTests {
         assertThat(request.idempotencyKey()).isEqualTo(KEY);
         assertThat(request.leadId()).isEqualTo(lead.id());
         assertThat(request.stage()).isEqualTo("qualifying");
-        assertThat(request.promptVersion()).isEqualTo("qualifying/1");
-        assertThat(request.instructions()).isEqualTo(PromptFiles.read("qualifying", 1));
+        assertThat(request.promptVersion()).isEqualTo("qualifying/2");
+        assertThat(request.instructions()).isEqualTo(PromptFiles.read("qualifying", 2));
         assertThat(request.tools()).as("none offered yet").isEmpty();
         TurnData sent = request.data();
         assertThat(sent.today()).as("the business's date, not UTC's").isEqualTo(LocalDate.of(2026, 12, 18));
@@ -291,14 +292,20 @@ class TurnPromptsTests {
                                 first,
                                 Author.CLIENT,
                                 OffsetDateTime.parse("2026-12-17T09:59:59+05:30"),
+                                MessageKind.TEXT,
                                 "Hi, I need a shoot"),
                         new ConversationMessage(
                                 reply,
                                 Author.BUSINESS,
                                 OffsetDateTime.parse("2026-12-17T10:00:10+05:30"),
+                                MessageKind.TEXT,
                                 "What is it for?"),
                         new ConversationMessage(
-                                photo, Author.CLIENT, OffsetDateTime.parse("2026-12-17T10:00:19+05:30"), ""));
+                                photo,
+                                Author.CLIENT,
+                                OffsetDateTime.parse("2026-12-17T10:00:19+05:30"),
+                                MessageKind.IMAGE,
+                                ""));
 
         assertThat(TurnDocument.write(sent))
                 .as("never sent")
@@ -330,7 +337,7 @@ class TurnPromptsTests {
         TurnRequest request = request(shop, lead);
 
         assertThat(request.stage()).isEqualTo("new");
-        assertThat(request.promptVersion()).isEqualTo("qualifying/1");
+        assertThat(request.promptVersion()).isEqualTo("qualifying/2");
         assertThat(request.data().business().questions()).containsExactly("What is the shoot for?", "Which car?");
         assertThat(request.data().requiredFields()).containsExactly("service", "budget", "requirements.car");
     }

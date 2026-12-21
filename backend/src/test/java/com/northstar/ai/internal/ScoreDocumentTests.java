@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.northstar.ai.AiService.Author;
 import com.northstar.ai.AiService.ConversationMessage;
+import com.northstar.ai.AiService.MessageKind;
 import com.northstar.ai.AiService.ScoreData;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -40,18 +41,26 @@ class ScoreDocumentTests {
                 Map.of("budget", STRICT.readTree("5000000")),
                 List.of(
                         new ConversationMessage(
-                                FIRST, Author.CLIENT, OffsetDateTime.parse("2026-12-18T10:00:00.987+05:30"), "₹50,000"),
+                                FIRST,
+                                Author.CLIENT,
+                                OffsetDateTime.parse("2026-12-18T10:00:00.987+05:30"),
+                                MessageKind.TEXT,
+                                "₹50,000"),
                         new ConversationMessage(
-                                SECOND, Author.BUSINESS, OffsetDateTime.parse("2026-12-18T10:01:00+05:30"), "")));
+                                SECOND,
+                                Author.BUSINESS,
+                                OffsetDateTime.parse("2026-12-18T10:01:00+05:30"),
+                                MessageKind.TEXT,
+                                "")));
 
         assertThat(ScoreDocument.write(data)).isEqualTo("""
                 {"today":"2026-12-18",\
                 "business":{"name":"Fixture studio"},\
                 "known_fields":{"budget":5000000},\
                 "conversation":[\
-                {"id":"00000000-0000-0000-0000-000000000001","from":"client","at":"2026-12-18T10:00:00+05:30",\
+                {"id":"00000000-0000-0000-0000-000000000001","from":"client","at":"2026-12-18T10:00:00+05:30","kind":"text",\
                 "text":"₹50,000"},\
-                {"id":"00000000-0000-0000-0000-000000000002","from":"business","at":"2026-12-18T10:01:00+05:30",\
+                {"id":"00000000-0000-0000-0000-000000000002","from":"business","at":"2026-12-18T10:01:00+05:30","kind":"text",\
                 "text":""}]}""");
     }
 
@@ -80,13 +89,17 @@ class ScoreDocumentTests {
                     hostile,
                     Map.of("service", STRICT.getNodeFactory().stringNode(hostile)),
                     List.of(new ConversationMessage(
-                            FIRST, Author.CLIENT, OffsetDateTime.parse("2026-12-18T10:00:00+05:30"), hostile))));
+                            FIRST,
+                            Author.CLIENT,
+                            OffsetDateTime.parse("2026-12-18T10:00:00+05:30"),
+                            MessageKind.TEXT,
+                            hostile))));
 
             JsonNode document = STRICT.readTree(written);
             assertThat(written).as("one line: no raw control character").doesNotContain("\n", "\r", "\u0000", "\u001b");
             assertThat(document.propertyNames()).hasSize(4).doesNotContain("score");
             JsonNode message = document.get("conversation").get(0);
-            assertThat(message.propertyNames()).containsExactly("id", "from", "at", "text");
+            assertThat(message.propertyNames()).containsExactly("id", "from", "at", "kind", "text");
             assertThat(message.get("from").stringValue()).isEqualTo("client");
             assertThat(message.get("text").stringValue())
                     .as("as the client wrote it")

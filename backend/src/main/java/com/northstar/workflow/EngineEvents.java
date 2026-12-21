@@ -1,6 +1,7 @@
 package com.northstar.workflow;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
@@ -25,12 +26,65 @@ public interface EngineEvents {
      */
     boolean recordMessageReceived(MessageReceived event);
 
+    /** What a client's voice note's or image's download is keyed by, with the message's ID ({@link #mediaPending}). */
+    String MEDIA_DOWNLOAD_KEY = "media:";
+
     /**
-     * Whether an AI turn's event, {@code ai.fields_extracted} or {@code ai.escalation}, is recorded on the lead for this
-     * turn's action (step 4.4c): every turn whose answer was used records exactly one, so a repeat of the turn finds it
-     * and does nothing more (P1). The system actor only.
+     * Records {@code message.media} once the download of a client's voice note or image has ended (step 4.5b,
+     * workflow-spec.md section 6), its file stored or not, under the dedupe key {@code message.media:<message ID>}: on
+     * the lead the message's own {@code message.received} was recorded on, or with none. In the transaction that stores
+     * the message's file or closes the download, so an ended download always has its event. Returns false if it was
+     * already recorded.
      */
-    boolean turnRecorded(UUID leadId, UUID actionId);
+    boolean recordMediaEnded(MediaEnded event);
+
+    /**
+     * Whether the download of any of these messages is still to end (step 4.5b): its action, keyed
+     * {@value #MEDIA_DOWNLOAD_KEY}{@code <message ID>}, is open and its {@code message.media} is not recorded. False for
+     * a message with no download. The system actor only.
+     */
+    boolean mediaPending(Collection<UUID> messageIds);
+
+    /** A client's voice note or image whose download has ended (IDs and fixed codes only). */
+    record MediaEnded(String providerMessageId, UUID messageId, String messageType, MediaOutcome outcome) {
+
+        private static final Pattern TYPE = Pattern.compile("audio|image");
+
+        public MediaEnded {
+            Objects.requireNonNull(providerMessageId, "providerMessageId");
+            Objects.requireNonNull(messageId, "messageId");
+            Objects.requireNonNull(outcome, "outcome");
+            if (messageType == null || !TYPE.matcher(messageType).matches()) {
+                throw new IllegalArgumentException("Only a voice note or an image is downloaded");
+            }
+        }
+
+        /** The provider ID only finds the message's own event; it is left out here so it never reaches a log. */
+        @Override
+        public String toString() {
+            return "MediaEnded[messageId=" + messageId + ", messageType=" + messageType + ", outcome=" + outcome.code()
+                    + "]";
+        }
+    }
+
+    /** How a download ended (step 4.5b). */
+    enum MediaOutcome {
+        STORED,
+        FAILED;
+
+        public String code() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /**
+     * Whether an AI turn's event, {@code ai.fields_extracted} or {@code ai.escalation}, is recorded for one client
+     * message in the stage entry (step 4.4c): every turn whose answer was used records exactly one, so a repeat of the
+     * turn finds it and does nothing more (P1). Its turns are the actions with this key, or, since step 4.5b, with this
+     * key and a suffix ({@code <key>:<media message ID>}, a further turn started once a download ended), so a message is
+     * answered once whichever of them does it. The system actor only.
+     */
+    boolean turnRecorded(UUID leadId, UUID stageEntryId, String turnKey);
 
     /**
      * How many AI turns' events are recorded on the lead for the stage entry (step 4.4c: the turns whose answer was used,

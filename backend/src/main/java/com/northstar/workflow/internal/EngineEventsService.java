@@ -8,6 +8,7 @@ import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.LeadOrigin;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,6 +32,10 @@ class EngineEventsService implements EngineEvents {
     static final String MESSAGE_RECEIVED = "message.received";
     static final String OPTOUT_RECEIVED = "optout.received";
     static final String MESSAGE_STATUS = "message.status";
+
+    /** A client's voice note's or image's download has ended (step 4.5b). */
+    static final String MESSAGE_MEDIA = "message.media";
+
     static final String STAFF_ACTION = "staff.action";
     static final String MOVE_STAGE = "move_stage";
 
@@ -331,17 +336,88 @@ class EngineEventsService implements EngineEvents {
     }
 
     @Override
-    public boolean turnRecorded(UUID leadId, UUID actionId) {
-        Objects.requireNonNull(leadId, "leadId");
-        Objects.requireNonNull(actionId, "actionId");
+    public boolean recordMediaEnded(MediaEnded event) {
+        Objects.requireNonNull(event, "event");
         UUID tenant = systemTenant();
+        // The message's own event says which lead it opened or joined, as messages.lead_id is null on an inbound one.
+        Optional<ReceivedOn> received = jdbc.sql("""
+                        select lead_id, payload ->> 'contact_id' as contact_id,
+                               payload ->> 'conversation_id' as conversation_id
+                        from northstar.events where tenant_id = ? and dedupe_key = ?""")
+                .param(tenant)
+                .param(MESSAGE_RECEIVED + ":" + event.providerMessageId())
+                .query((rs, n) -> new ReceivedOn(
+                        rs.getObject("lead_id", UUID.class),
+                        rs.getString("contact_id"),
+                        rs.getString("conversation_id")))
+                .optional();
+        ObjectNode payload = json.createObjectNode();
+        payload.put("message_id", event.messageId().toString());
+        payload.put("message_type", event.messageType());
+        payload.put("outcome", event.outcome().code());
+        received.ifPresent(on -> {
+            if (on.contactId() != null) payload.put("contact_id", on.contactId());
+            if (on.conversationId() != null) payload.put("conversation_id", on.conversationId());
+        });
+        return insert(
+                tenant,
+                received.map(ReceivedOn::leadId).orElse(null),
+                MESSAGE_MEDIA,
+                MESSAGE_MEDIA + ":" + event.messageId(),
+                payload);
+    }
+
+    private record ReceivedOn(UUID leadId, String contactId, String conversationId) {}
+
+    @Override
+    public boolean mediaPending(Collection<UUID> messageIds) {
+        Objects.requireNonNull(messageIds, "messageIds");
+        UUID tenant = systemTenant();
+        if (messageIds.isEmpty()) return false;
+        // Both by their unique keys. An ended download records its event no later than it closes, so an action that has
+        // ended without one is from before step 4.5b, and nothing waits for it.
         return Boolean.TRUE.equals(jdbc.sql("""
                         select exists (
-                          select from northstar.events
-                          where tenant_id = ? and dedupe_key in (?, ?))""")
+                          select from unnest(cast(? as uuid[])) as x(message_id)
+                          join northstar.actions a
+                            on a.tenant_id = ? and a.idempotency_key = ? || x.message_id::text
+                          where a.status in ('pending', 'processing', 'needs_review', 'paused')
+                            and not exists (
+                              select from northstar.events e
+                              where e.tenant_id = a.tenant_id
+                                and e.dedupe_key = ? || ':' || x.message_id::text))""")
+                .param(messageIds.stream().map(UUID::toString).toArray(String[]::new))
                 .param(tenant)
-                .param(FIELDS_EXTRACTED + ":" + leadId + ":" + actionId)
-                .param(ESCALATION + ":" + leadId + ":" + actionId)
+                .param(MEDIA_DOWNLOAD_KEY)
+                .param(MESSAGE_MEDIA)
+                .query(Boolean.class)
+                .single());
+    }
+
+    @Override
+    public boolean turnRecorded(UUID leadId, UUID stageEntryId, String turnKey) {
+        Objects.requireNonNull(leadId, "leadId");
+        Objects.requireNonNull(stageEntryId, "stageEntryId");
+        Objects.requireNonNull(turnKey, "turnKey");
+        UUID tenant = systemTenant();
+        // The stage entry's actions (actions_stage_entry), as turnsRecorded reads them.
+        return Boolean.TRUE.equals(jdbc.sql("""
+                        select exists (
+                          select from northstar.actions a
+                          where a.tenant_id = ? and a.stage_entry_id = ? and a.lead_id = ?
+                            and (a.idempotency_key = ? or starts_with(a.idempotency_key, ? || ':'))
+                            and exists (
+                              select from northstar.events e
+                              where e.tenant_id = a.tenant_id
+                                and e.dedupe_key in (? || ':' || a.lead_id::text || ':' || a.id::text,
+                                                     ? || ':' || a.lead_id::text || ':' || a.id::text)))""")
+                .param(tenant)
+                .param(stageEntryId)
+                .param(leadId)
+                .param(turnKey)
+                .param(turnKey)
+                .param(FIELDS_EXTRACTED)
+                .param(ESCALATION)
                 .query(Boolean.class)
                 .single());
     }

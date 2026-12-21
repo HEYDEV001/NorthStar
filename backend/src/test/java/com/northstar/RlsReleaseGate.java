@@ -126,6 +126,9 @@ record RlsReleaseGate(
                     Map.entry("northstar.lead_fields", leadFieldPolicies()),
                     // Step 4.6b: a lead's scores follow their lead; only the system actor writes one.
                     Map.entry("northstar.lead_score_history", leadScoreHistoryPolicies()),
+                    // Step 4.5b: a voice note's or image's text follows its message's conversation; only the system
+                    // actor writes one.
+                    Map.entry("northstar.media_texts", mediaTextPolicies()),
                     // Step 4.2: the record of an AI turn's parts is admins' and the system actor's only.
                     Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only"))),
                     // Step 4.3a: the business's FAQ is admins' and the system actor's only.
@@ -146,6 +149,8 @@ record RlsReleaseGate(
                     "northstar.ai_tool_calls",
                     // Step 4.4a: a lead's field values with their provenance, one row per value.
                     "northstar.lead_fields",
+                    // Step 4.5b: what the AI read in a client's voice note or image, written once.
+                    "northstar.media_texts",
                     // Step 3.8d: written only by northstar.set_platform_automation; app_user has no privilege at all.
                     "northstar.platform_automation_changes"),
             // app_user may never delete or update the whole row; only the listed status and processing columns are
@@ -474,6 +479,21 @@ record RlsReleaseGate(
         return Set.of(
                 restrictivePolicy("lead_score_history_staff_assigned", "ALL", assigned, assigned),
                 restrictivePolicy("lead_score_history_system_only", "INSERT", null, systemOnly));
+    }
+
+    /**
+     * The restrictive policies on media_texts (step 4.5b): staff see only the texts of messages in conversations
+     * assigned to them; only the system actor writes one.
+     */
+    private static Set<String> mediaTextPolicies() {
+        String assigned = "(" + ADMIN_OR_SYSTEM + " OR (" + STAFF + " AND (EXISTS ( SELECT FROM (northstar.messages msg"
+                + " JOIN northstar.conversations c ON (((c.tenant_id = msg.tenant_id) AND (c.id = msg.conversation_id))))"
+                + " WHERE ((msg.tenant_id = media_texts.tenant_id) AND (msg.id = media_texts.message_id) AND"
+                + " (c.assigned_membership_id = " + MY_ACTIVE_MEMBERSHIP + "))))))";
+        String systemOnly = "(current_setting('app.role'::text, true) = 'system'::text)";
+        return Set.of(
+                restrictivePolicy("media_texts_staff_assigned", "ALL", assigned, assigned),
+                restrictivePolicy("media_texts_system_only", "INSERT", null, systemOnly));
     }
 
     /**

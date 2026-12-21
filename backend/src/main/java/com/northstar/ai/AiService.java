@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -87,23 +88,48 @@ public interface AiService {
         }
     }
 
+    /** What a message is (step 4.5b, workflow-spec.md section 11, How step 4.5b answers voice notes): fixed codes. */
+    enum MessageKind {
+        /** Typed text, and the business's own messages with buttons. */
+        TEXT,
+        /** The client tapped a button or chose from a list. */
+        BUTTON_REPLY,
+        /** Its text is a machine transcript. */
+        VOICE_NOTE,
+        /** Its text is the client's caption, if any, then a machine description. */
+        IMAGE,
+        /** Its text is the place the client shared. */
+        LOCATION,
+        DOCUMENT,
+        /** One of the business's approved WhatsApp templates. */
+        TEMPLATE,
+        OTHER;
+
+        /** The kind as the model reads it, e.g. {@code voice_note}. */
+        public String code() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
     /**
      * One message of the conversation: its ID (the source an extracted field names), who wrote it, when (in the
-     * business's timezone, step 4.3b), and its text, empty for a message without any (media, step 4.5). Text: never
-     * logged.
+     * business's timezone, step 4.3b), its kind (step 4.5b), and its text, empty for a message without any (a voice note
+     * nothing could transcribe). Text: never logged.
      */
-    record ConversationMessage(UUID messageId, Author author, OffsetDateTime at, String text) {
+    record ConversationMessage(UUID messageId, Author author, OffsetDateTime at, MessageKind kind, String text) {
 
         public ConversationMessage {
             Objects.requireNonNull(messageId, "messageId");
             Objects.requireNonNull(author, "author");
             Objects.requireNonNull(at, "at");
+            Objects.requireNonNull(kind, "kind");
             Objects.requireNonNull(text, "text");
         }
 
         @Override
         public String toString() {
-            return "AiService.ConversationMessage[messageId=" + messageId + ", author=" + author + ", text=redacted]";
+            return "AiService.ConversationMessage[messageId=" + messageId + ", author=" + author + ", kind="
+                    + kind.code() + ", text=redacted]";
         }
     }
 

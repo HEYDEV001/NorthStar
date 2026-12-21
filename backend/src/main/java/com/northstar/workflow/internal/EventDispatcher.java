@@ -43,7 +43,8 @@ import tools.jackson.databind.json.JsonMapper;
  * when it came, while it was paused or away in Needs Human, still does); and the stage entry's steps
  * ({@link StepRunner}), with a fired step's timer's send queued first (step 3.6c), and a move to Junk for a filter rule
  * a {@code score} step found true (step 4.6a). Last, for a client's text or button
- * reply in a stage with a {@code qualify} step of its own, the AI's turn for it ({@link ConversationTurns}, step 4.4c).
+ * reply in a stage with a {@code qualify} step of its own, the AI's turn for it ({@link ConversationTurns}, step 4.4c),
+ * and since step 4.5b for a location pin and the end of a voice note's or image's download.
  */
 @Component
 class EventDispatcher {
@@ -53,8 +54,11 @@ class EventDispatcher {
     static final String TAKE_OVER = EngineEvents.StaffActionKind.TAKE_OVER.code();
     static final String HAND_BACK = EngineEvents.StaffActionKind.HAND_BACK.code();
 
-    /** The kinds of client message that start an AI turn (step 4.4c): text and button replies, until step 4.5. */
-    static final Set<String> TURN_MESSAGE_TYPES = Set.of("text", "interactive");
+    /**
+     * The kinds of client message that start an AI turn when they come (step 4.4c): text and button replies, and since
+     * step 4.5b location pins. A voice note and an image start theirs once their download has ended.
+     */
+    static final Set<String> TURN_MESSAGE_TYPES = Set.of("text", "interactive", "location");
 
     /** At most this many exits followed after an event for actions already succeeded; each starts a new entry. */
     static final int MAX_CATCH_UP = 5;
@@ -306,7 +310,8 @@ class EventDispatcher {
     /**
      * The AI's turn for a client's text or button reply (step 4.4c, workflow-spec.md section 6, The AI's turns), once the
      * event has done everything else, when the lead is now in a stage with a {@code qualify} step of its own: so the
-     * message that moves a lead into Qualifying gets the first turn. The caller has checked automation runs.
+     * message that moves a lead into Qualifying gets the first turn. Since step 4.5b also once a voice note's or image's
+     * download has ended, for the latest client message. The caller has checked automation runs.
      */
     private void startTurn(
             UUID leadId,
@@ -314,15 +319,29 @@ class EventDispatcher {
             JsonNode payload,
             EngineEventRows.LeadRef now,
             WorkflowGraph graph) {
-        if (!EngineEventsService.MESSAGE_RECEIVED.equals(event.type())) return;
-        String messageType = text(payload, "message_type");
-        if (messageType == null || !TURN_MESSAGE_TYPES.contains(messageType)) return;
+        boolean mediaEnded = EngineEventsService.MESSAGE_MEDIA.equals(event.type());
+        if (!mediaEnded) {
+            if (!EngineEventsService.MESSAGE_RECEIVED.equals(event.type())) return;
+            String messageType = text(payload, "message_type");
+            if (messageType == null || !TURN_MESSAGE_TYPES.contains(messageType)) return;
+        }
         if (now.stageEntryId() == null || now.conversationId() == null) return;
         String messageId = text(payload, "message_id");
         if (messageId == null || !now.conversationId().toString().equals(text(payload, "conversation_id"))) return;
         boolean qualifies =
                 graph.steps(now.stage()).stream().anyMatch(step -> ConfigFormatV1.QUALIFY.equals(step.type()));
         if (!qualifies) return;
+        if (mediaEnded) {
+            turns.mediaEnded(new ConversationTurns.MediaEnded(
+                    leadId,
+                    now.contactId(),
+                    now.conversationId(),
+                    now.stageEntryId(),
+                    now.stage(),
+                    UUID.fromString(messageId),
+                    rows.handedBackAt(leadId)));
+            return;
+        }
         turns.clientMessage(new ConversationTurns.ClientMessage(
                 leadId,
                 now.contactId(),

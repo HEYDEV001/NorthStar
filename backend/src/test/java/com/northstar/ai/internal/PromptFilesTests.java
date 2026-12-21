@@ -28,6 +28,8 @@ class PromptFilesTests {
     private static final Map<String, String> PINNED = Map.of(
             "qualifying/1",
             "53443c0d146c030e3ec52324eed145b5d351fd0a7ab262d0a0b4a686e381b240",
+            "qualifying/2",
+            "cac6ebe682274bdff43d00f885c9f7338cd4ef776001c127104681c1792e4a94",
             "scoring/1",
             "d2f4a696d69882538a1288a3f1014a9cecd7c104d7d41fac24d0fe023d028277");
 
@@ -52,11 +54,11 @@ class PromptFilesTests {
     @Test
     void instructionsAreGivenOutAsWritten() throws IOException {
         PromptFiles prompts = new PromptFiles();
-        String written = Files.readString(RESOURCES.resolve("qualifying/1.md"), StandardCharsets.UTF_8);
+        String written = Files.readString(RESOURCES.resolve("qualifying/2.md"), StandardCharsets.UTF_8);
 
         for (String stage : List.of("new", "qualifying")) {
             PromptFiles.Instructions instructions = prompts.forStage(stage).orElseThrow();
-            assertThat(instructions.version()).as(stage).isEqualTo("qualifying/1");
+            assertThat(instructions.version()).as(stage).isEqualTo("qualifying/2");
             assertThat(instructions.text()).as(stage).isEqualTo(written);
             assertThat(instructions.toString()).doesNotContain("assistant");
         }
@@ -66,6 +68,39 @@ class PromptFilesTests {
                 .as("the rule approved with it (the 4.3 plan, Q1)")
                 .contains("- Never ask for or accept card numbers, UPI PINs, OTPs, passwords or bank details. If the"
                         + " client sends any, do not repeat them.\n");
+    }
+
+    /**
+     * Step 4.5b: {@code qualifying/2} is {@code qualifying/1} with exactly the four changes approved on 20 Dec 2026
+     * (docs/backend-roadmap.md, 4.5): undoing them gives {@code qualifying/1} back.
+     */
+    @Test
+    void qualifyingTwoIsQualifyingOneWithTheFourApprovedChanges() throws IOException {
+        String one = Files.readString(RESOURCES.resolve("qualifying/1.md"), StandardCharsets.UTF_8);
+        String two = Files.readString(RESOURCES.resolve("qualifying/2.md"), StandardCharsets.UTF_8);
+        String dateOnly = "You may note the date the client asks for, but do not say it is accepted or available. Never"
+                + " write any amount of money, not even the client's own budget.";
+        String language = "- If `reply_in_client_language` is true and the client writes in Hindi, or in Hindi in"
+                + " English letters, reply the same way. For any other language, use the business's language.\n";
+        String media = "**Voice notes, images and locations.** A voice note's text is a machine transcript and an"
+                + " image's a machine description, so either may be wrong: use them as the client's own words, and ask"
+                + " if something is unclear. If a voice note or image has no text, ask the client to type their answer"
+                + " instead. A location is a place the client shared, and you may use it for the `location` field.\n\n";
+        String letters = "- Write text values in English letters, whatever language the client writes in.\n";
+        String approved = Files.readString(Path.of("../docs/backend-roadmap.md"), StandardCharsets.UTF_8);
+        for (String change : List.of(dateOnly, language, media, letters)) {
+            assertThat(two).as(change).containsOnlyOnce(change);
+            String wording = change.strip().replaceFirst("^- ", "").replaceFirst("^\\*\\*.*?\\*\\* ", "");
+            assertThat(approved).as("as the roadmap records it").contains(wording);
+        }
+        assertThat(two.replace(language, "")
+                        .replace(media, "")
+                        .replace(letters, "")
+                        .replace(
+                                dateOnly,
+                                "You may note the date and budget the client asks for, but do not say they are accepted"
+                                        + " or available."))
+                .isEqualTo(one);
     }
 
     /**

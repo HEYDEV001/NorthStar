@@ -119,7 +119,7 @@ Until Embedded Signup is built (Phase 8), a number is connected only for the Pha
 | Dedupe | Message ID for messages; message ID + status for status updates. Built as `provider_event_id` = `message:<wamid>` (`messages[].id`) and `status:<wamid>:<status>` (`statuses[].id`, the sent message's wamid, and `statuses[].status`); per item, so a retry batched differently still dedupes (P1). An account-level change has no event ID from Meta, so it is keyed `<field>:<entry.id>:<entry.time>:<digest>`, the digest the first 32 hex digits of the SHA-256 of its `value` as stored: the same change has the same key however it is batched, and another value in the same second, or the same value at another time, is another change (step 2.8a). A change without a usable WABA ID or an integer `time` is not stored. A duplicate is not stored and queues nothing |
 | Not stored | 200, counted as `ignored` in the log: `phone_number_quality_update` (its events are now only `ONBOARDING` and `THROUGHPUT_UPGRADE`, and its `max_daily_conversations_per_business` can then be a throughput level, so limits come from `business_capability_update` and the sync instead, decided 22 Nov 2026); `account_update` and `message_template_quality_update` (Phase 8 alerts); any other field; value-level `errors` (no item ID); items without a usable ID; changes without a phone number ID. Subscribed in Meta's dashboard: `messages`, `business_capability_update` from step 2.8a, and `message_template_status_update` and `template_category_update` from step 2.8b (`docs/staging-runbook.md`) |
 | Queueing | One `ProcessWhatsAppWebhook` job (IDs only) per stored row, created after the tenant's transaction commits; it processes the row (step 2.4b, section 1). Since step 2.4a the webhook sweep queues it again for a row still unprocessed past the grace period (section 1): message rows, status rows since 2.7, and every WhatsApp row since 2.8a. A row of a kind the job does not process is closed as `event_unsupported`, never retried |
-| Inbound types handled | Stored as (step 2.4b): text → `text`; interactive `button_reply` and `list_reply`, and a template's quick-reply `button` → `interactive`, body the reply's title or text (the button ID stays in the webhook payload for Phase 5); image and document → their type, body the caption; audio and location → their type, no body (media IDs and coordinates stay in the webhook payload, kept 30 days, for step 4.5); video, sticker, contacts, order, reaction, system and any other type → `unsupported`, no body. Since step 4.5a a voice note (`audio`) or an image gets one media download (below); nothing else is downloaded. Reactions and system messages never open a lead on their own |
+| Inbound types handled | Stored as (step 2.4b): text → `text`; interactive `button_reply` and `list_reply`, and a template's quick-reply `button` → `interactive`, body the reply's title or text (the button ID stays in the webhook payload for Phase 5); image and document → their type, body the caption; audio → its type, no body (its media ID stays in the webhook payload, kept 30 days); location → its type, body the pin's place as text since step 4.5b (below; older rows have none); video, sticker, contacts, order, reaction, system and any other type → `unsupported`, no body. Since step 4.5a a voice note (`audio`) or an image gets one media download (below); nothing else is downloaded. Reactions and system messages never open a lead on their own |
 | Status updates | sent, delivered, read, failed → `messages.status`, forward only; a failure sets `messages.error_code` and the send action stays succeeded (step 2.7, below) |
 | Click-to-WhatsApp referral | `referral` object on the first message: `source_id`, `source_type`, `source_url`, `headline`, `ctwa_clid` → `ad_referrals`; `ctwa_clid` stored for Conversions API matching |
 
@@ -602,9 +602,22 @@ checked 20 Dec 2026):
 - **Retries:** the AI call's policy, 3 attempts waiting 10 s then 60 s (`workflow-spec.md` section 10), as a turn waits
   on the file (step 4.5b); each attempt has 3 minutes. A final failure is a `failed_action` in needs-attention, which
   is acknowledged; the message stays without a file.
+- **Then the engine** (step 4.5b). The transaction that records the file also records `message.media` with the outcome
+  `stored`, and the one that closes the action after a final failure records it with `failed` (`workflow-spec.md`
+  section 6), so the AI's turn waits for the file but never for ever. An attempt that finds the file stored already
+  records it too, which changes nothing when it is there.
 - **Never logged:** the token, Meta's media ID, the URL, the stored path, the bytes, the caption or the type Meta sent.
   Logs carry the action and message IDs, the kind (`audio` or `image`), the size, the class and the fixed code:
   INFO `whatsapp.media.stored`, WARN `whatsapp.media.failed`, INFO `whatsapp.media.already_stored`.
+
+**A location pin's body** (step 4.5b, decided 20 Dec 2026, the 4.5 plan). A `location` message is stored with a body
+made from the pin: its name, then its address, when it has them, separated by a comma, then its coordinates to 5
+decimals in brackets, for example `Taj Lands End, Bandra West, Mumbai (19.04294, 72.81924)`. Runs of white space and
+control characters in the name and address become one space; an address that begins with the name is not repeated after
+it. At most 500 characters: a longer name and address are cut, never the coordinates. Coordinates that are missing or
+not a place on Earth are left out; a pin with nothing usable is stored with no body, and one with coordinates only is
+`(19.04294, 72.81924)`. The place is the client's text, so it is never logged, and a pin is never an opt-out keyword
+(only text and button replies are). Rows stored before step 4.5b keep no body.
 
 **Media storage** (step 4.5a; `data-model.md` section 12, Storage). `com.northstar.storage.MediaStore` is the one way
 to the files, shared infrastructure like `jobs`: it owns no tables and depends on `tenancy` only.
@@ -817,6 +830,18 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
   answer is `Scored` (the score, 0 to 100, and 1 to 5 distinct reason codes from the fixed list, most important first;
   the model and the tokens), unusable or failed, as a turn's. An adapter treats any other score or reason as output that
   fails the schema. A score that fails for good stops the step; nothing hands the lead to Needs Human.
+- **Voice notes and images** (step 4.5b, decided 20 Dec 2026, the 4.5 plan; `workflow-spec.md` section 11, How step
+  4.5b answers voice notes, images and locations). `com.northstar.ai.MediaUnderstanding` is the interface for both,
+  apart from `AiService` as their providers may differ: `transcribe(Audio)` and `describe(Image)`, each with the
+  message's ID, the idempotency key `ai.media:<message ID>`, the file's bytes and its type. The answer is `Understood`
+  (the text and the model's name) or `Failed`, retryable or permanent, as a turn's. Its only caller is the turn's action,
+  outside any transaction. A text is stored at most 10,000 characters long (Unicode code points), a backstop until step
+  4.1b sets the caps; a blank one is stored as the reason `no_text`.
+- **Until step 4.1b** its only adapter is `none`: it calls nothing and answers every file as the permanent failure
+  `media_understanding_not_configured`, so the AI asks the client to type. There is no setting to choose it by yet: step
+  4.1b adds one with the first provider. An adapter's own time limit must leave room inside the turn's action, which has
+  4 minutes for the files, their texts and the model's answer. `FakeMediaUnderstanding` (test sources, the primary bean
+  in every test context) is scripted per message and answers an unscripted file as the `none` adapter does.
 - **The fake** (`FakeAiService`, test sources, the primary `AiService` bean in every test context) is deterministic:
   tests script each lead's turns, or an unusable output, in order; failures are scripted per idempotency key with the
   fake-provider kit (5xx, 429 with Retry-After, a client timeout, a hang, a delay, a lost response, a rejected key). An

@@ -120,6 +120,12 @@ class EngineEventRows {
                   where moved.tenant_id = l.tenant_id and moved.lead_id = l.id and moved.type = 'stage_changed'
                     and moved.summary <> 'created'))""";
 
+    // When the lead last came back from Needs Human by a hand back (its stage_changed row's summary is the move's
+    // kind).
+    private static final String HANDED_BACK_AT = """
+            select max(occurred_at) from northstar.timeline_events
+            where tenant_id = ? and lead_id = ? and type = 'stage_changed' and summary = 'hand_back'""";
+
     private final JdbcClient jdbc;
 
     EngineEventRows(JdbcClient jdbc) {
@@ -132,6 +138,17 @@ class EngineEventRows {
                 .param(leadId.toString())
                 .query((row, n) -> Boolean.TRUE)
                 .single();
+    }
+
+    /** When the lead was last handed back (step 4.5b), or null if it never was. */
+    Instant handedBackAt(UUID leadId) {
+        OffsetDateTime at = jdbc.sql(HANDED_BACK_AT)
+                .param(tenant())
+                .param(leadId)
+                .query((row, n) -> row.getObject(1, OffsetDateTime.class))
+                .list()
+                .getFirst();
+        return at == null ? null : at.toInstant();
     }
 
     /** The current tenant's event: empty if it has none with this ID (another tenant's included, P9). */

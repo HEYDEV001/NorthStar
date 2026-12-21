@@ -90,7 +90,7 @@ class WhatsAppInboundMessageTests {
                         "location",
                         "{\"latitude\":19.07,\"longitude\":72.87,\"name\":\"Studio\",\"address\":\"Bandra\"}",
                         InboundMessageType.LOCATION,
-                        null,
+                        "Studio, Bandra (19.07000, 72.87000)",
                         true),
                 new Case(
                         "video",
@@ -124,6 +124,48 @@ class WhatsAppInboundMessageTests {
             assertThat(message.mayOpenLead()).as(one.type()).isEqualTo(one.opens());
             assertThat(message.toStored().type()).isEqualTo(one.stored());
         }
+    }
+
+    /** Step 4.5b, W4: a pin's place as text (integration-specs.md section 2, A location pin's body). */
+    @Test
+    void W4_aLocationPinsBodyIsItsPlaceThenItsCoordinates() {
+        String[][] pins = {
+            {
+                "{\"latitude\":19.042941,\"longitude\":72.819239,\"name\":\"Taj Lands End\",\"address\":\"Bandra West, Mumbai\"}",
+                "Taj Lands End, Bandra West, Mumbai (19.04294, 72.81924)"
+            },
+            {"{\"latitude\":19.07,\"longitude\":72.87}", "(19.07000, 72.87000)"},
+            {"{\"latitude\":-33.8567844,\"longitude\":151.2152967}", "(-33.85678, 151.21530)"},
+            {
+                "{\"latitude\":19,\"longitude\":72,\"name\":\"Studio 9\",\"address\":\"studio 9, Pune\"}",
+                "studio 9, Pune (19.00000, 72.00000)"
+            },
+            {
+                "{\"latitude\":19,\"longitude\":72,\"name\":\" The\\n\\tclub \\u0007 \",\"address\":\" \"}",
+                "The club (19.00000, 72.00000)"
+            },
+            {"{\"name\":\"Only a name\"}", "Only a name"},
+            {"{\"latitude\":91,\"longitude\":72,\"name\":\"Nowhere\"}", "Nowhere"},
+            {"{\"latitude\":\"19\",\"longitude\":72}", null},
+            {"{\"latitude\":19}", null},
+            {"{}", null},
+        };
+        for (String[] pin : pins) {
+            WhatsAppInboundMessage message =
+                    usable(WhatsAppPayloads.inbound(NUMBER).typed("location", pin[0]));
+            assertThat(message.type()).isEqualTo(InboundMessageType.LOCATION);
+            assertThat(message.body()).as(pin[0]).isEqualTo(pin[1]);
+        }
+    }
+
+    @Test
+    void aLongPlaceIsCutToFiveHundredCharactersAndItsCoordinatesNever() {
+        String name = "नाम🎥".repeat(200);
+        String body = usable(WhatsAppPayloads.inbound(NUMBER)
+                        .typed("location", "{\"latitude\":19.07,\"longitude\":72.87,\"name\":\"" + name + "\"}"))
+                .body();
+        assertThat(body.codePointCount(0, body.length())).isEqualTo(500);
+        assertThat(body).startsWith("नाम🎥").endsWith(" (19.07000, 72.87000)");
     }
 
     @Test

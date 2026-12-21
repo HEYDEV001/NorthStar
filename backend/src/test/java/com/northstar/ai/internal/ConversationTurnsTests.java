@@ -331,7 +331,7 @@ class ConversationTurnsTests {
     }
 
     @Test
-    void P1_theSameMessageStartsOneTurnAndOnlyTextAndButtonRepliesStartOne() {
+    void P1_theSameMessageStartsOneTurnAndMediaStartsNoneWhenItComes() {
         Shop shop = shop();
         Lead lead = lead(shop);
         UUID hi = client(shop, lead, "Hi");
@@ -352,7 +352,14 @@ class ConversationTurnsTests {
         assertThat(turns(lead)).as("a button reply").hasSize(2);
         client(shop, lead, "image", null);
         client(shop, lead, "audio", null);
-        assertThat(turns(lead)).as("media waits for step 4.5").hasSize(2);
+        assertThat(turns(lead))
+                .as("their files are still downloading (step 4.5b)")
+                .hasSize(2);
+        client(shop, lead, "document", null);
+        client(shop, lead, "unsupported", null);
+        assertThat(turns(lead)).hasSize(2);
+        client(shop, lead, "location", "Studio (19.07000, 72.87000)");
+        assertThat(turns(lead)).as("a location pin (step 4.5b)").hasSize(3);
     }
 
     @Test
@@ -459,7 +466,7 @@ class ConversationTurnsTests {
         assertThat(state(first)).isEqualTo("succeeded|1||answered");
         JsonNode result = result(first);
         assertThat(result.get("model").stringValue()).isEqualTo(FakeAiService.MODEL);
-        assertThat(result.get("prompt_version").stringValue()).isEqualTo("qualifying/1");
+        assertThat(result.get("prompt_version").stringValue()).isEqualTo("qualifying/2");
         assertThat(result.get("input_tokens").longValue()).isEqualTo(FakeAiService.USAGE.inputTokens());
         assertThat(result.get("output_tokens").longValue()).isEqualTo(FakeAiService.USAGE.outputTokens());
         assertThat(result.get("replied").booleanValue()).isTrue();

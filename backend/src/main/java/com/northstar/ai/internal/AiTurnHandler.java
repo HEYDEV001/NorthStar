@@ -35,10 +35,11 @@ class AiTurnHandler implements ActionHandler {
     static final RetryPolicy RETRY_POLICY = RetryPolicy.of(Duration.ofSeconds(10), Duration.ofSeconds(60));
 
     /**
-     * Well under the 5-minute lease: the two short transactions and the model's answer. An adapter's own client gives up
-     * before it (step 4.1b), so a slow answer is a retryable {@code timeout} rather than one cut off here.
+     * Under the 5-minute lease: the short transactions, the client's voice notes and images read (step 4.5b) and the
+     * model's answer. An adapter's own client gives up before it (step 4.1b), so a slow answer is a retryable
+     * {@code timeout} rather than one cut off here.
      */
-    static final Duration TIMEOUT = Duration.ofMinutes(2);
+    static final Duration TIMEOUT = Duration.ofMinutes(4);
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -51,6 +52,14 @@ class AiTurnHandler implements ActionHandler {
     /** The turn's key: one per stage entry and client message (P1). */
     static String keyFor(UUID stageEntryId, UUID messageId) {
         return TYPE + ":" + stageEntryId + ":" + messageId;
+    }
+
+    /**
+     * The key of a further turn for the same message (step 4.5b), started when this voice note's or image's download
+     * ended after the message's own turn had run: that turn's key with the file's message, so once each (P1).
+     */
+    static String keyFor(UUID stageEntryId, UUID messageId, UUID mediaMessageId) {
+        return keyFor(stageEntryId, messageId) + ":" + mediaMessageId;
     }
 
     @Override

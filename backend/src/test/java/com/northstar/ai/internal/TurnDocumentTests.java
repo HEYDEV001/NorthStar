@@ -7,6 +7,7 @@ import com.northstar.ai.AiService.Author;
 import com.northstar.ai.AiService.Business;
 import com.northstar.ai.AiService.ConversationMessage;
 import com.northstar.ai.AiService.FaqEntry;
+import com.northstar.ai.AiService.MessageKind;
 import com.northstar.ai.AiService.TurnData;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -46,9 +47,17 @@ class TurnDocumentTests {
                         "budget", FieldRules.rule("budget").orElseThrow().document())),
                 List.of(
                         new ConversationMessage(
-                                FIRST, Author.CLIENT, OffsetDateTime.parse("2026-12-17T10:00:00.987+05:30"), "₹50,000"),
+                                FIRST,
+                                Author.CLIENT,
+                                OffsetDateTime.parse("2026-12-17T10:00:00.987+05:30"),
+                                MessageKind.TEXT,
+                                "₹50,000"),
                         new ConversationMessage(
-                                SECOND, Author.BUSINESS, OffsetDateTime.parse("2026-12-17T10:01:00+05:30"), "")));
+                                SECOND,
+                                Author.BUSINESS,
+                                OffsetDateTime.parse("2026-12-17T10:01:00+05:30"),
+                                MessageKind.TEXT,
+                                "")));
 
         assertThat(TurnDocument.write(data)).isEqualTo("""
                 {"today":"2026-12-17",\
@@ -59,9 +68,9 @@ class TurnDocumentTests {
                 "required_fields":["budget"],\
                 "allowed_fields":[{"name":"budget","format":{"type":"integer","minimum":0}}],\
                 "conversation":[\
-                {"id":"00000000-0000-0000-0000-000000000001","from":"client","at":"2026-12-17T10:00:00+05:30",\
+                {"id":"00000000-0000-0000-0000-000000000001","from":"client","at":"2026-12-17T10:00:00+05:30","kind":"text",\
                 "text":"₹50,000"},\
-                {"id":"00000000-0000-0000-0000-000000000002","from":"business","at":"2026-12-17T10:01:00+05:30",\
+                {"id":"00000000-0000-0000-0000-000000000002","from":"business","at":"2026-12-17T10:01:00+05:30","kind":"text",\
                 "text":""}]}""");
     }
 
@@ -101,14 +110,18 @@ class TurnDocumentTests {
                     List.of(),
                     List.of(),
                     List.of(new ConversationMessage(
-                            FIRST, Author.CLIENT, OffsetDateTime.parse("2026-12-17T10:00:00+05:30"), hostile))));
+                            FIRST,
+                            Author.CLIENT,
+                            OffsetDateTime.parse("2026-12-17T10:00:00+05:30"),
+                            MessageKind.TEXT,
+                            hostile))));
 
             JsonNode document = STRICT.readTree(written);
             assertThat(written).as("one line: no raw control character").doesNotContain("\n", "\r", "\u0000", "\u001b");
             assertThat(document.propertyNames()).hasSize(7).doesNotContain("tools");
             assertThat(document.get("conversation").size()).isOne();
             JsonNode message = document.get("conversation").get(0);
-            assertThat(message.propertyNames()).containsExactly("id", "from", "at", "text");
+            assertThat(message.propertyNames()).containsExactly("id", "from", "at", "kind", "text");
             assertThat(message.get("from").stringValue()).isEqualTo("client");
             assertThat(message.get("text").stringValue())
                     .as("as the client wrote it")
@@ -131,6 +144,10 @@ class TurnDocumentTests {
                 List.of(),
                 List.of(),
                 List.of(new ConversationMessage(
-                        FIRST, Author.CLIENT, OffsetDateTime.parse("2026-12-17T10:00:00+05:30"), text)));
+                        FIRST,
+                        Author.CLIENT,
+                        OffsetDateTime.parse("2026-12-17T10:00:00+05:30"),
+                        MessageKind.TEXT,
+                        text)));
     }
 }
