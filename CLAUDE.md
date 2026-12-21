@@ -89,6 +89,12 @@ Run the formatter and the relevant tests before every commit. Update this sectio
 
 ## Non-negotiable rules
 
+### Business rules
+- Every business rule is per-business configuration. Northstar is a general product: anything that varies between
+  businesses is a setting each business can change.
+- Defaults are editable starting points, and are labelled that way.
+- Never hard-code a value for one client.
+
 ### Tenant isolation
 - Every business-owned table has `tenant_id uuid not null`. No exceptions, including join and history tables.
 - The tenant comes from the verified Supabase token and the membership lookup. Never from a request body,
