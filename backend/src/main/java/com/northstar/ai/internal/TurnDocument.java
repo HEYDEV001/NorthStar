@@ -12,7 +12,8 @@ import tools.jackson.databind.node.ObjectNode;
  * A turn's data as the one JSON object the model is sent (step 4.3b, workflow-spec.md section 11, How step 4.3b builds
  * the prompt; integration-specs.md section 6). The only place that writes it: an adapter sends this text as the one user
  * message and adds nothing, so a client's message is always an escaped string inside {@code conversation}, never a chat
- * message of its own, and no text can end its own value or start another (W7).
+ * message of its own, and no text can end its own value or start another (W7). A transcript, a description or a pin's
+ * place is a client's message like any other.
  *
  * <p>The members are always all there and in this order, but {@code tone}, left out when the business has none. The text
  * is the client's and the business's: never logged.
@@ -52,7 +53,7 @@ final class TurnDocument {
         return JSON.writeValueAsString(document);
     }
 
-    /** The messages as a turn's and a score's {@code conversation}: each its ID, who wrote it, when, and its text. */
+    /** The messages as a turn's and a score's {@code conversation}: each its ID, who wrote it, when, its kind and its text. */
     static void conversation(ArrayNode conversation, List<AiService.ConversationMessage> messages) {
         for (AiService.ConversationMessage message : messages) {
             conversation
@@ -68,6 +69,7 @@ final class TurnDocument {
                             "at",
                             DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(
                                     message.at().truncatedTo(ChronoUnit.SECONDS)))
+                    .put("kind", message.kind().code())
                     .put("text", message.text());
         }
     }

@@ -835,7 +835,7 @@ class InboundWhatsAppJobTests {
                 .id();
         assertThat(messages(conversation))
                 .extracting(stored -> stored.type() + "|" + stored.body())
-                .containsExactlyInAnyOrder("image|Venue", "location|null", "interactive|Accept");
+                .containsExactlyInAnyOrder("image|Venue", "location|Studio (19.07000, 72.87000)", "interactive|Accept");
         assertThat(admin.sql(
                                 "select count(*) from northstar.messages where conversation_id = :c and media_path is not null")
                         .param("c", conversation)

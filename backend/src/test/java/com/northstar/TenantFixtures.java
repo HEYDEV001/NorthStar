@@ -278,6 +278,22 @@ final class TenantFixtures {
                     values (:t, :lead, 80, 'hot', '["clear_needs"]', 'fixture-model', 'scoring/1', gen_random_uuid(),
                             :action) returning id""", Map.of("t", side.tenantId(), "lead", lead, "action", action));
             }),
+            // Step 4.5b: a voice note's transcript in the staff member's conversation, which is how staff see one,
+            // written
+            // by the system actor.
+            Map.entry("northstar.media_texts", (side, seed) -> {
+                UUID message = seed.data()
+                        .message(
+                                side.tenantId(),
+                                seed.data()
+                                        .conversation(
+                                                side.tenantId(),
+                                                seed.data().contact(side.tenantId()),
+                                                side.staffMembership()));
+                return seed.returningId("""
+                    insert into northstar.media_texts (tenant_id, message_id, kind, text, model)
+                    values (:t, :message, 'transcript', 'Fixture transcript', 'fixture-model') returning id""", Map.of("t", side.tenantId(), "message", message));
+            }),
             // Step 4.3a: an entry of the business's FAQ (staff see none).
             Map.entry(
                     "northstar.faq_entries",

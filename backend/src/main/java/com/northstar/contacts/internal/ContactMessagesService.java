@@ -20,7 +20,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * {@link ContactMessages} (steps 4.2, 4.3b and 4.8). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7).
+ * {@link ContactMessages} (steps 4.2, 4.3b, 4.5b and 4.8). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7).
  * MANDATORY: it joins the caller's transaction.
  */
 @Service
@@ -34,19 +34,23 @@ class ContactMessagesService implements ContactMessages {
 
     // The inbox's order (messages_inbox). status is null on an inbound message.
     private static final String RECENT = """
-            select id, direction = 'in' as from_client,
-                   case when direction = 'in' then coalesce(sent_at, created_at) else created_at end as at,
-                   coalesce(body, '') as text
-            from northstar.messages
-            where tenant_id = ? and conversation_id = ? and created_at >= ?
-              and status is distinct from 'failed' and (lead_id is null or lead_id = ?)
-            order by created_at desc, id desc
+            select m.id, m.direction = 'in' as from_client,
+                   case when m.direction = 'in' then coalesce(m.sent_at, m.created_at) else m.created_at end as at,
+                   m.type, coalesce(m.body, '') as text,
+                   m.direction = 'in' and m.type in ('audio', 'image') as media,
+                   m.media_path, mt.id is not null as media_read, mt.text as media_text
+            from northstar.messages m
+            left join northstar.media_texts mt on mt.tenant_id = m.tenant_id and mt.message_id = m.id
+            where m.tenant_id = ? and m.conversation_id = ? and m.created_at >= ?
+              and m.status is distinct from 'failed' and (m.lead_id is null or m.lead_id = ?)
+            order by m.created_at desc, m.id desc
             limit ?""";
 
     // The latest of each kind, in the inbox's order (messages_inbox): by when it was stored, then the ID.
     private static final String LATEST_CLIENT_TURN = """
             select id, created_at from northstar.messages
-            where tenant_id = ? and conversation_id = ? and direction = 'in' and type in ('text', 'interactive')
+            where tenant_id = ? and conversation_id = ? and direction = 'in'
+              and type in ('text', 'interactive', 'location', 'audio', 'image')
             order by created_at desc, id desc
             limit 1""";
 
@@ -147,7 +151,14 @@ class ContactMessagesService implements ContactMessages {
                         rs.getObject("id", UUID.class),
                         rs.getBoolean("from_client"),
                         rs.getObject("at", OffsetDateTime.class).toInstant(),
-                        rs.getString("text")))
+                        rs.getString("type"),
+                        rs.getString("text"),
+                        rs.getBoolean("media")
+                                ? new Media(
+                                        rs.getString("media_path"),
+                                        rs.getBoolean("media_read"),
+                                        rs.getString("media_text"))
+                                : null))
                 .list();
     }
 }

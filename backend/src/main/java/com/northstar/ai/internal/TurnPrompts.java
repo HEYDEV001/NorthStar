@@ -205,15 +205,41 @@ class TurnPrompts {
         List<AiService.ConversationMessage> kept = new ArrayList<>();
         int characters = 0;
         for (RecentMessage message : messages.recent(conversation, leadId, since, MAX_MESSAGES)) {
-            characters += message.text().codePointCount(0, message.text().length());
+            String text = text(message);
+            characters += text.codePointCount(0, text.length());
             if (!kept.isEmpty() && characters > MAX_CONVERSATION) break;
             kept.add(new AiService.ConversationMessage(
                     message.id(),
                     message.fromClient() ? AiService.Author.CLIENT : AiService.Author.BUSINESS,
                     message.at().atZone(zone).toOffsetDateTime(),
-                    message.text()));
+                    kind(message),
+                    text));
         }
         return kept.reversed();
+    }
+
+    /**
+     * What the model reads of a message (step 4.5b): a voice note's transcript, an image's caption, if any, with its
+     * description on a new line, a pin's place, or the message's own text; empty when it has none.
+     */
+    private static String text(RecentMessage message) {
+        String read = message.media() == null ? null : message.media().text();
+        if (read == null) return message.text();
+        return message.text().isBlank() ? read : message.text() + "\n" + read;
+    }
+
+    private static AiService.MessageKind kind(RecentMessage message) {
+        return switch (message.type()) {
+            case "text" -> AiService.MessageKind.TEXT;
+            case "interactive" ->
+                message.fromClient() ? AiService.MessageKind.BUTTON_REPLY : AiService.MessageKind.TEXT;
+            case "audio" -> AiService.MessageKind.VOICE_NOTE;
+            case "image" -> AiService.MessageKind.IMAGE;
+            case "location" -> AiService.MessageKind.LOCATION;
+            case "document" -> AiService.MessageKind.DOCUMENT;
+            case "template" -> AiService.MessageKind.TEMPLATE;
+            default -> AiService.MessageKind.OTHER;
+        };
     }
 
     private static Skipped skipped(UUID leadId, String code) {

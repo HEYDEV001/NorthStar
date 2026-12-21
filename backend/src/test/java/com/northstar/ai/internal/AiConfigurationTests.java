@@ -6,6 +6,7 @@ import com.northstar.ai.AiService;
 import com.northstar.ai.AiService.Business;
 import com.northstar.ai.AiService.TurnData;
 import com.northstar.ai.AiService.TurnRequest;
+import com.northstar.ai.MediaUnderstanding;
 import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.FailureClass;
 import java.io.IOException;
@@ -50,6 +51,22 @@ class AiConfigurationTests {
                 });
             });
         }
+    }
+
+    /** Step 4.5b: voice notes and images have no provider either, whatever the AI's is. */
+    @Test
+    void nothingReadsVoiceNotesOrImagesUntilThereIsAProvider() {
+        app.withPropertyValues("northstar.ai.provider=none").run(context -> {
+            MediaUnderstanding media = context.getBean(MediaUnderstanding.class);
+            for (MediaUnderstanding.Result result : List.of(
+                    media.transcribe(new MediaUnderstanding.Audio(UUID.randomUUID(), "k", new byte[1], "audio/ogg")),
+                    media.describe(new MediaUnderstanding.Image(UUID.randomUUID(), "k", new byte[1], "image/png")))) {
+                assertThat(result).isInstanceOfSatisfying(MediaUnderstanding.Failed.class, failed -> {
+                    assertThat(failed.failure().failureClass()).isEqualTo(FailureClass.PERMANENT);
+                    assertThat(failed.failure().code()).isEqualTo("media_understanding_not_configured");
+                });
+            }
+        });
     }
 
     @Test

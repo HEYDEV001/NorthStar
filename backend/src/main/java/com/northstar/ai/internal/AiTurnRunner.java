@@ -42,7 +42,10 @@ import tools.jackson.databind.node.ObjectNode;
  * <ol>
  *   <li>In one transaction, committed before the model is called: the turn's own answer already used (P1), the guard
  *       ({@link AiTurns#guard}), the stage entry, the timing (a later client message: {@value #SUPERSEDED}; a staff
- *       member's newer message: {@value #STAFF_REPLIED}), and the request ({@link TurnPrompts#assemble}).
+ *       member's newer message: {@value #STAFF_REPLIED}), no file still downloading ({@value #MEDIA_PENDING}, step
+ *       4.5b), and the request ({@link TurnPrompts#assemble}).
+ *   <li>Since step 4.5b, only when the client's voice notes or images among the messages sent are not read yet: each is
+ *       read and saved ({@link TurnMedia}), then the first transaction runs again.
  *   <li>The model call ({@link AiService#turn}), outside any transaction.
  *   <li>In one transaction under the engine's locks (the contact shared, the conversation, then the lead's row, taken
  *       by {@link LeadFields#save}): the same checks again, the answer's check ({@link AiTurns#check}), the fields
@@ -60,11 +63,16 @@ class AiTurnRunner {
 
     private static final Logger log = LoggerFactory.getLogger(AiTurnRunner.class);
 
-    /** A later text or button reply came: its own turn answers them all. */
+    /** A later message of the client's came: its own turn answers them all. */
     static final String SUPERSEDED = "superseded";
 
     /** A staff member has written since the turn was created (step 2.9's rule). */
     static final String STAFF_REPLIED = "staff_replied";
+
+    /**
+     * A client's voice note or image is still downloading (step 4.5b): its end starts the turn for the latest message.
+     */
+    static final String MEDIA_PENDING = "media_pending";
 
     /** An answer with no reply and no hand-over that leaves a required field without a value. */
     static final String REPLY_MISSING = "reply_missing";
@@ -85,6 +93,7 @@ class AiTurnRunner {
 
     private final AiTurns turns;
     private final TurnPrompts prompts;
+    private final TurnMedia media;
     private final AiService ai;
     private final ContactMessages messages;
     private final LeadStates leads;
@@ -99,6 +108,7 @@ class AiTurnRunner {
     AiTurnRunner(
             AiTurns turns,
             TurnPrompts prompts,
+            TurnMedia media,
             AiService ai,
             ContactMessages messages,
             LeadStates leads,
@@ -111,6 +121,7 @@ class AiTurnRunner {
             PlatformTransactionManager transactionManager) {
         this.turns = turns;
         this.prompts = prompts;
+        this.media = media;
         this.ai = ai;
         this.messages = messages;
         this.leads = leads;
@@ -123,16 +134,25 @@ class AiTurnRunner {
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
-    /** What the first transaction decided: an outcome with no model call, or a request to send. */
+    /** What the first transaction decided: an outcome with no model call, media to read first, or a request to send. */
     private sealed interface Prepared {}
 
     private record Done(ActionOutcome outcome) implements Prepared {}
+
+    private record Unread(UUID contactId, UUID conversationId, List<ContactMessages.RecentMessage> files)
+            implements Prepared {}
 
     private record Ready(AiService.TurnRequest request, AiTurns.Offer offer) implements Prepared {}
 
     ActionOutcome execute(ActionRequest request, AiTurnHandler.Payload payload) {
         requireSystem();
-        Prepared prepared = transactions.execute(status -> prepare(request, payload));
+        Prepared prepared = transactions.execute(status -> prepare(request, payload, false));
+        if (prepared instanceof Unread unread) {
+            Optional<ActionOutcome.Failed> failure =
+                    media.read(request, unread.contactId(), unread.conversationId(), unread.files());
+            if (failure.isPresent()) return failure.get();
+            prepared = transactions.execute(status -> prepare(request, payload, true));
+        }
         if (prepared instanceof Done done) return done.outcome();
         Ready ready = (Ready) Objects.requireNonNull(prepared);
         AiService.Result result = ai.turn(ready.request());
@@ -176,8 +196,16 @@ class AiTurnRunner {
                 recorded);
     }
 
-    private Prepared prepare(ActionRequest request, AiTurnHandler.Payload payload) {
-        if (events.turnRecorded(payload.leadId(), request.actionId())) {
+    /** Whether this turn, or another turn for its message (step 4.5b), has had its answer used (P1). */
+    private boolean answered(AiTurnHandler.Payload payload) {
+        return events.turnRecorded(
+                payload.leadId(),
+                payload.stageEntryId(),
+                AiTurnHandler.keyFor(payload.stageEntryId(), payload.messageId()));
+    }
+
+    private Prepared prepare(ActionRequest request, AiTurnHandler.Payload payload, boolean mediaRead) {
+        if (answered(payload)) {
             return new Done(alreadyAnswered(request, payload));
         }
         AiTurns.Guard guard = turns.guard(payload.leadId());
@@ -189,6 +217,13 @@ class AiTurnRunner {
         }
         String timing = timing(offer.conversationId(), payload);
         if (timing != null) return new Done(skipped(request, payload, timing, null, null));
+        List<ContactMessages.RecentMessage> files = media.sent(payload.leadId(), offer.stage(), offer.conversationId());
+        if (media.pending(files)) return new Done(skipped(request, payload, MEDIA_PENDING, null, null));
+        List<ContactMessages.RecentMessage> unread = TurnMedia.unread(files);
+        if (!mediaRead && !unread.isEmpty()) {
+            UUID contact = leads.read(payload.leadId()).orElseThrow().contactId();
+            return new Unread(contact, offer.conversationId(), unread);
+        }
         TurnPrompts.Assembly assembly = prompts.assemble(request.idempotencyKey(), payload.leadId(), offer);
         if (assembly instanceof TurnPrompts.Skipped skipped) {
             return new Done(skipped(request, payload, skipped.code(), null, null));
@@ -206,7 +241,7 @@ class AiTurnRunner {
     }
 
     /**
-     * Why the turn no longer answers the conversation: a later text or button reply ({@value #SUPERSEDED}, whose own
+     * Why the turn no longer answers the conversation: a later message of the client's ({@value #SUPERSEDED}, whose own
      * turn answers them all), or a staff member's message newer than the one the turn knew of
      * ({@value #STAFF_REPLIED}); null when it still does.
      */
@@ -229,7 +264,7 @@ class AiTurnRunner {
         }
         // Section 6's order: the contact (shared), then the conversation; LeadFields.save locks the lead's row.
         conversations.lock(found.get().contactId(), found.get().conversationId());
-        if (events.turnRecorded(payload.leadId(), request.actionId())) return alreadyAnswered(request, payload);
+        if (answered(payload)) return alreadyAnswered(request, payload);
         // Read again under the locks: a hand back meanwhile returns the lead to this entry at a new time.
         LeadStates.LeadState lead = leads.read(payload.leadId()).orElse(null);
         if (lead == null || left(lead, payload)) {

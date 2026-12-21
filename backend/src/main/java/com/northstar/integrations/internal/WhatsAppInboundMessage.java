@@ -15,9 +15,10 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>Types (decided 20 Nov 2026): text is stored as {@code text}; {@code interactive} button and list replies and
  * template quick-reply {@code button}s as {@code interactive}, with the reply's title or text as body; image and
- * document as their type with the caption as body; audio and location as their type with no body (coordinates and media
- * IDs stay in the webhook payload, kept 30 days: since step 4.5a a voice note's or an image's download reads its media
- * ID there, {@link WhatsAppMediaSlices}); everything else, unknown types included, as
+ * document as their type with the caption as body; audio as its type with no body (media IDs stay in the webhook
+ * payload, kept 30 days: since step 4.5a a voice note's or an image's download reads its media ID there,
+ * {@link WhatsAppMediaSlices}); location as its type, since step 4.5b with the pin's place as body
+ * ({@link WhatsAppLocation}); everything else, unknown types included, as
  * {@code unsupported} with no body. Reaction and system messages never open a lead on their own.
  *
  * <p>A slice that cannot be used is rejected with a fixed code: {@value #PAYLOAD_INVALID}, or
@@ -122,7 +123,10 @@ record WhatsAppInboundMessage(
                 body = text(message.path("document").path("caption"));
             }
             case "audio" -> storedType = InboundMessageType.AUDIO;
-            case "location" -> storedType = InboundMessageType.LOCATION;
+            case "location" -> {
+                storedType = InboundMessageType.LOCATION;
+                body = WhatsAppLocation.body(message.path("location"));
+            }
             case "reaction", "system" -> {
                 storedType = InboundMessageType.UNSUPPORTED;
                 mayOpenLead = false;

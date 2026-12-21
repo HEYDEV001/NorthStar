@@ -33,7 +33,8 @@ public interface ContactMessages {
 
     /**
      * Who wrote last in the conversation, for the AI's timing (step 4.4c, workflow-spec.md section 11): the client's
-     * latest text or button reply (an inbound {@code text} or {@code interactive} message, the kinds that start a turn)
+     * latest message of a kind that starts a turn (an inbound {@code text} or {@code interactive} message, and since step
+     * 4.5b a {@code location}, {@code audio} or {@code image} one)
      * and a staff member's latest message, each by when it was stored (the inbox's order), with that time. Either is
      * null when there is none. No text, name or number is read.
      *
@@ -67,20 +68,40 @@ public interface ContactMessages {
 
     /**
      * A message: whether the client wrote it (else the business, its staff or its automation), when (a client's: the
-     * time WhatsApp gives it; the business's: when it was stored), and its text, empty for one without any (media).
-     * Text: never logged.
+     * time WhatsApp gives it; the business's: when it was stored), its stored type ({@code messages.type}), its text
+     * (an image's caption, a location's place), empty for one without any, and since step 4.5b its media, set exactly
+     * for a client's voice note or image. Text: never logged.
      */
-    record RecentMessage(UUID id, boolean fromClient, Instant at, String text) {
+    record RecentMessage(UUID id, boolean fromClient, Instant at, String type, String text, Media media) {
 
         public RecentMessage {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(at, "at");
+            Objects.requireNonNull(type, "type");
             Objects.requireNonNull(text, "text");
         }
 
         @Override
         public String toString() {
-            return "ContactMessages.RecentMessage[id=" + id + ", fromClient=" + fromClient + ", text=redacted]";
+            return "ContactMessages.RecentMessage[id=" + id + ", fromClient=" + fromClient + ", type=" + type
+                    + ", text=redacted]";
+        }
+    }
+
+    /**
+     * A client's voice note or image (step 4.5b): its stored file's path (null when it has none), whether the AI has read
+     * it ({@link MediaTexts}), and the transcript or description, null when it has none. Path and text: never logged.
+     */
+    record Media(String path, boolean read, String text) {
+
+        public Media {
+            if (!read && text != null) throw new IllegalArgumentException("Only media that was read has a text");
+        }
+
+        @Override
+        public String toString() {
+            return "ContactMessages.Media[stored=" + (path != null) + ", read=" + read + ", text=" + (text != null)
+                    + "]";
         }
     }
 }

@@ -6,6 +6,7 @@ import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ActionMode;
 import com.northstar.workflow.Actions;
+import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.NewAction;
 import java.util.Objects;
 import java.util.UUID;
@@ -21,7 +22,7 @@ import org.springframework.stereotype.Component;
 @Component
 class WhatsAppMediaDownloads {
 
-    static final String KEY_PREFIX = "media:";
+    static final String KEY_PREFIX = EngineEvents.MEDIA_DOWNLOAD_KEY;
 
     private final Actions actions;
 

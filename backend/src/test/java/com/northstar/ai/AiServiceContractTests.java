@@ -12,6 +12,7 @@ import com.northstar.ai.AiService.EscalationReason;
 import com.northstar.ai.AiService.ExtractedField;
 import com.northstar.ai.AiService.Failed;
 import com.northstar.ai.AiService.FaqEntry;
+import com.northstar.ai.AiService.MessageKind;
 import com.northstar.ai.AiService.Score;
 import com.northstar.ai.AiService.ScoreData;
 import com.northstar.ai.AiService.ScoreRequest;
@@ -122,9 +123,9 @@ class AiServiceContractTests {
                 .as("a format that is not a schema object")
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new FaqEntry("Where?", " ")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ConversationMessage(UUID.randomUUID(), null, AT, "hi"))
+        assertThatThrownBy(() -> new ConversationMessage(UUID.randomUUID(), null, AT, MessageKind.TEXT, "hi"))
                 .isInstanceOf(NullPointerException.class);
-        assertThat(new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, "").text())
+        assertThat(new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, MessageKind.TEXT, "").text())
                 .as("a message without text (media) is empty, not null")
                 .isEmpty();
     }
@@ -265,7 +266,8 @@ class AiServiceContractTests {
                         TODAY,
                         "Name " + SECRET,
                         Map.of("location", JSON.getNodeFactory().stringNode(SECRET)),
-                        List.of(new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, SECRET))));
+                        List.of(new ConversationMessage(
+                                UUID.randomUUID(), Author.CLIENT, AT, MessageKind.TEXT, SECRET))));
         Score score = new Score(88, List.of(LeadScores.Reason.SUSPICIOUS_CONTENT));
 
         assertThat(List.of(request.toString(), request.data().toString(), score.toString()))
@@ -300,7 +302,7 @@ class AiServiceContractTests {
                         Map.of("location", JSON.getNodeFactory().stringNode(SECRET)),
                         List.of("location"),
                         List.of(new AllowedField("location", objectSchema())),
-                        List.of(new ConversationMessage(message, Author.CLIENT, AT, SECRET))),
+                        List.of(new ConversationMessage(message, Author.CLIENT, AT, MessageKind.TEXT, SECRET))),
                 List.of(new Tool("get_lead", "Tool " + SECRET, objectSchema())));
         Turn turn = new Turn(
                 "Reply " + SECRET,
@@ -351,7 +353,7 @@ class AiServiceContractTests {
     }
 
     private static ConversationMessage clientSays(String text) {
-        return new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, text);
+        return new ConversationMessage(UUID.randomUUID(), Author.CLIENT, AT, MessageKind.TEXT, text);
     }
 
     @Test

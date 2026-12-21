@@ -2,6 +2,7 @@ package com.northstar.ai;
 
 import com.northstar.fakes.FakeAiService;
 import com.northstar.fakes.FakeClock;
+import com.northstar.fakes.FakeMediaUnderstanding;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
@@ -17,5 +18,12 @@ class FakeAiConfiguration {
     @Primary
     FakeAiService fakeAiService(FakeClock fakeClock) {
         return new FakeAiService(fakeClock);
+    }
+
+    /** What reads voice notes and images (step 4.5b), the same way. */
+    @Bean
+    @Primary
+    FakeMediaUnderstanding fakeMediaUnderstanding(FakeClock fakeClock) {
+        return new FakeMediaUnderstanding(fakeClock);
     }
 }

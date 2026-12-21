@@ -100,6 +100,8 @@ class ModuleDependencyTests {
         // the media download in integrations stores files through it.
         assertThat(graph.get("storage")).containsExactly("tenancy");
         assertThat(graph.get("integrations")).contains("storage");
+        // Step 4.5b: an AI turn reads a client's voice notes and images from it.
+        assertThat(graph.get("ai")).contains("storage");
     }
 
     /** LLM provider SDKs: only the ai module may use one (CLAUDE.md; integration-specs.md section 6). */

@@ -3,10 +3,13 @@ package com.northstar.integrations.internal;
 import com.northstar.contacts.InboundMessageType;
 import com.northstar.contacts.MessageMedia;
 import com.northstar.storage.MediaStore;
+import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionHandler;
 import com.northstar.workflow.ActionOutcome;
 import com.northstar.workflow.ActionRecipient;
 import com.northstar.workflow.ActionRequest;
+import com.northstar.workflow.ClosedAction;
+import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.FailureClass;
 import com.northstar.workflow.RetryPolicy;
 import java.time.Duration;
@@ -39,7 +42,8 @@ import tools.jackson.databind.json.JsonMapper;
  *       bytes against the type (permanent {@value #CONTENT_MISMATCH});
  *   <li>the file stored through {@link MediaStore} at {@code <tenant>/media/<message ID>.<ext>}, the same object every
  *       time;
- *   <li>the message's path, type and size, set once.
+ *   <li>the message's path, type and size, set once, and in the same transaction the engine event
+ *       {@code message.media} (step 4.5b), which starts the AI's turn; a final failure records it too ({@link #closed}).
  * </ol>
  *
  * <p>Retries as an AI call (workflow-spec.md section 10): 3 attempts, waiting 10 s then 60 s, as a turn waits on the
@@ -81,6 +85,7 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
     private final ObjectProvider<CredentialStore> credentials;
     private final WhatsAppMediaReader meta;
     private final MediaStore store;
+    private final EngineEvents events;
     private final TransactionTemplate transactions;
     private final TransactionTemplate readOnly;
 
@@ -92,6 +97,7 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
             ObjectProvider<CredentialStore> credentials,
             WhatsAppMediaReader meta,
             MediaStore store,
+            EngineEvents events,
             PlatformTransactionManager transactionManager) {
         this.messages = messages;
         this.slices = slices;
@@ -99,6 +105,7 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
         this.credentials = credentials;
         this.meta = meta;
         this.store = store;
+        this.events = events;
         this.transactions = new TransactionTemplate(transactionManager);
         this.readOnly = new TransactionTemplate(transactionManager);
         this.readOnly.setReadOnly(true);
@@ -135,10 +142,10 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
 
     private record Stop(ActionOutcome.Failed failure) implements Prepared {}
 
-    private record AlreadyStored(InboundMessageType kind) implements Prepared {}
+    private record AlreadyStored(MessageMedia.InboundMedia message) implements Prepared {}
 
     private record Ready(
-            InboundMessageType kind,
+            MessageMedia.InboundMedia message,
             WhatsAppMediaSlices.Reference reference,
             Optional<WhatsAppConnection.Current> connection)
             implements Prepared {}
@@ -155,16 +162,20 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
                 return failed(request, messageId, null, stop.failure());
             }
             case AlreadyStored already -> {
+                InboundMessageType stored = already.message().type();
+                // A file stored before step 4.5b has no event yet; recording one again changes nothing (P1).
+                transactions.executeWithoutResult(
+                        status -> mediaEnded(already.message(), EngineEvents.MediaOutcome.STORED));
                 log.info(
                         "whatsapp.media.already_stored action_id={} message_id={} kind={}",
                         request.actionId(),
                         messageId,
-                        already.kind().code());
-                return ActionOutcome.succeeded(result(already.kind(), null));
+                        stored.code());
+                return ActionOutcome.succeeded(result(stored, null));
             }
             case Ready r -> ready = r;
         }
-        InboundMessageType kind = ready.kind();
+        InboundMessageType kind = ready.message().type();
         if (ready.connection().isEmpty() || !ready.connection().get().usable()) {
             return failed(request, messageId, kind, auth(WhatsAppSendHandler.INTEGRATION_NOT_CONNECTED));
         }
@@ -235,8 +246,10 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
 
         int size = bytes.length;
         MessageMedia.Recorded recorded = transactions.execute(status -> {
+            MessageMedia.Recorded done = messages.record(messageId, path, type, size);
+            if (done != MessageMedia.Recorded.NOT_FOUND) mediaEnded(ready.message(), EngineEvents.MediaOutcome.STORED);
             connection.recordSuccess();
-            return messages.record(messageId, path, type, size);
+            return done;
         });
         log.info(
                 "whatsapp.media.stored action_id={} message_id={} kind={} bytes={} attempt={} recorded={}",
@@ -249,6 +262,29 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
         return ActionOutcome.succeeded(result(kind, size));
     }
 
+    /**
+     * A download that failed for good (step 4.5b): the engine hears of it in the transaction that closes the action, so
+     * the AI's turn goes ahead without the file. Only the system actor records engine events; a member closes no
+     * download (it is no step's).
+     */
+    @Override
+    public void closed(ClosedAction action) {
+        UUID messageId = messageId(action.payloadJson());
+        if (messageId == null) return;
+        if (!TenantScope.require().isSystem()) {
+            log.warn("whatsapp.media.end_not_recorded action_id={} message_id={}", action.actionId(), messageId);
+            return;
+        }
+        messages.inbound(messageId)
+                .filter(message -> WhatsAppMediaRules.downloads(message.type()))
+                .ifPresent(message -> mediaEnded(message, EngineEvents.MediaOutcome.FAILED));
+    }
+
+    private void mediaEnded(MessageMedia.InboundMedia message, EngineEvents.MediaOutcome outcome) {
+        events.recordMediaEnded(new EngineEvents.MediaEnded(
+                message.providerMessageId(), message.id(), message.type().code(), outcome));
+    }
+
     /** Reads the message and its slice, and the connection, in one read-only transaction. */
     private Prepared prepare(UUID messageId) {
         Optional<MessageMedia.InboundMedia> message = messages.inbound(messageId);
@@ -256,10 +292,10 @@ class WhatsAppMediaDownloadHandler implements ActionHandler {
             return new Stop(permanent(NOT_DOWNLOADABLE));
         }
         InboundMessageType kind = message.get().type();
-        if (message.get().stored()) return new AlreadyStored(kind);
+        if (message.get().stored()) return new AlreadyStored(message.get());
         return switch (slices.find(message.get().providerMessageId(), kind)) {
             case WhatsAppMediaSlices.Missing missing -> new Stop(permanent(missing.code()));
-            case WhatsAppMediaSlices.Reference reference -> new Ready(kind, reference, connection.current());
+            case WhatsAppMediaSlices.Reference reference -> new Ready(message.get(), reference, connection.current());
         };
     }
 

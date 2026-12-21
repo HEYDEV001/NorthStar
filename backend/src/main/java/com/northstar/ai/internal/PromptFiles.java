@@ -28,7 +28,7 @@ class PromptFiles {
     static final String SCORING = "scoring";
 
     /** The current revision of each prompt; every revision from 1 up to it exists. */
-    static final Map<String, Integer> REVISIONS = Map.of("qualifying", 1, SCORING, 1);
+    static final Map<String, Integer> REVISIONS = Map.of("qualifying", 2, SCORING, 1);
 
     /** The prompt of each stage that has one. A stage the AI acts in without one has no turn ({@code no_prompt}). */
     static final Map<String, String> PROMPT_BY_STAGE = Map.of("new", "qualifying", "qualifying", "qualifying");
