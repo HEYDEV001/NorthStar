@@ -32,6 +32,7 @@ final class TurnDocument {
         business.put("name", data.business().name());
         if (data.business().tone() != null) business.put("tone", data.business().tone());
         business.put("language", data.business().language());
+        business.put("reply_in_client_language", data.business().replyInClientLanguage());
         ArrayNode questions = business.putArray("questions");
         data.business().questions().forEach(questions::add);
 

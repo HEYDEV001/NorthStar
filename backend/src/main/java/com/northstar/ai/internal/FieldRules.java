@@ -12,14 +12,18 @@ import tools.jackson.databind.json.JsonMapper;
  * value, as {@link ArgumentSchema}s: {@code service} and {@code location} text of 1 to 500 characters, not blank;
  * {@code date} as {@code yyyy-MM-dd}, a real date; {@code time} as 24-hour {@code HH:mm}; {@code budget} in whole
  * paise, 0 or more with no upper limit; {@code requirements.<key>} (the key in stage-key form) text of 1 to 500
- * characters, not blank. Never {@code source}, {@code score} or {@code band}, and no other field.
+ * characters, not blank. Since step 4.5c a text has no letters but Latin ones (W5). Never {@code source}, {@code score}
+ * or {@code band}, and no other field.
  */
 final class FieldRules {
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
+    // Something that is not white space, and no letter but Latin ones (or a sign Unicode counts as a letter of no
+    // script, such as a micro sign), so a filter rule matches whatever language the client writes in (step 4.5c, W5).
     private static final String TEXT = """
-            {"type": "string", "minLength": 1, "maxLength": 500, "pattern": "\\\\S"}""";
+            {"type": "string", "minLength": 1, "maxLength": 500,
+             "pattern": "^(?=[\\\\s\\\\S]*\\\\S)[\\\\p{Script=Latin}\\\\p{Script=Common}\\\\P{L}]*$"}""";
 
     private static final Pattern REQUIREMENT = Pattern.compile("requirements\\.[a-z][a-z0-9_]{0,49}");
 

@@ -20,7 +20,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * {@link ContactMessages} (steps 4.2, 4.3b, 4.5b and 4.8). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7).
+ * {@link ContactMessages} (steps 4.2, 4.3b, 4.5b, 4.5c and 4.8). Native SQL with bind parameters and an explicit tenant filter on top of RLS (D7).
  * MANDATORY: it joins the caller's transaction.
  */
 @Service
@@ -51,6 +51,12 @@ class ContactMessagesService implements ContactMessages {
             select id, created_at from northstar.messages
             where tenant_id = ? and conversation_id = ? and direction = 'in'
               and type in ('text', 'interactive', 'location', 'audio', 'image')
+            order by created_at desc, id desc
+            limit 1""";
+
+    private static final String LATEST_CLIENT_TEXT = """
+            select coalesce(body, '') from northstar.messages
+            where tenant_id = ? and conversation_id = ? and direction = 'in' and type = 'text'
             order by created_at desc, id desc
             limit 1""";
 
@@ -119,6 +125,19 @@ class ContactMessagesService implements ContactMessages {
                 client.map(Latest::at).orElse(null),
                 staff.map(Latest::id).orElse(null),
                 staff.map(Latest::at).orElse(null));
+    }
+
+    @Override
+    public Optional<String> latestClientText(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        TenantContext context = TenantScope.require();
+        if (!context.isSystem())
+            throw new IllegalStateException("Only the system actor reads the client's latest text");
+        return jdbc.sql(LATEST_CLIENT_TEXT)
+                .param(context.tenantId())
+                .param(conversationId)
+                .query(String.class)
+                .optional();
     }
 
     private record Latest(UUID id, Instant at) {}

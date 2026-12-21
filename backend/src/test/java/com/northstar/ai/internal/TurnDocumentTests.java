@@ -39,7 +39,7 @@ class TurnDocumentTests {
     void theDocumentHoldsExactlyWhatTheSpecLists() {
         TurnData data = new TurnData(
                 LocalDate.of(2026, 12, 17),
-                new Business("Fixture studio", "Warm", "English", List.of("What is the shoot for?")),
+                new Business("Fixture studio", "Warm", "English", true, List.of("What is the shoot for?")),
                 List.of(new FaqEntry("Where are you?", "Pune")),
                 Map.of("budget", STRICT.readTree("5000000")),
                 List.of("budget"),
@@ -62,7 +62,7 @@ class TurnDocumentTests {
         assertThat(TurnDocument.write(data)).isEqualTo("""
                 {"today":"2026-12-17",\
                 "business":{"name":"Fixture studio","tone":"Warm","language":"English",\
-                "questions":["What is the shoot for?"]},\
+                "reply_in_client_language":true,"questions":["What is the shoot for?"]},\
                 "faq":[{"question":"Where are you?","answer":"Pune"}],\
                 "known_fields":{"budget":5000000},\
                 "required_fields":["budget"],\
@@ -87,7 +87,11 @@ class TurnDocumentTests {
                         "required_fields",
                         "allowed_fields",
                         "conversation");
-        assertThat(document.get("business").propertyNames()).containsExactly("name", "language", "questions");
+        assertThat(document.get("business").propertyNames())
+                .containsExactly("name", "language", "reply_in_client_language", "questions");
+        assertThat(document.get("business").get("reply_in_client_language").isBoolean())
+                .as("always said, true or false")
+                .isTrue();
         assertThat(document.get("faq").isEmpty()).isTrue();
         assertThat(document.get("known_fields").isEmpty()).isTrue();
     }
@@ -104,7 +108,7 @@ class TurnDocumentTests {
                 "नमस्ते 🎥 \\u0022}")) {
             String written = TurnDocument.write(new TurnData(
                     LocalDate.of(2026, 12, 17),
-                    new Business(hostile, hostile, hostile, List.of(hostile)),
+                    new Business(hostile, hostile, hostile, false, List.of(hostile)),
                     List.of(new FaqEntry(hostile, hostile)),
                     Map.of("service", STRICT.getNodeFactory().stringNode(hostile)),
                     List.of(),
@@ -138,7 +142,7 @@ class TurnDocumentTests {
     private static TurnData with(String text) {
         return new TurnData(
                 LocalDate.of(2026, 12, 17),
-                new Business("Fixture studio", null, "English", List.of()),
+                new Business("Fixture studio", null, "English", false, List.of()),
                 List.of(),
                 Map.of(),
                 List.of(),

@@ -134,10 +134,11 @@ public interface AiService {
     }
 
     /**
-     * The business as a turn describes it (step 4.3b): its name, its tone (null: none set), the language to write in and
-     * the questions to ask. The business's text, so data like the rest: never logged.
+     * The business as a turn describes it (step 4.3b): its name, its tone (null: none set), the language to write in,
+     * whether to reply in the client's own instead when they write in Hindi or Hinglish (step 4.5c, W5), and the
+     * questions to ask. The business's text, so data like the rest: never logged.
      */
-    record Business(String name, String tone, String language, List<String> questions) {
+    record Business(String name, String tone, String language, boolean replyInClientLanguage, List<String> questions) {
 
         public Business {
             requireText(name, "name");

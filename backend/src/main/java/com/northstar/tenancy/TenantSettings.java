@@ -33,20 +33,14 @@ public interface TenantSettings {
      */
     boolean approvalMode();
 
-    /** How the business presents itself to its clients (step 4.3b, workflow-spec.md section 11). */
+    /** How the business presents itself to its clients (steps 4.3b, 4.7 and 4.5c, workflow-spec.md section 11). */
     BusinessVoice voice();
 
     /**
-     * The business's own locale as stored (null: not set), for the language of the holding message on the AI's
-     * hand-over (step 4.7, workflow-spec.md section 11). The business's text, so it is never logged.
+     * The business's name, its own tone and locale as stored (null: not set; {@link Languages} reads the locale), and
+     * whether it replies in the client's language (step 4.5c, W5). The business's text, so toString leaves it out.
      */
-    String locale();
-
-    /**
-     * The business's name, and its own tone and locale as stored (null: not set). The business's text, so toString
-     * leaves it out.
-     */
-    record BusinessVoice(String name, String tone, String locale) {
+    record BusinessVoice(String name, String tone, String locale, boolean replyInClientLanguage) {
 
         public BusinessVoice {
             Objects.requireNonNull(name, "name");

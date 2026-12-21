@@ -4,6 +4,7 @@ import com.northstar.ai.AiService;
 import com.northstar.ai.AiTurns;
 import com.northstar.contacts.ContactMessages;
 import com.northstar.contacts.ContactMessages.RecentMessage;
+import com.northstar.tenancy.Languages;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.tenancy.TenantSettings;
 import com.northstar.workflow.LeadQualification;
@@ -53,9 +54,6 @@ class TurnPrompts {
 
     /** The most text those messages hold together, in characters (Unicode code points); the newest is always sent. */
     static final int MAX_CONVERSATION = 20_000;
-
-    /** The language when neither the {@code qualify} step nor the business has one. */
-    static final String DEFAULT_LANGUAGE = "English";
 
     private final PromptFiles prompts;
     private final FaqEntries faq;
@@ -179,14 +177,18 @@ class TurnPrompts {
         return List.copyOf(names);
     }
 
-    /** The step's tone and language if set, else the business's; with no language at all, English. */
+    /**
+     * The step's tone and language if set, else the business's; with no language at all, English ({@link Languages}).
+     * Whether to reply in the client's language is the business's setting (step 4.5c, W5): the model is told, and finds
+     * out itself which language the client writes in.
+     */
     private AiService.Business business(LeadQualification.Settings step) {
         TenantSettings.BusinessVoice voice = settings.voice();
-        String language = firstSet(step.language(), voice.locale());
         return new AiService.Business(
                 voice.name(),
                 firstSet(step.tone(), voice.tone()),
-                language == null ? DEFAULT_LANGUAGE : language,
+                Languages.business(step.language(), voice.locale()),
+                voice.replyInClientLanguage(),
                 step.questions());
     }
 

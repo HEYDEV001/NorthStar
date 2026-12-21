@@ -263,7 +263,7 @@ class FakeAiServiceTests {
                 "Ask for the shoot date.",
                 new TurnData(
                         LocalDate.of(2027, 1, 10),
-                        new Business("Fixture studio", null, "English", List.of()),
+                        new Business("Fixture studio", null, "English", false, List.of()),
                         List.of(),
                         Map.of(),
                         List.of(),
