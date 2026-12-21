@@ -291,40 +291,53 @@ class TenancySchemaTests {
         void rowsCannotPointAtAnotherTenantsMember() {
             UUID otherTenantMember = membership(tenant(), user(), "staff", "active");
             UUID tenant = tenant();
-            UUID admin = membership(tenant, user(), "admin", "active");
+            UUID adminUser = user();
+            UUID admin = membership(tenant, adminUser, "admin", "active");
 
             assertFails(
                     FOREIGN_KEY_VIOLATION,
-                    () -> app.run(tenant, user(), "admin", jdbc -> insertSkill(jdbc, tenant, otherTenantMember)));
+                    () -> app.run(tenant, adminUser, "admin", jdbc -> insertSkill(jdbc, tenant, otherTenantMember)));
             assertFails(
                     FOREIGN_KEY_VIOLATION,
                     () -> app.run(
-                            tenant, user(), "admin", jdbc -> insertLeave(jdbc, tenant, otherTenantMember, admin)));
+                            tenant, adminUser, "admin", jdbc -> insertLeave(jdbc, tenant, otherTenantMember, admin)));
             assertFails(
-                    FOREIGN_KEY_VIOLATION,
+                    INSUFFICIENT_PRIVILEGE,
                     () -> app.run(
-                            tenant, user(), "admin", jdbc -> insertLeave(jdbc, tenant, admin, otherTenantMember)));
+                            tenant, adminUser, "admin", jdbc -> insertLeave(jdbc, tenant, admin, otherTenantMember)));
         }
 
         @Test
-        void skillsCanBeDeletedButLeaveCannot() {
+        void skillsCanBeDeletedButNotEditedAndLeaveCannotBeDeleted() {
             UUID tenant = tenant();
+            UUID adminUser = user();
+            UUID admin = membership(tenant, adminUser, "admin", "active");
             UUID member = membership(tenant, user(), "staff", "active");
 
-            int deletedSkills = app.as(tenant, user(), "admin", jdbc -> {
-                insertSkill(jdbc, tenant, member);
-                return jdbc.sql("delete from northstar.staff_skills where membership_id = :member")
-                        .param("member", member)
-                        .update();
-            });
-            assertThat(deletedSkills).isOne();
-
-            app.run(tenant, user(), "admin", jdbc -> insertLeave(jdbc, tenant, member, member));
+            app.run(tenant, adminUser, "admin", jdbc -> insertSkill(jdbc, tenant, member));
             assertFails(
                     INSUFFICIENT_PRIVILEGE,
                     () -> app.run(
                             tenant,
-                            user(),
+                            adminUser,
+                            "admin",
+                            jdbc -> jdbc.sql("update northstar.staff_skills set skill = 'camera'")
+                                    .update()));
+            int deletedSkills = app.as(
+                    tenant,
+                    adminUser,
+                    "admin",
+                    jdbc -> jdbc.sql("delete from northstar.staff_skills where membership_id = :member")
+                            .param("member", member)
+                            .update());
+            assertThat(deletedSkills).isOne();
+
+            app.run(tenant, adminUser, "admin", jdbc -> insertLeave(jdbc, tenant, member, admin));
+            assertFails(
+                    INSUFFICIENT_PRIVILEGE,
+                    () -> app.run(
+                            tenant,
+                            adminUser,
                             "admin",
                             jdbc -> jdbc.sql("delete from northstar.staff_leave where membership_id = :member")
                                     .param("member", member)
@@ -334,61 +347,228 @@ class TenancySchemaTests {
         @Test
         void leaveEndsOnOrAfterItStartsAndCancellationRecordsWho() {
             UUID tenant = tenant();
+            UUID adminUser = user();
+            UUID admin = membership(tenant, adminUser, "admin", "active");
             UUID member = membership(tenant, user(), "staff", "active");
 
             assertFails(
                     CHECK_VIOLATION,
                     () -> app.run(
                             tenant,
-                            user(),
+                            adminUser,
                             "admin",
-                            jdbc -> jdbc.sql("""
-                                    insert into northstar.staff_leave (tenant_id, membership_id, starts_on, ends_on, created_by)
-                                    values (:tenant, :member, date '2026-12-10', date '2026-12-09', :member)""")
-                                    .param("tenant", tenant)
-                                    .param("member", member)
-                                    .update()));
+                            jdbc -> leave(jdbc, tenant, member, admin, "2026-12-10", "2026-12-09", null)));
 
-            UUID leave = app.as(tenant, user(), "admin", jdbc -> insertLeave(jdbc, tenant, member, member));
+            UUID leave = app.as(tenant, adminUser, "admin", jdbc -> insertLeave(jdbc, tenant, member, admin));
             assertFails(
-                    CHECK_VIOLATION,
+                    INSUFFICIENT_PRIVILEGE,
                     () -> app.run(
                             tenant,
-                            user(),
+                            adminUser,
                             "admin",
                             jdbc -> jdbc.sql("update northstar.staff_leave set cancelled_at = now() where id = :id")
                                     .param("id", leave)
                                     .update()));
-            int cancelled = app.as(
-                    tenant,
-                    user(),
-                    "admin",
-                    jdbc -> jdbc.sql(
-                                    "update northstar.staff_leave set cancelled_at = now(), cancelled_by = :member where id = :id")
-                            .param("member", member)
+            assertFails(
+                    CHECK_VIOLATION,
+                    () -> postgres.sql("update northstar.staff_leave set cancelled_at = now() where id = :id")
                             .param("id", leave)
                             .update());
-            assertThat(cancelled).isOne();
+            for (String change : List.of("starts_on = starts_on", "reason = 'Changed'", "created_by = created_by")) {
+                assertFails(
+                        INSUFFICIENT_PRIVILEGE,
+                        () -> app.run(
+                                tenant,
+                                adminUser,
+                                "admin",
+                                jdbc -> jdbc.sql("update northstar.staff_leave set " + change + " where id = :id")
+                                        .param("id", leave)
+                                        .update()));
+            }
+            assertFails(
+                    INSUFFICIENT_PRIVILEGE,
+                    () -> app.run(tenant, adminUser, "admin", jdbc -> cancel(jdbc, leave, member)));
+            assertThat(app.<Integer>as(tenant, adminUser, "admin", jdbc -> cancel(jdbc, leave, admin)))
+                    .as("as themselves")
+                    .isOne();
+            assertThat(app.<Integer>as(tenant, adminUser, "admin", jdbc -> cancel(jdbc, leave, admin)))
+                    .as("a cancelled leave stays as it was cancelled")
+                    .isZero();
         }
 
-        private int insertSkill(JdbcClient jdbc, UUID tenant, UUID member) {
-            return jdbc.sql(
-                            "insert into northstar.staff_skills (tenant_id, membership_id, skill) values (:t, :m, 'drone')")
-                    .param("t", tenant)
-                    .param("m", member)
+        @Test
+        void oneMembersLeaveNeverOverlapsAndLastsAtMost366Days() {
+            UUID tenant = tenant();
+            UUID adminUser = user();
+            UUID admin = membership(tenant, adminUser, "admin", "active");
+            UUID member = membership(tenant, user(), "staff", "active");
+            UUID colleague = membership(tenant, user(), "staff", "active");
+
+            UUID first = app.as(
+                    tenant,
+                    adminUser,
+                    "admin",
+                    jdbc -> leave(jdbc, tenant, member, admin, "2027-01-10", "2027-01-12", "Family wedding"));
+            assertFails(
+                    "23P01",
+                    () -> app.run(
+                            tenant,
+                            adminUser,
+                            "admin",
+                            jdbc -> leave(jdbc, tenant, member, admin, "2027-01-12", "2027-01-20", null)));
+            app.run(
+                    tenant,
+                    adminUser,
+                    "admin",
+                    jdbc -> leave(jdbc, tenant, member, admin, "2027-01-13", "2027-01-13", null));
+            app.run(
+                    tenant,
+                    adminUser,
+                    "admin",
+                    jdbc -> leave(jdbc, tenant, colleague, admin, "2027-01-10", "2027-01-12", null));
+            app.run(tenant, adminUser, "admin", jdbc -> cancel(jdbc, first, admin));
+            app.run(
+                    tenant,
+                    adminUser,
+                    "admin",
+                    jdbc -> leave(jdbc, tenant, member, admin, "2027-01-11", "2027-01-11", null));
+
+            app.run(
+                    tenant,
+                    adminUser,
+                    "admin",
+                    jdbc -> leave(jdbc, tenant, member, admin, "2028-01-01", "2028-12-31", null));
+            assertFails(
+                    CHECK_VIOLATION,
+                    () -> app.run(
+                            tenant,
+                            adminUser,
+                            "admin",
+                            jdbc -> leave(jdbc, tenant, colleague, admin, "2028-01-01", "2029-01-01", null)));
+            for (String reason : List.of("", "a".repeat(201))) {
+                assertFails(
+                        CHECK_VIOLATION,
+                        () -> app.run(
+                                tenant,
+                                adminUser,
+                                "admin",
+                                jdbc -> leave(jdbc, tenant, colleague, admin, "2030-01-01", "2030-01-01", reason)));
+            }
+        }
+
+        @Test
+        void aSkillIsNamedOnceIgnoringCaseAndTrimmed() {
+            UUID tenant = tenant();
+            UUID adminUser = user();
+            membership(tenant, adminUser, "admin", "active");
+            UUID member = membership(tenant, user(), "staff", "active");
+
+            app.run(tenant, adminUser, "admin", jdbc -> skill(jdbc, tenant, member, "Drone"));
+            assertFails(
+                    UNIQUE_VIOLATION,
+                    () -> app.run(tenant, adminUser, "admin", jdbc -> skill(jdbc, tenant, member, "DRONE")));
+            for (String bad : List.of("", " Drone pilot", "Camera ", "a".repeat(51))) {
+                assertFails(
+                        CHECK_VIOLATION,
+                        () -> app.run(tenant, adminUser, "admin", jdbc -> skill(jdbc, tenant, member, bad)));
+            }
+        }
+    }
+
+    @Nested
+    class WorkingHoursColumn {
+
+        private static final String WEEK = """
+                {"monday": [{"start": "09:00", "end": "13:00"}, {"start": "14:00", "end": "24:00"}],
+                 "tuesday": [], "wednesday": [], "thursday": [], "friday": [], "saturday": [], "sunday": []}""";
+
+        @Test
+        void onlyAWellFormedWeekIsStored() {
+            UUID tenant = tenant();
+            for (String bad : List.of(
+                    "{}",
+                    "[]",
+                    "\"09:00-21:00\"",
+                    WEEK.replace("\"tuesday\": [], ", ""),
+                    WEEK.replace("\"sunday\": []", "\"sunday\": [], \"holiday\": []"),
+                    WEEK.replace(
+                            "\"monday\": [{\"start\": \"09:00\", \"end\": \"13:00\"}, "
+                                    + "{\"start\": \"14:00\", \"end\": \"24:00\"}]",
+                            "\"monday\": []"),
+                    WEEK.replace("\"14:00\"", "\"13:00\""),
+                    WEEK.replace("\"14:00\"", "\"12:00\""),
+                    WEEK.replace("\"13:00\"", "\"08:00\"").replace("\"09:00\"", "\"10:00\""),
+                    WEEK.replace("\"09:00\"", "\"9:00\""),
+                    WEEK.replace("\"09:00\"", "\"24:00\""),
+                    WEEK.replace("\"13:00\"", "\"25:00\""),
+                    WEEK.replace("\"end\": \"13:00\"", "\"end\": \"13:00\", \"note\": \"lunch\""),
+                    WEEK.replace("\"tuesday\": []", "\"tuesday\": {}"),
+                    WEEK.replace("\"tuesday\": []", "\"tuesday\": " + elevenRanges()))) {
+                assertFails(CHECK_VIOLATION, () -> setWorkingHours(tenant, bad));
+            }
+            setWorkingHours(tenant, WEEK);
+            assertThat(tenantColumn(tenant, "working_hours")).isNotNull();
+        }
+
+        @Test
+        void onlyAnAdminOfTheBusinessSetsThem() {
+            UUID tenant = tenant();
+            UUID other = tenant();
+            String update = "update northstar.tenants set working_hours = cast(:hours as jsonb) where id = :id";
+
+            assertThat(app.<Integer>as(
+                            tenant,
+                            user(),
+                            "staff",
+                            jdbc -> jdbc.sql(update)
+                                    .param("hours", WEEK)
+                                    .param("id", tenant)
+                                    .update()))
+                    .isZero();
+            assertThat(app.<Integer>as(
+                            tenant,
+                            user(),
+                            "admin",
+                            jdbc -> jdbc.sql(update)
+                                    .param("hours", WEEK)
+                                    .param("id", other)
+                                    .update()))
+                    .as("another business's (P9)")
+                    .isZero();
+            assertThat(app.<Integer>as(
+                            tenant,
+                            user(),
+                            "admin",
+                            jdbc -> jdbc.sql(update)
+                                    .param("hours", WEEK)
+                                    .param("id", tenant)
+                                    .update()))
+                    .isOne();
+            assertThat(tenantColumn(other, "working_hours")).isNull();
+        }
+
+        @Test
+        void aDayHasAtMostTenRanges() {
+            UUID tenant = tenant();
+            String ten = elevenRanges().replaceFirst("\\{[^}]*\\}, ", "");
+            setWorkingHours(tenant, WEEK.replace("\"tuesday\": []", "\"tuesday\": " + ten));
+            assertFails(
+                    CHECK_VIOLATION,
+                    () -> setWorkingHours(tenant, WEEK.replace("\"tuesday\": []", "\"tuesday\": " + elevenRanges())));
+        }
+
+        /** Eleven half-hour ranges, one each hour from midnight, in order. */
+        private static String elevenRanges() {
+            return java.util.stream.IntStream.range(0, 11)
+                    .mapToObj(hour -> String.format("{\"start\": \"%02d:00\", \"end\": \"%02d:30\"}", hour, hour))
+                    .collect(java.util.stream.Collectors.joining(", ", "[", "]"));
+        }
+
+        private void setWorkingHours(UUID tenant, String hours) {
+            postgres.sql("update northstar.tenants set working_hours = cast(:hours as jsonb) where id = :id")
+                    .param("hours", hours)
+                    .param("id", tenant)
                     .update();
-        }
-
-        private UUID insertLeave(JdbcClient jdbc, UUID tenant, UUID member, UUID createdBy) {
-            return jdbc.sql("""
-                            insert into northstar.staff_leave (tenant_id, membership_id, starts_on, ends_on, created_by)
-                            values (:tenant, :member, date '2026-12-01', date '2026-12-03', :createdBy)
-                            returning id""")
-                    .param("tenant", tenant)
-                    .param("member", member)
-                    .param("createdBy", createdBy)
-                    .query(UUID.class)
-                    .single();
         }
     }
 
@@ -685,6 +865,123 @@ class TenancySchemaTests {
                 .param("status", status)
                 .query(UUID.class)
                 .single();
+    }
+
+    @Test
+    void P11_staffReadOnlyTheirOwnSkillsAndLeaveAndWriteNone() {
+        UUID tenant = tenant();
+        UUID adminUser = user();
+        UUID admin = membership(tenant, adminUser, "admin", "active");
+        UUID staffUser = user();
+        UUID staff = membership(tenant, staffUser, "staff", "active");
+        UUID colleague = membership(tenant, user(), "staff", "active");
+        for (UUID member : List.of(staff, colleague)) {
+            app.run(tenant, adminUser, "admin", jdbc -> {
+                insertSkill(jdbc, tenant, member);
+                insertLeave(jdbc, tenant, member, admin);
+            });
+        }
+
+        for (String table : List.of("staff_skills", "staff_leave")) {
+            assertThat(app.<List<UUID>>as(tenant, staffUser, "staff", jdbc -> members(jdbc, table)))
+                    .as(table + " for a staff member")
+                    .containsExactly(staff);
+            assertThat(app.<List<UUID>>as(tenant, adminUser, "admin", jdbc -> members(jdbc, table)))
+                    .as(table + " for an admin")
+                    .containsExactlyInAnyOrder(staff, colleague);
+            assertThat(app.<List<UUID>>as(
+                            tenant,
+                            com.northstar.tenancy.TenantContext.SYSTEM_USER_ID,
+                            "system",
+                            jdbc -> members(jdbc, table)))
+                    .as(table + " for the system actor")
+                    .containsExactlyInAnyOrder(staff, colleague);
+        }
+        assertFails(
+                INSUFFICIENT_PRIVILEGE,
+                () -> app.run(tenant, staffUser, "staff", jdbc -> skill(jdbc, tenant, staff, "Editing")));
+        assertFails(
+                INSUFFICIENT_PRIVILEGE,
+                () -> app.run(
+                        tenant,
+                        staffUser,
+                        "staff",
+                        jdbc -> leave(jdbc, tenant, staff, staff, "2027-02-01", "2027-02-01", null)));
+        assertFails(
+                INSUFFICIENT_PRIVILEGE,
+                () -> app.run(
+                        tenant,
+                        com.northstar.tenancy.TenantContext.SYSTEM_USER_ID,
+                        "system",
+                        jdbc -> skill(jdbc, tenant, staff, "Editing")));
+        assertThat(app.<Integer>as(
+                        tenant,
+                        staffUser,
+                        "staff",
+                        jdbc -> jdbc.sql("update northstar.staff_leave set cancelled_at = now(), cancelled_by = :me")
+                                .param("me", staff)
+                                .update()))
+                .isZero();
+        assertThat(app.<Integer>as(
+                        tenant,
+                        staffUser,
+                        "staff",
+                        jdbc -> jdbc.sql("delete from northstar.staff_skills").update()))
+                .isZero();
+        postgres.sql("update northstar.memberships set status = 'deactivated' where id = :id")
+                .param("id", staff)
+                .update();
+        for (String table : List.of("staff_skills", "staff_leave")) {
+            assertThat(app.<List<UUID>>as(tenant, staffUser, "staff", jdbc -> members(jdbc, table)))
+                    .as(table + " for a deactivated member")
+                    .isEmpty();
+        }
+    }
+
+    private List<UUID> members(JdbcClient jdbc, String table) {
+        return jdbc.sql("select distinct membership_id from northstar." + table)
+                .query(UUID.class)
+                .list();
+    }
+
+    private int insertSkill(JdbcClient jdbc, UUID tenant, UUID member) {
+        return skill(jdbc, tenant, member, "drone");
+    }
+
+    private int skill(JdbcClient jdbc, UUID tenant, UUID member, String skill) {
+        return jdbc.sql("insert into northstar.staff_skills (tenant_id, membership_id, skill) values (:t, :m, :s)")
+                .param("t", tenant)
+                .param("m", member)
+                .param("s", skill)
+                .update();
+    }
+
+    private UUID insertLeave(JdbcClient jdbc, UUID tenant, UUID member, UUID createdBy) {
+        return leave(jdbc, tenant, member, createdBy, "2026-12-01", "2026-12-03", null);
+    }
+
+    private UUID leave(
+            JdbcClient jdbc, UUID tenant, UUID member, UUID createdBy, String starts, String ends, String reason) {
+        return jdbc.sql("""
+                        insert into northstar.staff_leave
+                          (tenant_id, membership_id, starts_on, ends_on, reason, created_by)
+                        values (:tenant, :member, cast(:starts as date), cast(:ends as date), :reason, :createdBy)
+                        returning id""")
+                .param("tenant", tenant)
+                .param("member", member)
+                .param("starts", starts)
+                .param("ends", ends)
+                .param("reason", reason)
+                .param("createdBy", createdBy)
+                .query(UUID.class)
+                .single();
+    }
+
+    private int cancel(JdbcClient jdbc, UUID leave, UUID cancelledBy) {
+        return jdbc.sql("update northstar.staff_leave set cancelled_at = now(), cancelled_by = :by where id = :id")
+                .param("by", cancelledBy)
+                .param("id", leave)
+                .update();
     }
 
     private Object tenantColumn(UUID tenant, String column) {

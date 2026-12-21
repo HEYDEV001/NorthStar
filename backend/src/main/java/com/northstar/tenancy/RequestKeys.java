@@ -104,6 +104,18 @@ public interface RequestKeys {
     /** An admin setting whether the business replies in the client's language (step 4.5c): the record is the business. */
     String BUSINESS_REPLY_LANGUAGE = "business.reply_language";
 
+    /** An admin setting the business's working hours (step 6.1b): the record is the business. */
+    String BUSINESS_WORKING_HOURS = "business.working_hours";
+
+    /** An admin setting a member's skills (step 6.1b): the record is the membership. */
+    String MEMBER_SKILLS_SET = "member.skills_set";
+
+    /** An admin marking a member on leave (step 6.1b): the record is the leave. */
+    String LEAVE_CREATE = "leave.create";
+
+    /** An admin cancelling a leave (step 6.1b): the record is the leave. */
+    String LEAVE_CANCEL = "leave.cancel";
+
     /**
      * Claims the caller's key for this operation, with the request's hash (SHA-256, lowercase hex, of the request as
      * the caller normalises it) and the ID the record will have. Returns {@link Claimed} with that ID when the key is

@@ -133,6 +133,9 @@ record RlsReleaseGate(
                     Map.entry("northstar.ai_tool_calls", Set.of(adminOrSystemOnly("ai_tool_calls_admin_only"))),
                     // Step 4.3a: the business's FAQ is admins' and the system actor's only.
                     Map.entry("northstar.faq_entries", Set.of(adminOrSystemOnly("faq_entries_admin_only"))),
+                    // Step 6.1b: staff read only their own skills and leave; admins write them, leave as themselves.
+                    Map.entry("northstar.staff_skills", staffReadOwnAdminsWrite("staff_skills")),
+                    Map.entry("northstar.staff_leave", staffLeavePolicies()),
                     // Steps 6.1a and 6.1c: staff see the appointments and holds of the crews they are in, through their
                     // own seats, and write none of them.
                     Map.entry(
@@ -146,7 +149,7 @@ record RlsReleaseGate(
                                             true))),
                     Map.entry(
                             "northstar.appointment_members",
-                            crewPolicies("appointment_members", staffSeeOwnSeats("appointment_members", true))),
+                            crewPolicies("appointment_members", staffSeeOwnRows("appointment_members", true))),
                     Map.entry(
                             "northstar.slot_holds",
                             crewPolicies(
@@ -158,7 +161,7 @@ record RlsReleaseGate(
                                             false))),
                     Map.entry(
                             "northstar.slot_hold_members",
-                            crewPolicies("slot_hold_members", staffSeeOwnSeats("slot_hold_members", false))),
+                            crewPolicies("slot_hold_members", staffSeeOwnRows("slot_hold_members", false))),
                     // Step 6.1a: staff see their own Google connection and busy times; only the system actor writes
                     // busy
                     // times.
@@ -272,7 +275,11 @@ record RlsReleaseGate(
                                     "automation_paused_at",
                                     "automation_paused_by_membership_id",
                                     // Whether it replies in the client's language (step 4.5c), set by an admin.
-                                    "reply_in_client_language")),
+                                    "reply_in_client_language",
+                                    // Its working hours (step 6.1b), set by an admin.
+                                    "working_hours")),
+                    // Step 6.1b: a leave is written once and only ever cancelled.
+                    Map.entry("northstar.staff_leave", Set.of("cancelled_at", "cancelled_by")),
                     Map.entry("northstar.user_profiles", Set.of("full_name", "phone", "avatar_path")),
                     // Step 3.8d: app_user only reads the platform's switch; northstar.set_platform_automation writes
                     // it.
@@ -639,10 +646,10 @@ record RlsReleaseGate(
     }
 
     /**
-     * The restrictive policy on a crew's seats (step 6.1c): staff see only their own, and where a seat can be removed,
-     * not one that was.
+     * The restrictive select policy on a member's own rows (crew seats since step 6.1c, skills and leave since step 6.1b):
+     * staff see only their own, and where a row can be removed, not one that was.
      */
-    private static String staffSeeOwnSeats(String table, boolean removable) {
+    private static String staffSeeOwnRows(String table, boolean removable) {
         return restrictivePolicy(
                 table + "_staff_own",
                 "SELECT",
@@ -661,6 +668,26 @@ record RlsReleaseGate(
                         + (removable ? " AND (c.removed_at IS NULL)" : "") + " AND (c.membership_id = "
                         + MY_ACTIVE_MEMBERSHIP + "))))))",
                 null);
+    }
+
+    /** Step 6.1b: staff read only their own rows; only admins write them. */
+    private static Set<String> staffReadOwnAdminsWrite(String table) {
+        Set<String> policies = new TreeSet<>(adminOnlyWrites(table));
+        policies.add(staffSeeOwnRows(table, false));
+        return policies;
+    }
+
+    /** Step 6.1b: {@link #staffReadOwnAdminsWrite}, and an admin adds and cancels leave as themselves, once. */
+    private static Set<String> staffLeavePolicies() {
+        Set<String> policies = new TreeSet<>(staffReadOwnAdminsWrite("staff_leave"));
+        policies.add(restrictivePolicy(
+                "staff_leave_created_by_own", "INSERT", null, "(created_by = " + MY_ACTIVE_MEMBERSHIP + ")"));
+        policies.add(restrictivePolicy(
+                "staff_leave_cancelled_by_own",
+                "UPDATE",
+                "(cancelled_at IS NULL)",
+                "(cancelled_by = " + MY_ACTIVE_MEMBERSHIP + ")"));
+        return policies;
     }
 
     /** Who sees a schedule's rows, and that only admins and the system actor write them (step 6.1c). */

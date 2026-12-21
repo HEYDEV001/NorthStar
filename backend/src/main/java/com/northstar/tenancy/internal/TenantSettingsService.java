@@ -3,12 +3,18 @@ package com.northstar.tenancy.internal;
 import com.northstar.tenancy.QuietHours;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.tenancy.TenantSettings;
+import com.northstar.tenancy.WorkingHours;
 import java.sql.Array;
 import java.sql.SQLException;
+import java.time.DayOfWeek;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -32,6 +38,18 @@ class TenantSettingsService implements TenantSettings {
     // tenants_quiet_hours_shape: null, or a start and an end in HH:MM.
     private static final String QUIET_HOURS =
             "select quiet_hours ->> 'start' as start, quiet_hours ->> 'end' as \"end\" from northstar.tenants where id = ?";
+
+    private static final String WORKING_HOURS_SET =
+            "select working_hours is not null from northstar.tenants where id = ?";
+
+    // tenants_working_hours_valid: every day present, its ranges in order. A closed day has no rows here.
+    private static final String WORKING_HOURS = """
+            select d.key as day, r.value ->> 'start' as start, r.value ->> 'end' as "end"
+            from northstar.tenants t
+            cross join lateral pg_catalog.jsonb_each(t.working_hours) d
+            cross join lateral pg_catalog.jsonb_array_elements(d.value) with ordinality r
+            where t.id = ?
+            order by d.key, r.ordinality""";
 
     private final JdbcClient jdbc;
 
@@ -70,6 +88,26 @@ class TenantSettingsService implements TenantSettings {
                 })
                 .optional()
                 .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));
+    }
+
+    @Override
+    public WorkingHours workingHours() {
+        UUID tenant = TenantScope.require().tenantId();
+        boolean set = jdbc.sql(WORKING_HOURS_SET)
+                .param(tenant)
+                .query(Boolean.class)
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("The tenant of the scope has no row"));
+        if (!set) return WorkingHours.DEFAULT;
+        EnumMap<DayOfWeek, List<WorkingHours.Range>> days = new EnumMap<>(DayOfWeek.class);
+        for (DayOfWeek day : DayOfWeek.values()) days.put(day, new ArrayList<>());
+        jdbc.sql(WORKING_HOURS)
+                .param(tenant)
+                .query((row, index) -> days.get(
+                                DayOfWeek.valueOf(row.getString("day").toUpperCase(Locale.ROOT)))
+                        .add(WorkingHours.Range.of(row.getString("start"), row.getString("end"))))
+                .list();
+        return new WorkingHours(days);
     }
 
     @Override
