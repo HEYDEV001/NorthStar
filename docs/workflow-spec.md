@@ -1182,6 +1182,8 @@ Decided 28 Nov 2026 (product owner): Phase 3 does not wait for these. Step 3.2 b
 - [ ] Minimum budget and service zone for filter rules
 - [ ] Score thresholds for Hot (75) and Warm (50)
 - [ ] Crew skills used for assignment (camera, drone, editor…)
+- [ ] Does a shoot need a crew (for example a camera operator and a drone pilot) rather than one person? Phase 6 books one member per appointment (decided 21 Dec 2026); a crew needs a table of its own
+- [ ] How long a shoot lasts, for the `schedule` step's `duration_min` (240 minutes assumed)
 - [ ] Is editing a separate tracked task with its own deadline and assignee?
 - [ ] Is delivery held until the balance is paid?
 - [ ] Quiet hours (21:00–09:00 assumed)

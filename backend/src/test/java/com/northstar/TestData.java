@@ -1,5 +1,7 @@
 package com.northstar;
 
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
@@ -334,6 +336,21 @@ public final class TestData {
                 .param("contact", contact(tenant))
                 .param("version", version)
                 .param("assigned", assignedMembership)
+                .query(UUID.class)
+                .single();
+    }
+
+    /** A scheduled job for the lead, assigned to the membership (step 6.1a). One member's never overlap. */
+    public UUID appointment(UUID tenant, UUID lead, UUID membership, Instant start, Instant end) {
+        return admin.sql("""
+                        insert into northstar.appointments
+                          (tenant_id, lead_id, kind, starts_at, ends_at, assigned_membership_id)
+                        values (:tenant, :lead, 'job', :start, :end, :member) returning id""")
+                .param("tenant", tenant)
+                .param("lead", lead)
+                .param("start", start.atOffset(ZoneOffset.UTC))
+                .param("end", end.atOffset(ZoneOffset.UTC))
+                .param("member", membership)
                 .query(UUID.class)
                 .single();
     }

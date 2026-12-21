@@ -694,24 +694,62 @@ Phase 10 (pilot) needs the frontend and is planned after it.
 **Specs:** `build-document.md` §9; `integration-specs.md` §4; `data-model.md` §8.
 **Module:** `scheduling`.
 
-- [ ] 6.1 Schema: `calendar_connections`, `busy_blocks`, `slot_holds`, `appointments`, `appointment_assignments`
+Split into 14 steps (decided 21 Dec 2026, the 6 plan). Each rule below goes into its spec with the step that builds it.
+
+- **Decided 21 Dec 2026 (the 6 plan):**
+  - **Google scopes.** `calendar.freebusy` and `calendar.app.created` only. Jobs go to a separate "Northstar" calendar Northstar creates in each connected account, so private events are never readable and Northstar's own jobs never show up in the busy times it reads (`integration-specs.md` §4).
+  - **Polling, not push.** `calendar.app.created` can watch only the calendars Northstar made and `calendar.freebusy` none, so a member's own calendar cannot be watched: busy times are read every 15 minutes and again before a hold or a booking. An overlap (W29) can take 15 minutes to show.
+  - **One person per appointment.** Crews are an open question for Reelrr (`workflow-spec.md` §18).
+  - **A reschedule moves the same appointment row;** the `rescheduled` status is not used.
+  - **Working hours** are one weekly schedule per business, 09:00–21:00 every day by default (the inverse of the default quiet hours). They have no column yet: 6.1b adds one.
+  - **The business calendar blocks nobody.** An owner's own meetings must not stop every booking.
+  - **Who can be assigned.** Automatic assignment considers members with the role staff; an admin is assigned only by hand. A member who never connected Google is assignable on Northstar's own jobs and leave alone; one who disconnected, or whose access broke, is excluded until reconnected (P19).
+  - **A busy member picked by an admin:** allowed with a warning over a Google event or leave, refused over another Northstar appointment (`build-document.md` §9 changes in 6.7).
+  - **Durations** are required when a workflow is published; there is no hidden default. Starting values: 30 minutes for a call, 60 for a visit, 240 for a shoot (240 to be confirmed with Reelrr).
+  - **Buffer:** `buffer_min` applies before and after a job, 0 when absent.
+  - **Offers:** at least 24 hours' notice for a job or a visit and 2 for a call; up to 90 days ahead; starts every 30 minutes; the 3 nearest open slots within 14 days of the requested date.
+  - **A hold** lasts 24 hours from when it is taken, then until the payment link's expiry once the link is sent (5.5), as approval can delay the link. A call or visit waiting for approval holds its slot for 24 hours too.
+  - **No open slot (W10):** the lead goes to Needs Human with the nearest slots shown to staff. The AI offers them once 4.1b is done and its instructions are approved, as the AI has turns only in a stage with a `qualify` step and Scored has none.
+  - **Assignment.** `least_busy` (the default): fewest jobs that week, then longest since last assigned. `round_robin`: longest since last assigned. `skill_match`: has the skill, then `least_busy`.
+  - **A job does not hand over its lead.** Its member sees the job's time, place, service, the client's name and phone, in Northstar and for their own job only; not the conversation. `leads` and `contacts` hide these from them today, so 6.8 designs the read, with a human review.
+  - **A Google event** holds the service, the client's name, the time and the place; never a phone number, price or notes.
+  - **Reminders.** The client's uses the business's own template, with the date, time, place and staff name filled in; with no template there is none. Staff reminders are a timeline row only until Phase 8's notifications.
+  - **Disconnecting** revokes the token at Google and deletes the stored credential (brought forward from 7.5 for Google; `secrets_user` gets the delete with 6.2b).
+  - **Booked → Scheduled** waits for `assign_staff` only; the Google events are created on entering Scheduled, so an outage at Google never blocks a booking (`workflow-spec.md` §3 changes in 6.6a).
+  - **The `schedule` step's parameters** say what it does: none, the availability check (Scored); `slot_hold: true`, `hold_slot` (Payment pending); `calendars: ["business", "staff"]`, `create_events` (Scheduled).
+  - **Job reminders and the job's start** belong to the appointment, not the stage entry, so a pass through Needs Human does not lose them.
+
+- [ ] 6.1a Schema: `calendar_connections`, `busy_blocks`, `slot_holds`, `appointments`, `appointment_assignments`
   - `appointments` gets the same restrictive staff policy pattern as `leads` (assigned membership; admins and the system actor see all), declared in the gate.
-- [ ] 6.2 Google OAuth per staff member; disconnect removes them from auto-assignment (P19)
-- [ ] 6.3 Free/busy sync into `busy_blocks`; keeps working when Google is down
-- [ ] 6.4 Slot finder with skills, leave and tenant timezone; nearest open slots when none fit (W10)
-- [ ] 6.5 Slot holds with expiry, plus the extension hook Phase 5 uses for W20
-- [ ] 6.6 Auto-assignment; appointment and Google events created as actions
-  - From 3.6a: job reminders (client 24 h and 2 h before, staff 8:00 on the day and 2 h before) are timer types; the ones due within 2 hours of the job are exempt from quiet hours (`workflow-spec.md` §8). The job's start (`timer.fired`, Scheduled → In progress) is a timer too.
+  - 6.1a built as: five migrations, one per table (`data-model.md` §8, §12 and §13), and no code that uses them yet. `calendar_connections` (one per member and one for the business), `busy_blocks` (time ranges only; hard delete, no update), `slot_holds` (`payment_id` with no foreign key yet), `appointments` (`flagged_at` and `flag_reason` added for W28, W29 and P13) and `appointment_assignments` (insert-only). `btree_gist`, installed by `db/bootstrap/roles.sql` since 2.8a, serves the two exclusions. The gate declares every policy and the exact updatable columns; `TenantFixtures` has a row of each. Tests: `SchedulingSchemaTests` (`P1_`, `P9_`, `P10_`, `P11_`; overlaps, back-to-back times, two bookings at once; the checks and column grants). No new dependency.
+- [ ] 6.1b Admin API for skills, leave and working hours
+  - `staff_skills` and `staff_leave` have only `tenant_isolation` since 1.3, so staff can write them in the database: add admin-only write policies, and decide who reads a leave's `reason`.
+- [ ] 6.2a `GoogleCalendars` in `integrations` with a `none` adapter (the default), the real adapter and a deterministic fake; the connect flow for a member and for the business
+  - The code Google returns waits for the worker in a row that expires after 10 minutes, is cleared on use and is never logged (`integration-specs.md` §4). Human review.
+- [ ] 6.2b Disconnect, revoked access and reconnect; a disconnected member leaves auto-assignment (P19)
+- [ ] 6.3 Free/busy sync into `busy_blocks`; keeps the last known times when Google is down
+  - `workflow-spec.md` §6's dedupe key for `calendar.changed` (event ID + updated time) needs changing here or in 6.7, as busy times have no event ID.
+- [ ] 6.4 Slot finder with skills, leave, working hours and the business's timezone; nearest open slots when none fit (W10)
+- [ ] 6.5 Slot holds: create, expire, convert, release, and the extension hook Phase 5 uses for W20
+  - A held row past `expires_at` still excludes others until it is released: release a member's expired holds before taking a slot, under the lock on that member that 6.6a also takes.
+- [ ] 6.6a Appointments and the `assign` step
+  - From 3.5c: build the `assign` step's executor here: `assign_staff`, by its `strategy` and `required_skill`.
+- [ ] 6.6b `create_events`: the Google events, as actions; 8 attempts within 6 h (`workflow-spec.md` §10); resync on reconnect
+- [ ] 6.6c The `schedule` step: check, hold, and no open slot (W10)
   - From 3.5c: build the `schedule` step's executor here: `hold_slot` (6.5's holds) and `create_events` (the calendar events, as actions); define `schedule.slot_hold` and `calendars`' shapes.
+- [ ] 6.6d The `call` and `site_visit` steps
   - From 3.5c: build the `call` step's executor here: `book_call`, a call booked with staff of its `staff_skill` (6.4's slot finder).
   - From 3.5c: build the `site_visit` step's executor here: `book_visit`, a visit booked with staff of its `staff_skill` (6.4's slot finder).
-  - From 3.5c: build the `assign` step's executor here: `assign_staff`, by its `strategy` and `required_skill`.
-- [ ] 6.7 Reschedule (W27), leave or unavailability reassign (W28), overlapping-event conflict (W29)
+- [ ] 6.6e Job reminders and the job's start timer
+  - From 3.6a: job reminders (client 24 h and 2 h before, staff 8:00 on the day and 2 h before) are timer types; the ones due within 2 hours of the job are exempt from quiet hours (`workflow-spec.md` §8). The job's start (`timer.fired`, Scheduled → In progress) is a timer too.
+- [ ] 6.7 Reschedule (W27), cancelling an appointment, leave or unavailability reassign (W28, and P13's second half for appointments), overlapping-event conflict (W29); probably two pull requests
   - Overdue job escalation (W30) was built in step 3.9c, for every task with a due time (decided 8 Dec 2026, the 3.9 plan); a job reminder or an appointment of this phase adds no escalation of its own.
-- [ ] 6.8 Calendar API for day, week and team views
+  - Cancelling a lead stays 5.9's, which calls this step's appointment cancel.
+- [ ] 6.8 Calendar API for day, week and team views; Phase 6 joins `EdgeCaseCoverageTests`
 
-**Needs answers:** Reelrr crew skills.
-**External:** Google Cloud project and OAuth consent screen (test users are enough before verification).
+**Gate:** proven with a workflow of the tests' own, as the default template has no Booked or Scheduled stage until Phase 5.
+**Needs answers (Reelrr):** crew skills; whether a shoot needs a crew rather than one person; how long a shoot lasts (240 minutes assumed).
+**External:** Google Cloud project and OAuth consent screen (nothing is needed to build or test); the list of what launch needs is `integration-specs.md` §8. Test users are enough before verification, but their connections expire after 7 days.
 
 ## Phase 5 — Commercial
 
