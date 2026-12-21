@@ -232,7 +232,9 @@ record RlsReleaseGate(
                                     "quiet_hours",
                                     // The business's automation switch (step 3.8c), set by an admin's pause and resume.
                                     "automation_paused_at",
-                                    "automation_paused_by_membership_id")),
+                                    "automation_paused_by_membership_id",
+                                    // Whether it replies in the client's language (step 4.5c), set by an admin.
+                                    "reply_in_client_language")),
                     Map.entry("northstar.user_profiles", Set.of("full_name", "phone", "avatar_path")),
                     // Step 3.8d: app_user only reads the platform's switch; northstar.set_platform_automation writes
                     // it.

@@ -767,7 +767,7 @@ These four are smaller integrations, but each follows the same adapter, retry an
 **LLM provider**
 
 - Accessed through Spring AI behind Northstar's own `AiService` interface, so the provider can change without touching the engine.
-- Each call sends: system prompt (versioned), the business's name, tone, language and questions, its approved FAQ and catalogue excerpt, today's date in its timezone, the lead's current fields, the required fields and the fields the AI may fill in with their formats, the last 20 messages with their times, and only the tools allowed for the lead's stage (`workflow-spec.md` section 11, How step 4.3b builds the prompt).
+- Each call sends: system prompt (versioned), the business's name, tone, language, whether to reply in the client's (step 4.5c) and questions, its approved FAQ and catalogue excerpt, today's date in its timezone, the lead's current fields, the required fields and the fields the AI may fill in with their formats, the last 20 messages with their times, and only the tools allowed for the lead's stage (`workflow-spec.md` section 11, How step 4.3b builds the prompt).
 - Structured output validated against a schema; invalid output → one retry, then Needs Human.
 - Per-tenant token budgets and rate limits; usage written to `usage_daily`.
 - Provider data-retention and training settings configured to the most restrictive option offered.
@@ -782,7 +782,7 @@ How step 4.1a builds this (decided 15 Dec 2026; the Spring AI adapter is step 4.
   answering a score from 0 to 100 and 1 to 5 fixed reason codes, or unusable or failed as a turn is.
 - **The request** carries what each call sends: the action's idempotency key, the lead and its stage, the prompt version
   and its instructions, the tools allowed in the stage and, since step 4.3b, the turn's data as one record: today's date,
-  the business's name, tone, language and questions, its FAQ entries, the lead's current fields (each value as JSON, as
+  the business's name, tone, language, whether to reply in the client's (step 4.5c) and questions, its FAQ entries, the lead's current fields (each value as JSON, as
   `lead_fields` stores it), the required fields, the allowed fields with their formats, and the recent messages (each
   with its message ID, whether the client or the business wrote it, and its time). Instructions and data are separate, so
   a client's message is never part of the instructions (W7).

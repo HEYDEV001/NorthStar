@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -41,6 +42,15 @@ public interface ContactMessages {
      * @throws IllegalStateException for any caller but the system actor
      */
     Activity activity(UUID conversationId);
+
+    /**
+     * The text of the client's latest message of type {@code text} in the conversation (step 4.5c, W5), in the inbox's
+     * order: not a button's title, a caption, a transcript or a pin. Empty when they sent none, or for a conversation the
+     * current tenant does not have. The client's words: never logged.
+     *
+     * @throws IllegalStateException for any caller but the system actor
+     */
+    Optional<String> latestClientText(UUID conversationId);
 
     /**
      * Of these conversations, each with a time, those in which a member (an admin or a staff member) sent a message stored

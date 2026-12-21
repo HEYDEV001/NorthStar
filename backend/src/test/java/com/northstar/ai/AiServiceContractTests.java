@@ -114,7 +114,7 @@ class AiServiceContractTests {
         assertThatThrownBy(() -> new Tool("get_lead", "Reads the lead", JSON.createArrayNode()))
                 .as("a schema that is not an object")
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Business("Studio", null, " ", List.of()))
+        assertThatThrownBy(() -> new Business("Studio", null, " ", false, List.of()))
                 .as("a turn always has a language")
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new AllowedField("Shoot Date", objectSchema()))
@@ -297,7 +297,7 @@ class AiServiceContractTests {
                 "Instructions " + SECRET,
                 new TurnData(
                         TODAY,
-                        new Business("Name " + SECRET, "Tone " + SECRET, "Language " + SECRET, List.of(SECRET)),
+                        new Business("Name " + SECRET, "Tone " + SECRET, "Language " + SECRET, false, List.of(SECRET)),
                         List.of(new FaqEntry("Q " + SECRET, "A " + SECRET)),
                         Map.of("location", JSON.getNodeFactory().stringNode(SECRET)),
                         List.of("location"),
@@ -344,7 +344,7 @@ class AiServiceContractTests {
     private static TurnData data(List<FaqEntry> faq, Map<String, JsonNode> fields, List<ConversationMessage> messages) {
         return new TurnData(
                 TODAY,
-                new Business("Fixture studio", null, "English", List.of()),
+                new Business("Fixture studio", null, "English", false, List.of()),
                 faq,
                 fields,
                 List.of(),

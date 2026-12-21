@@ -265,7 +265,11 @@ class TurnPromptsTests {
         assertThat(sent.today()).as("the business's date, not UTC's").isEqualTo(LocalDate.of(2026, 12, 18));
         assertThat(sent.business())
                 .isEqualTo(new AiService.Business(
-                        "Fixture studio", "Warm and brief", "en-IN", List.of("What is the shoot for?", "Which car?")));
+                        "Fixture studio",
+                        "Warm and brief",
+                        "en-IN",
+                        false,
+                        List.of("What is the shoot for?", "Which car?")));
         assertThat(sent.faq())
                 .as("active entries only, oldest first")
                 .containsExactly(
@@ -347,7 +351,8 @@ class TurnPromptsTests {
         Shop own = shop("{\"tone\": \"Formal\", \"language\": \"Hindi\"}");
         voice(own, "Warm", "en-IN");
         TurnData step = request(own, lead(own, "qualifying")).data();
-        assertThat(step.business()).isEqualTo(new AiService.Business("Fixture studio", "Formal", "Hindi", List.of()));
+        assertThat(step.business())
+                .isEqualTo(new AiService.Business("Fixture studio", "Formal", "Hindi", false, List.of()));
         assertThat(step.requiredFields()).isEmpty();
         assertThat(step.allowedFields()).extracting(AllowedField::name).isEqualTo(FieldRules.STANDARD);
         assertThat(step.messages())
@@ -360,6 +365,11 @@ class TurnPromptsTests {
                 request(partly, lead(partly, "qualifying")).data().business();
         assertThat(mixed.tone()).isEqualTo("Formal");
         assertThat(mixed.language()).isEqualTo("Marathi");
+
+        voice(partly, "Warm", " hi-IN");
+        assertThat(request(partly, lead(partly, "qualifying")).data().business().language())
+                .as("Hindi however it is written (step 4.5c)")
+                .isEqualTo("Hindi");
 
         Shop unset = shop("{}");
         voice(unset, " ", null);

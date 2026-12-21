@@ -1,6 +1,6 @@
 package com.northstar.workflow;
 
-import java.util.Locale;
+import com.northstar.tenancy.Languages;
 import java.util.UUID;
 
 /**
@@ -26,17 +26,9 @@ public interface HoldingMessages {
     /** The Hindi text (approved 20 Dec 2026). */
     String HINDI = "आपके संदेश के लिए धन्यवाद। हमारी टीम का कोई सदस्य यहीं आपको जवाब देगा।";
 
-    /**
-     * The text for a language setting (a {@code qualify} step's {@code language}, else the business's {@code locale}):
-     * Hindi when the value, trimmed and ignoring case, is {@code hi}, starts with {@code hi-}, or is {@code hindi} or
-     * {@code हिन्दी}; English for any other value, or none.
-     */
+    /** The text for a language setting: Hindi when {@link Languages#isHindi} says so, English for any other, or none. */
     static String text(String language) {
-        if (language == null) return ENGLISH;
-        String value = language.strip().toLowerCase(Locale.ROOT);
-        boolean hindi =
-                value.equals("hi") || value.startsWith("hi-") || value.equals("hindi") || value.equals("हिन्दी");
-        return hindi ? HINDI : ENGLISH;
+        return Languages.isHindi(language) ? HINDI : ENGLISH;
     }
 
     /**

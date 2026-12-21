@@ -87,7 +87,7 @@ class AiConfigurationTests {
     private static TurnData data() {
         return new TurnData(
                 LocalDate.of(2027, 1, 10),
-                new Business("Test", null, "English", List.of()),
+                new Business("Test", null, "English", false, List.of()),
                 List.of(),
                 Map.of(),
                 List.of(),

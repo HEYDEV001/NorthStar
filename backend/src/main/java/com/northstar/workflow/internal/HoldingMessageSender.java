@@ -1,5 +1,6 @@
 package com.northstar.workflow.internal;
 
+import com.northstar.tenancy.Languages;
 import com.northstar.tenancy.TenantSettings;
 import com.northstar.workflow.ActionApproval;
 import com.northstar.workflow.ApprovalRules;
@@ -84,7 +85,7 @@ class HoldingMessageSender {
                             key(now.stageEntryId()),
                             ApprovalRules.mode(settings.approvalMode()),
                             ActionApproval.NONE),
-                    new ClientMessages.Message(HoldingMessages.text(language(leadId, from)), null),
+                    new ClientMessages.Message(text(leadId, from, now.conversationId()), null),
                     ClientMessages.Choice.TEXT_IN_WINDOW);
             switch (result) {
                 case ClientMessages.Queued queued -> {
@@ -103,14 +104,21 @@ class HoldingMessageSender {
         return outcome;
     }
 
-    /** The {@code qualify} step's language in the stage the lead left, else the business's locale (null: none). */
-    private String language(UUID leadId, String from) {
-        String language = from == null
+    /**
+     * Hindi when the business replies in the client's language and their latest text is in Devanagari (step 4.5c, W5);
+     * else the text for the business's language: the {@code qualify} step's in the stage the lead left, else its locale.
+     */
+    private String text(UUID leadId, String from, UUID conversationId) {
+        TenantSettings.BusinessVoice voice = settings.voice();
+        if (voice.replyInClientLanguage() && contacts.latestTextInDevanagari(conversationId)) {
+            return HoldingMessages.HINDI;
+        }
+        String step = from == null
                 ? null
                 : qualification
                         .read(leadId, from)
                         .map(found -> found.settings().language())
                         .orElse(null);
-        return language != null ? language : settings.locale();
+        return HoldingMessages.text(Languages.business(step, voice.locale()));
     }
 }

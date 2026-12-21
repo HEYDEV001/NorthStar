@@ -20,6 +20,7 @@ import com.northstar.tenancy.Role;
 import com.northstar.tenancy.TenantContext;
 import com.northstar.tenancy.TenantScope;
 import com.northstar.workflow.ActionOutcome;
+import com.northstar.workflow.ContactFacts;
 import com.northstar.workflow.EngineEvents;
 import com.northstar.workflow.HeldAutomation;
 import com.northstar.workflow.HoldingMessages;
@@ -81,6 +82,7 @@ class HoldingMessageTests {
     private final AutomationSwitch automation;
     private final HeldAutomation held;
     private final HoldingMessages holding;
+    private final ContactFacts contacts;
     private final WhatsAppMessages messages;
     private final ConversationControl control;
     private final ContactConsent consent;
@@ -100,6 +102,7 @@ class HoldingMessageTests {
             @Autowired AutomationSwitch automation,
             @Autowired HeldAutomation held,
             @Autowired HoldingMessages holding,
+            @Autowired ContactFacts contacts,
             @Autowired WhatsAppMessages messages,
             @Autowired ConversationControl control,
             @Autowired ContactConsent consent,
@@ -115,6 +118,7 @@ class HoldingMessageTests {
         this.automation = automation;
         this.held = held;
         this.holding = holding;
+        this.contacts = contacts;
         this.messages = messages;
         this.control = control;
         this.consent = consent;
@@ -437,6 +441,8 @@ class HoldingMessageTests {
                         "hi",
                         HoldingMessages.ENGLISH),
                 new Case(PARAMS, "hi-IN", HoldingMessages.HINDI),
+                new Case(PARAMS, "हिंदी", HoldingMessages.HINDI),
+                new Case("{\"required_fields\": [\"service\"], \"language\": \"हिंदी\"}", "en", HoldingMessages.HINDI),
                 new Case(PARAMS, "Hinglish", HoldingMessages.ENGLISH),
                 new Case(PARAMS, null, HoldingMessages.ENGLISH))) {
             Shop shop = shop(example.params());
@@ -456,7 +462,7 @@ class HoldingMessageTests {
 
     @Test
     void theHindiRuleReadsTheSettingTrimmedIgnoringCase() {
-        for (String hindi : List.of("hi", "HI", " hi-IN ", "hi-in", "hindi", "Hindi", "हिन्दी")) {
+        for (String hindi : List.of("hi", "HI", " hi-IN ", "hi-in", "hindi", "Hindi", "हिन्दी", "हिंदी", " हिंदी ")) {
             assertThat(HoldingMessages.text(hindi)).as(hindi).isEqualTo(HoldingMessages.HINDI);
         }
         for (String english : new String[] {null, "", "en", "English", "hin", "hi_IN", "Hinglish", "हिंदी भाषा"}) {
@@ -468,6 +474,91 @@ class HoldingMessageTests {
                 .isEqualTo("Thanks for your message. A member of our team will reply to you here.");
         assertThat(HoldingMessages.HINDI)
                 .isEqualTo("आपके संदेश के लिए धन्यवाद। हमारी टीम का कोई सदस्य यहीं आपको जवाब देगा।");
+    }
+
+    @Test
+    void W5_itFollowsTheClientsLatestTextOnlyWhenTheBusinessRepliesInTheClientsLanguage() {
+        record Case(boolean setting, String locale, List<String> texts, String expected) {}
+        for (Case example : List.of(
+                new Case(true, null, List.of("मुझे शूट चाहिए"), HoldingMessages.HINDI),
+                new Case(true, "en", List.of("Hello", "2 दिन बाद"), HoldingMessages.HINDI),
+                new Case(false, null, List.of("मुझे शूट चाहिए"), HoldingMessages.ENGLISH),
+                new Case(true, null, List.of("मुझे शूट चाहिए", "In English please"), HoldingMessages.ENGLISH),
+                new Case(true, null, List.of("mujhe shoot chahiye"), HoldingMessages.ENGLISH),
+                new Case(true, "hi", List.of("mujhe shoot chahiye"), HoldingMessages.HINDI),
+                new Case(true, null, List.of("५०।"), HoldingMessages.ENGLISH),
+                new Case(true, null, List.of("எனக்கு ஒரு ஷூட் வேண்டும்"), HoldingMessages.ENGLISH),
+                new Case(true, null, List.of(), HoldingMessages.ENGLISH))) {
+            Shop shop = shop(PARAMS);
+            admin.sql("""
+                            update northstar.tenants set locale = :locale, reply_in_client_language = :setting
+                            where id = :id""")
+                    .param("locale", example.locale())
+                    .param("setting", example.setting())
+                    .param("id", shop.tenant())
+                    .update();
+            Lead lead = qualifyingLead(shop);
+            example.texts().forEach(text -> stored(shop, lead, "in", "text", text));
+            // Neither the business's own words nor a button's title or a caption is the client's text.
+            stored(shop, lead, "out", "text", "नमस्ते");
+            stored(shop, lead, "in", "interactive", "हाँ");
+            stored(shop, lead, "in", "image", "ऐसा");
+
+            escalate(shop, lead, lead.entry(), "complaint");
+
+            assertThat(body(messageOf(onlyHolding(lead))))
+                    .as(example.toString())
+                    .isEqualTo(example.expected());
+        }
+    }
+
+    @Test
+    void W5_theClientsScriptWinsOverTheStepsLanguage() {
+        Shop shop = shop("{\"required_fields\": [\"service\"], \"language\": \"English\"}");
+        admin.sql("update northstar.tenants set reply_in_client_language = true where id = :id")
+                .param("id", shop.tenant())
+                .update();
+        Lead lead = qualifyingLead(shop);
+        stored(shop, lead, "in", "text", "मुझे शूट चाहिए");
+
+        escalate(shop, lead, lead.entry(), "complaint");
+
+        assertThat(body(messageOf(onlyHolding(lead)))).isEqualTo(HoldingMessages.HINDI);
+    }
+
+    @Test
+    void P9_anotherBusinesssSettingAndMessagesNeverChooseItsLanguage() {
+        Shop shop = shop(PARAMS);
+        Shop other = shop(PARAMS);
+        Lead lead = qualifyingLead(shop);
+        Lead theirs = qualifyingLead(other);
+        stored(shop, lead, "in", "text", "मुझे शूट चाहिए");
+        stored(other, theirs, "in", "text", "I need a shoot");
+        admin.sql("update northstar.tenants set reply_in_client_language = true where id = :id")
+                .param("id", other.tenant())
+                .update();
+
+        escalate(shop, lead, lead.entry(), "complaint");
+        escalate(other, theirs, theirs.entry(), "complaint");
+
+        assertThat(body(messageOf(onlyHolding(lead)))).isEqualTo(HoldingMessages.ENGLISH);
+        assertThat(body(messageOf(onlyHolding(theirs)))).isEqualTo(HoldingMessages.ENGLISH);
+        assertThat(inDevanagari(other, lead))
+                .as("another business's conversation has no text here")
+                .isFalse();
+        assertThat(inDevanagari(shop, lead)).isTrue();
+    }
+
+    @Test
+    void P10_readingTheClientsScriptNeedsATenantContextAndTheSystemActor() {
+        Shop shop = shop(PARAMS);
+        Lead lead = qualifyingLead(shop);
+        assertThatThrownBy(() -> transactions.execute(status -> contacts.latestTextInDevanagari(lead.conversation())))
+                .isInstanceOf(MissingTenantContextException.class);
+        assertThatThrownBy(() -> asOwner(
+                        shop,
+                        () -> transactions.execute(status -> contacts.latestTextInDevanagari(lead.conversation()))))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     // Withdrawn once it would be untrue
@@ -670,6 +761,32 @@ class HoldingMessageTests {
         admin.sql("""
                         insert into northstar.integrations (tenant_id, provider, status, credential_id)
                         values (:t, 'whatsapp', 'connected', :c)""").param("t", tenant).param("c", credential).update();
+    }
+
+    private boolean inDevanagari(Shop shop, Lead lead) {
+        Boolean found = SystemScope.call(
+                shop.tenant(),
+                () -> transactions.execute(status -> contacts.latestTextInDevanagari(lead.conversation())));
+        return Boolean.TRUE.equals(found);
+    }
+
+    /** A stored message and nothing else: no event, no turn. */
+    private void stored(Shop shop, Lead lead, String direction, String type, String text) {
+        boolean in = direction.equals("in");
+        admin.sql("""
+                        insert into northstar.messages
+                          (tenant_id, conversation_id, direction, sender_type, provider_message_id, type, body, status,
+                           sent_at, created_at)
+                        values (:t, :c, :direction, :sender, :wamid, :type, :body, :status, now(), clock_timestamp())""")
+                .param("t", shop.tenant())
+                .param("c", lead.conversation())
+                .param("direction", direction)
+                .param("sender", in ? "contact" : "ai")
+                .param("wamid", "wamid.TEST" + UUID.randomUUID())
+                .param("type", type)
+                .param("body", text)
+                .param("status", in ? null : "sent")
+                .update();
     }
 
     /** The client writes, as the inbound job stores and records it, and the engine processes the lead's events. */
