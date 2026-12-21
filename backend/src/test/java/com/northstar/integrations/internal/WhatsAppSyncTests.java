@@ -532,6 +532,11 @@ class WhatsAppSyncTests {
             }
 
             @Override
+            public java.util.Optional<com.northstar.tenancy.Role> activeMemberRole(UUID membershipId) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
             public List<UUID> tenantsWithDueActions() {
                 throw new UnsupportedOperationException();
             }
@@ -548,6 +553,11 @@ class WhatsAppSyncTests {
 
             @Override
             public List<UUID> tenantsWithDueTimers(Duration olderThan) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public List<UUID> tenantsWithGoogleConnectAttemptsToSweep() {
                 throw new UnsupportedOperationException();
             }
 

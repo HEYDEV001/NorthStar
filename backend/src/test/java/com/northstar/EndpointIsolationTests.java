@@ -41,10 +41,17 @@ class EndpointIsolationTests {
     /**
      * Path variables whose table is not simply the variable without "Id", plus "s": a needs-attention item (step 3.8a)
      * is a row of the table its kind names, here an engine event (the kind in {@link #SAMPLE_PATH_VALUES}), and an FAQ
-     * entry's (step 4.3a) plural is irregular.
+     * entry's (step 4.3a) plural is irregular, and a Google connect attempt (step 6.2a) is named for its provider.
      */
     private static final Map<String, String> TABLE_FOR_VARIABLE = Map.of(
-            "itemId", "northstar.events", "faqEntryId", "northstar.faq_entries", "leaveId", "northstar.staff_leave");
+            "itemId",
+            "northstar.events",
+            "faqEntryId",
+            "northstar.faq_entries",
+            "leaveId",
+            "northstar.staff_leave",
+            "attemptId",
+            "northstar.google_connect_attempts");
 
     /** A valid body per request body type, so validation passes and the lookup is what is tested. */
     private static final Map<String, String> SAMPLE_BODIES = Map.ofEntries(

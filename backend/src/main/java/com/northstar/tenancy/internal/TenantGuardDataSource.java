@@ -45,8 +45,9 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
  * sweeper's scan for tenants with due actions sets no context at all and allows only {@link #DUE_ACTION_TENANTS}; the
  * webhook sweep's scan for tenants with unprocessed webhook events likewise allows only
  * {@link #UNPROCESSED_WEBHOOK_TENANTS} (step 2.4a), the engine's event sweep allows only {@link #UNPROCESSED_EVENT_TENANTS}
- * (step 3.4a), the timer sweep only {@link #DUE_TIMER_TENANTS} (step 3.6a), and the scheduled WhatsApp sync's scan for tenants to sync allows
- * only {@link #WHATSAPP_TENANTS} (step 2.8a).
+ * (step 3.4a), the timer sweep only {@link #DUE_TIMER_TENANTS} (step 3.6a), the scheduled WhatsApp sync's scan for tenants to sync allows
+ * only {@link #WHATSAPP_TENANTS} (step 2.8a), and the Google connect attempts' sweep only
+ * {@link #GOOGLE_CONNECT_SWEEP_TENANTS} (step 6.2a).
  *
  * <p>Webhooks (step 2.2) arrive with no token and no tenant. Routing a WhatsApp delivery sets no context and allows only
  * {@link #WHATSAPP_ROUTING}, or, for the changes that name only their business account, {@link #WHATSAPP_WABA_ROUTING}
@@ -94,6 +95,13 @@ public final class TenantGuardDataSource extends DelegatingDataSource {
     static final String DUE_TIMER_TENANTS =
             "select tenant_id from northstar.tenants_with_due_timers(cast(? as interval))";
 
+    /**
+     * The one statement allowed in Google connect sweep scan mode (step 6.2a): the tenants with connect attempts to
+     * tidy, IDs only.
+     */
+    static final String GOOGLE_CONNECT_SWEEP_TENANTS =
+            "select tenant_id from northstar.tenants_with_google_connect_attempts_to_sweep()";
+
     /** The one statement allowed in WhatsApp routing mode: phone number IDs to tenant IDs, nothing else (step 2.2). */
     static final String WHATSAPP_ROUTING = "select phone_number_id, tenant_id from northstar.whatsapp_tenants(?)";
 
@@ -124,6 +132,7 @@ public final class TenantGuardDataSource extends DelegatingDataSource {
         UNPROCESSED_WEBHOOK_SCAN(TenantGuardDataSource.UNPROCESSED_WEBHOOK_TENANTS),
         UNPROCESSED_EVENT_SCAN(TenantGuardDataSource.UNPROCESSED_EVENT_TENANTS),
         DUE_TIMER_SCAN(TenantGuardDataSource.DUE_TIMER_TENANTS),
+        GOOGLE_CONNECT_SWEEP_SCAN(TenantGuardDataSource.GOOGLE_CONNECT_SWEEP_TENANTS),
         WHATSAPP_ROUTING(TenantGuardDataSource.WHATSAPP_ROUTING),
         WHATSAPP_WABA_ROUTING(TenantGuardDataSource.WHATSAPP_WABA_ROUTING),
         WHATSAPP_TENANT_SCAN(TenantGuardDataSource.WHATSAPP_TENANTS),
@@ -223,6 +232,10 @@ public final class TenantGuardDataSource extends DelegatingDataSource {
                 }
                 case "beginDueTimerScan" -> {
                     beginWithoutContext(Mode.DUE_TIMER_SCAN);
+                    return null;
+                }
+                case "beginGoogleConnectSweepScan" -> {
+                    beginWithoutContext(Mode.GOOGLE_CONNECT_SWEEP_SCAN);
                     return null;
                 }
                 case "beginWhatsAppRouting" -> {

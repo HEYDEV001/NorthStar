@@ -69,6 +69,12 @@ interface TenantGuardedConnection extends Connection {
      */
     void beginWhatsAppTenantScan() throws SQLException;
 
+    /**
+     * Sets no context and allows exactly one statement, the scan for tenants with Google connect attempts to tidy (step
+     * 6.2a). Used by the attempts' sweep, which starts without a tenant; it returns tenant IDs only.
+     */
+    void beginGoogleConnectSweepScan() throws SQLException;
+
     /** Sets no context and allows exactly one statement, parking a delivery with a bad signature (P15). */
     void beginInvalidSignatureParking() throws SQLException;
 

@@ -684,6 +684,58 @@ One Google Cloud project serves all tenants; asking for the narrowest scopes kee
 - Scopes, narrowest that works (Calendar's decided 21 Dec 2026, the Phase 6 plan): `calendar.freebusy` (when someone is busy, never what with) and `calendar.app.created` (make a calendar, and write events only on calendars Northstar made); `drive.file` for Sheets, so Northstar can only touch spreadsheets it created or the user picked. Google's documentation does not say how each Calendar scope is classed, so confirm it in the Cloud Console (section 8).
 - Connecting (built in step 6.2a). The signed-in member posts the code Google returned to Northstar's API, with a one-time state tied to them; no public endpoint takes it. A worker action exchanges it, as the client secret is set only on the worker, and stores the refresh token through the credential store (section 7). Access tokens stay in the worker's memory. The API cannot encrypt with the credential keys, so the code waits for the worker in a row of its own that expires 10 minutes after it is stored, is cleared when it is used, and is never logged; without the client secret it is of no use to anyone who reads it.
 - Disconnecting (step 6.2b) revokes the token at Google, then deletes the stored credential.
+
+How step 6.2a connects a calendar (decided 22 Dec 2026, the 6.2a plan):
+
+- **Two calendars, two starts.** Every member connects their own calendar (`POST /api/v1/calendar-connections/me/connect`);
+  only an admin connects the business's (`POST /api/v1/calendar-connections/business/connect`, 403 `admin_only` for
+  staff). A start makes an attempt (`google_connect_attempts`, `data-model.md` section 9) tied to the member and the
+  business, and answers 201 with the attempt's ID, Google's URL and when the attempt expires. A calendar that already
+  has a connection is a 409 `calendar_already_connected`; reconnecting is step 6.2b. Starting again replaces the
+  member's own open attempt for that calendar.
+- **The request to Google.** Exactly `calendar.freebusy` and `calendar.app.created`, never more; `access_type=offline`
+  and `prompt=consent`, so Google always returns a refresh token; `include_granted_scopes=false`, so no earlier grant is
+  merged in; PKCE with S256 (a 32-byte random verifier) as well as the client secret; and a one-time state of 32 random
+  bytes. The redirect URL is `NORTHSTAR_GOOGLE_REDIRECT_URI` (section 7), the frontend page that receives the code;
+  nothing in a request changes it. The state and the verifier expire 10 minutes after the start. Only the state's
+  SHA-256 is stored, and the verifier never leaves Northstar.
+- **Completing.** The frontend posts `{"state", "code"}` to `POST /api/v1/calendar-connections/connect/complete` with
+  the member's own login. The state must be this member's, in this business, still open and not expired, and a business
+  attempt needs the member to be an admin still. Anything else (a state used before, expired, replaced, another
+  member's or another business's) is one and the same 404, so nothing tells them apart. The state is then used up, the
+  code is stored on the attempt (the database sets it to expire 10 minutes later), and a `google.calendar_connect`
+  action is created with only the attempt's ID in its payload, all in one transaction: 202 with the attempt's ID.
+- **The exchange, in the worker only.** The action locks the attempt, reads the code and the verifier, and clears both
+  in the same transaction before calling Google, so a code is sent at most once and a second run finds nothing to do
+  (P1). It then exchanges the code (with the verifier, the client secret and the configured redirect URL) and checks the
+  scopes Google says it granted in the token answer, never the redirect. The refresh token is stored through the
+  credential store under an ID derived from the action, and the connection is created in `calendar_connections`
+  (status `connected`, no Google calendar yet). The access token Google returned is dropped: nothing here needs it.
+- **The "Northstar" calendar** is not created here, so `google_calendar_id` stays null: step 6.6a creates it the first
+  time it writes an event, after looking for one it made already, since Google's create call takes no idempotency key.
+- **Refused grants.** Google granting fewer or more scopes than the two (`scopes_missing`, `scopes_unexpected`), no
+  refresh token (`refresh_token_missing`), a calendar connected meanwhile (`already_connected`), or a member no longer
+  active, or no longer an admin for the business's calendar (`membership_inactive`): the token is revoked at Google at
+  once and nothing is stored. These are the member's outcomes, not failures, so the action succeeds and the attempt says
+  why; a revoke that fails makes the action fail as `google_revoke_failed`, as a live grant is then left at Google.
+- **Failures.** One attempt only, as the code is gone once used (`workflow-spec.md` section 10): Google rejecting the
+  code (`authorization_code_rejected`), a code past its 10 minutes (`authorization_code_expired`), Google unavailable
+  (`google_unavailable`: a timeout, a network error, 429 or 5xx), Google refusing Northstar's own client
+  (`google_client_rejected`), any other refused request (`google_request_rejected`), and `google_not_configured`. Each
+  fails the action, which alerts; the member connects again.
+- **Outcome.** `GET /api/v1/calendar-connections/connect-attempts/{attemptId}` gives the attempt's status (`started`,
+  `code_received`, `exchanging`, `connected`, `failed`, `replaced`, `expired`), its fixed result code and its
+  connection; `GET /api/v1/calendar-connections/me` and `/business` (admins only) give the connection's status. No
+  answer, log line or audit entry ever holds a code, state, verifier, token or the client secret.
+- **The sweep.** Every minute, a platform job asks the allowlisted `northstar.tenants_with_google_connect_attempts_to_sweep()`
+  which tenants have attempts to tidy, and each tenant's sweep: expires a state past its 10 minutes; fails a code past
+  its 10 minutes that the worker never took (`authorization_code_expired`, an ERROR line); fails an exchange still
+  running after 15 minutes (`exchange_interrupted`, an ERROR line: the worker stopped mid-exchange); and deletes
+  attempts more than 30 days old.
+- **A stored credential with no connection** (the worker stopped after storing it) is a live Google grant: step 6.2b's
+  clean-up revokes it at Google before deleting it.
+- **No account label.** Without an `email` or `openid` scope Google does not say which account was
+  connected, so a connection has no account label.
 - Revoked or expired refresh token → integration error, dependent actions pause, reconnect prompt.
 
 **Calendar**
@@ -879,6 +931,14 @@ Staging and production never share credentials, and staging uses only provider t
 **WhatsApp webhook secrets** (step 2.2): `NORTHSTAR_WHATSAPP_APP_SECRET` (the Meta app's App Secret, which signs every delivery) and `NORTHSTAR_WHATSAPP_VERIFY_TOKEN` (32+ random characters, for the subscription handshake), each 32 to 512 printable characters, encrypted variables on the api component only. The endpoints are active whenever both are set, whatever `NORTHSTAR_WORKER_ENABLED` says (local development runs one process with the worker on that also serves the API). A process with the worker off (an API container) refuses to start if either is missing, naming the setting, never the value; a process with the worker on and either missing starts and answers 503 `webhooks_not_configured` on the webhook paths. A malformed value refuses startup everywhere.
 
 **Media storage keys** (step 4.5a): `NORTHSTAR_MEDIA_STORE_ACCESS_KEY_ID` and `NORTHSTAR_MEDIA_STORE_SECRET_ACCESS_KEY`, an S3 access key pair made in the Supabase dashboard (Storage → S3 Configuration), encrypted variables on the worker only, with `NORTHSTAR_MEDIA_STORE`, `NORTHSTAR_MEDIA_STORE_ENDPOINT` and `NORTHSTAR_MEDIA_STORE_REGION` as plain ones. The pair reaches every bucket of the project and bypasses Storage's own policies, so it is a platform secret like the database roles' passwords: never on the API or the migrate job, never logged, rotated every 90 days (make a new pair, set it, deploy, then revoke the old one). It is not the `service_role` key, the secret key or the JWT secret, none of which the backend holds. Section 2, Media storage, says how it is used.
+
+**Google OAuth settings** (step 6.2a; section 4): `NORTHSTAR_GOOGLE_PROVIDER` is `none` (the default, blank included:
+connecting answers 503 `google_not_configured`) or `google`. With `google`, every process needs
+`NORTHSTAR_GOOGLE_CLIENT_ID` (not secret) and `NORTHSTAR_GOOGLE_REDIRECT_URI` (https, or http to `localhost` or a
+loopback address for local development; a path and no query, fragment or credentials, exactly as registered in the
+Cloud Console), and the worker needs `NORTHSTAR_GOOGLE_CLIENT_SECRET`, an encrypted variable on the worker alone: a
+process with the worker off refuses to start when the secret is set, and a worker with `google` refuses to start
+without it, each naming the setting, never the value. Google's own addresses are pinned in `application.properties`.
 
 **Tenant credential storage** (decided 19 Nov 2026, step 2.1; built in 2.1b):
 
