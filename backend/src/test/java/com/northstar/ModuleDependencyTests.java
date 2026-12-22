@@ -102,6 +102,9 @@ class ModuleDependencyTests {
         assertThat(graph.get("integrations")).contains("storage");
         // Step 4.5b: an AI turn reads a client's voice notes and images from it.
         assertThat(graph.get("ai")).contains("storage");
+        // Step 6.2a: integrations declares the CalendarConnections port, which scheduling implements.
+        assertThat(graph.get("scheduling")).contains("integrations");
+        assertThat(graph.get("integrations")).doesNotContain("scheduling");
     }
 
     /** LLM provider SDKs: only the ai module may use one (CLAUDE.md; integration-specs.md section 6). */

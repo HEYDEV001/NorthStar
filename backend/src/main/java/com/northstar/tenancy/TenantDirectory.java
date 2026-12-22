@@ -33,6 +33,14 @@ public interface TenantDirectory {
     Optional<Role> lockActiveMemberRole(UUID membershipId);
 
     /**
+     * The role (admin or staff) of an active membership of the scope's tenant, read without a lock (step 6.2a: the
+     * Google connect worker checking that the member who connects is still active, and still an admin for the business's
+     * calendar). Empty for a missing, invited or deactivated membership and another tenant's, alike. Any actor in a
+     * tenant scope; it joins the caller's transaction or runs in its own.
+     */
+    Optional<Role> activeMemberRole(UUID membershipId);
+
+    /**
      * Tenants with actions due to run: pending and past their next attempt, or processing with an expired lease. Runs
      * without a tenant scope through the allowlisted northstar.tenants_with_due_actions(), which returns IDs only.
      */
@@ -66,4 +74,12 @@ public interface TenantDirectory {
      * northstar.tenants_with_whatsapp(), which returns IDs only.
      */
     List<UUID> tenantsWithWhatsApp();
+
+    /**
+     * Tenants with Google connect attempts for the attempts' sweep to tidy (step 6.2a): a state or a code past its 10
+     * minutes, an exchange running for more than 15 minutes, or an attempt more than 30 days old, on the database's
+     * clock. Runs without a tenant scope through the allowlisted
+     * northstar.tenants_with_google_connect_attempts_to_sweep(), which returns IDs only.
+     */
+    List<UUID> tenantsWithGoogleConnectAttemptsToSweep();
 }

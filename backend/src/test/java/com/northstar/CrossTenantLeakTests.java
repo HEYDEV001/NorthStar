@@ -174,6 +174,10 @@ class CrossTenantLeakTests {
             if (TenantFixtures.ADMIN_ONLY.contains(table) && actor.role().equals("staff")) {
                 // Staff see none of these, their own tenant's included (the table's restrictive policy).
                 if (own != 0) leaks.add(who + "sees its own tenant's admin-only row");
+            } else if (TenantFixtures.STARTER_ONLY.contains(table)
+                    && actor.role().equals("admin")) {
+                // The fixture is the staff member's, and only its starter and the system actor see one (P11).
+                if (own != 0) leaks.add(who + "sees its own tenant's row another member started");
             } else if (own != 1) {
                 leaks.add(who + "cannot see its own tenant's row (positive control: is RLS evaluating?)");
             }

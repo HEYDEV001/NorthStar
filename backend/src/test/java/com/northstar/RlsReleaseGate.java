@@ -167,6 +167,9 @@ record RlsReleaseGate(
                     // times.
                     Map.entry("northstar.calendar_connections", Set.of(staffSeeOwn("calendar_connections"))),
                     Map.entry("northstar.busy_blocks", busyBlockPolicies()),
+                    // Step 6.2a: a connect attempt is its starter's alone, admins included; the business's is for
+                    // admins; only the system actor deletes one.
+                    Map.entry("northstar.google_connect_attempts", googleConnectAttemptPolicies()),
                     // Step 6.1a: an appointment's history follows it; an admin writes it as themselves, the system
                     // actor as nobody.
                     Map.entry("northstar.appointment_assignments", appointmentAssignmentPolicies())),
@@ -373,6 +376,8 @@ record RlsReleaseGate(
                     "northstar.tenants_with_unprocessed_webhooks(p_older_than interval)",
                     "northstar.tenants_with_unprocessed_events(p_older_than interval)",
                     "northstar.tenants_with_due_timers(p_older_than interval)",
+                    // Step 6.2a: the Google connect attempts' sweep scan.
+                    "northstar.tenants_with_google_connect_attempts_to_sweep()",
                     "northstar.set_invite_token(p_invite_id uuid, p_token_hash text)",
                     "northstar.whatsapp_tenants(p_phone_number_ids text[])",
                     "northstar.whatsapp_waba_tenants(p_waba_ids text[])",
@@ -643,6 +648,22 @@ record RlsReleaseGate(
                 staffSeeOwn("busy_blocks"),
                 restrictivePolicy("busy_blocks_system_insert", "INSERT", null, systemOnly),
                 restrictivePolicy("busy_blocks_system_delete", "DELETE", systemOnly, null));
+    }
+
+    /**
+     * The restrictive policies on google_connect_attempts (step 6.2a): a member, admin or staff, sees and writes only the
+     * attempts they started, and the system actor all (P11); the business's are for admins; only the system actor
+     * deletes.
+     */
+    private static Set<String> googleConnectAttemptPolicies() {
+        String systemOnly = "(current_setting('app.role'::text, true) = 'system'::text)";
+        String starter = "(" + systemOnly + " OR ((current_setting('app.role'::text, true) = ANY (ARRAY['admin'::text,"
+                + " 'staff'::text])) AND (membership_id = " + MY_ACTIVE_MEMBERSHIP + ")))";
+        String businessAdmin = "((target_membership_id IS NOT NULL) OR " + ADMIN_OR_SYSTEM + ")";
+        return Set.of(
+                restrictivePolicy("google_connect_attempts_starter_own", "ALL", starter, starter),
+                restrictivePolicy("google_connect_attempts_business_admin", "ALL", businessAdmin, businessAdmin),
+                restrictivePolicy("google_connect_attempts_system_delete", "DELETE", systemOnly, null));
     }
 
     /**

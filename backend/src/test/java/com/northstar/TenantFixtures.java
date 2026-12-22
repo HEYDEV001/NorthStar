@@ -29,6 +29,12 @@ final class TenantFixtures {
     static final java.util.Set<String> ADMIN_ONLY =
             java.util.Set.of("northstar.workflow_migrations", "northstar.ai_tool_calls", "northstar.faq_entries");
 
+    /**
+     * Tables whose rows only the member who wrote them sees, and the system actor (step 6.2a: a Google connect attempt).
+     * Each fixture is the staff member's, so the positive control expects none for the admin.
+     */
+    static final java.util.Set<String> STARTER_ONLY = java.util.Set.of("northstar.google_connect_attempts");
+
     /** Table name → seed one row for this side, returning its id. */
     static final Map<String, BiFunction<Side, Seeding, UUID>> FIXTURES = Map.ofEntries(
             Map.entry("northstar.memberships", (side, seed) -> side.staffMembership()),
@@ -314,6 +320,24 @@ final class TenantFixtures {
                                     "t", side.tenantId(),
                                     "m", side.staffMembership(),
                                     "c", seed.data().credential(side.tenantId())))),
+            // Step 6.2a: the staff member's attempt to connect their own calendar, which only they see. The state's
+            // hash and the verifier are fixture values; the database sets the expiry.
+            Map.entry(
+                    "northstar.google_connect_attempts",
+                    (side, seed) -> seed.returningId(
+                            """
+                    insert into northstar.google_connect_attempts
+                      (tenant_id, membership_id, target_membership_id, state_hash, code_verifier, status)
+                    values (:t, :m, :m, :hash, :verifier, 'started') returning id""",
+                            Map.of(
+                                    "t", side.tenantId(),
+                                    "m", side.staffMembership(),
+                                    "hash", (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", ""),
+                                    "verifier",
+                                            "fixture-verifier-"
+                                                    + UUID.randomUUID()
+                                                            .toString()
+                                                            .replace("-", "")))),
             Map.entry(
                     "northstar.busy_blocks",
                     (side, seed) -> seed.returningId("""

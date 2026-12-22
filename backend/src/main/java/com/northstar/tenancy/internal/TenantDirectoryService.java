@@ -45,6 +45,10 @@ class TenantDirectoryService implements TenantDirectory {
             where tenant_id = ? and id = ? and status = 'active'
             for share""";
 
+    private static final String ACTIVE_MEMBER_ROLE = """
+            select role from northstar.memberships
+            where tenant_id = ? and id = ? and status = 'active'""";
+
     private final TenantRepository tenants;
     private final MembershipRepository memberships;
     private final DataSource dataSource;
@@ -109,6 +113,18 @@ class TenantDirectoryService implements TenantDirectory {
     }
 
     @Override
+    public Optional<Role> activeMemberRole(UUID membershipId) {
+        Objects.requireNonNull(membershipId, "membershipId");
+        UUID tenantId = TenantScope.require().tenantId();
+        return readOnly.execute(status -> jdbc.sql(ACTIVE_MEMBER_ROLE)
+                .param(tenantId)
+                .param(membershipId)
+                .query(String.class)
+                .optional()
+                .map(Role::fromDatabaseValue));
+    }
+
+    @Override
     public List<UUID> tenantsWithDueActions() {
         return scanTenantIds(
                 "Due-action scan",
@@ -159,6 +175,15 @@ class TenantDirectoryService implements TenantDirectory {
                 "WhatsApp tenant scan",
                 TenantGuardDataSource.WHATSAPP_TENANTS,
                 TenantGuardedConnection::beginWhatsAppTenantScan,
+                statement -> {});
+    }
+
+    @Override
+    public List<UUID> tenantsWithGoogleConnectAttemptsToSweep() {
+        return scanTenantIds(
+                "Google connect sweep scan",
+                TenantGuardDataSource.GOOGLE_CONNECT_SWEEP_TENANTS,
+                TenantGuardedConnection::beginGoogleConnectSweepScan,
                 statement -> {});
     }
 
